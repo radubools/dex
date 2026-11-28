@@ -35,6 +35,13 @@ tests point that at nothing (`tests/conftest.py`).
      why), ack.
    - `kind: answer`: same checks, then `TaskManager.answer` on whichever
      attempt of that task holds the question.
+   - `kind: followup`: same checks, once per `followupId` (`remote_followups`),
+     attachments resolved as for a task, then `TaskManager.send` on the
+     chain's latest attempt, as dex's own follow-up box does: a running
+     attempt takes it at its next turn, a finished one starts the next
+     attempt (`parent_id`), which the mirror already follows. A
+     `followup` line goes to the page's steps at once (`note_line`, numbered
+     just after the latest event).
 3. For each `remote_tasks` row: read new events of the task's chain and write
    them as one-liners (`summarize`: state changes, one line per tool step,
    questions and answers, errors, the closing summary — no prose, thinking,

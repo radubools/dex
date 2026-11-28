@@ -227,6 +227,14 @@ export async function submit(slug: string, title: string, problem: string, attac
   return id
 }
 
+/** More to say to a task (`taskId` as listed): to its run now, or as its next
+ *  attempt once it has finished. Attachments go by id, as for a new request. */
+export async function followUp(slug: string, taskId: string, text: string, attachments: Attachment[]): Promise<string> {
+  const id = newId()
+  await publish(slug, { kind: 'followup', taskId, followupId: id, text, attachments })
+  return id
+}
+
 /** Answer the question a task is waiting on; `taskId` is the task as listed. */
 export async function answer(slug: string, taskId: string, questionId: string, text: string): Promise<void> {
   await publish(slug, { kind: 'answer', taskId, questionId, answer: text })

@@ -7,7 +7,7 @@ import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import type { Profile } from '../firebase'
 import {
-  answer, eventsOf, fetchFile, myProjects, myRequests, served, signOutNow, submit, tasksOf, uploadAttachment,
+  answer, eventsOf, fetchFile, followUp, myProjects, myRequests, served, signOutNow, submit, tasksOf, uploadAttachment,
   type Attachment, type Project, type Question, type Request, type Task, type TaskEvent, type TaskFile,
 } from './data'
 
@@ -282,8 +282,17 @@ type Picked = { key: number; file: File; fraction: number; attachment?: Attachme
 
 let pickedKeys = 0
 
-function Composer({ project, user, onSent }: { project: Project; user: User; onSent: (id: string, title: string) => void }) {
-  const [problem, setProblem] = useState('')
+/** A message with attachments: files upload to the bucket as soon as they
+ *  are picked or dropped, and Send waits for them. The new-task composer and
+ *  a task's follow-up box are both this. */
+function MessageBox({ slug, placeholder, rows = 4, className = '', onSend }: {
+  slug: string
+  placeholder: string
+  rows?: number
+  className?: string
+  onSend: (text: string, attachments: Attachment[]) => Promise<void>
+}) {
+  const [text, setText] = useState('')
   const [picked, setPicked] = useState<Picked[]>([])
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -294,7 +303,7 @@ function Composer({ project, user, onSent }: { project: Project; user: User; onS
 
   const upload = (item: Picked) => {
     patch(item.key, { error: undefined, fraction: 0 })
-    uploadAttachment(project.slug, item.file, (fraction) => patch(item.key, { fraction }))
+    uploadAttachment(slug, item.file, (fraction) => patch(item.key, { fraction }))
       .then((attachment) => patch(item.key, { attachment, fraction: 1 }))
       .catch((e) => patch(item.key, { error: String((e as Error).message ?? e) }))
   }
@@ -308,14 +317,12 @@ function Composer({ project, user, onSent }: { project: Project; user: User; onS
 
   const pending = picked.some((p) => !p.attachment)
   const send = async () => {
-    if (!problem.trim() || busy || pending) return
+    if (!text.trim() || busy || pending) return
     setError('')
     setBusy('Sending')
     try {
-      // No title: dex names the task from the request, as it does locally.
-      const id = await submit(project.slug, '', problem.trim(), picked.map((p) => p.attachment!))
-      onSent(id, problem.trim().split('\n')[0].slice(0, 80))
-      setProblem(''); setPicked([])
+      await onSend(text.trim(), picked.map((p) => p.attachment!))
+      setText(''); setPicked([])
     } catch (e) {
       setError(String((e as Error).message ?? e))
     } finally {
@@ -324,11 +331,11 @@ function Composer({ project, user, onSent }: { project: Project; user: User; onS
   }
 
   return (
-    <div className="composer card"
+    <div className={`composer card ${className}`}
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
       onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); add(Array.from(e.dataTransfer.files)) } }}>
-      <textarea placeholder={`What should dex do in ${project.name}?`} value={problem} maxLength={20000}
-        rows={4} onChange={(e) => setProblem(e.target.value)}
+      <textarea placeholder={placeholder} value={text} maxLength={20000}
+        rows={rows} onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send() }} />
       {picked.length > 0 && (
         <ul className="attached small">
@@ -359,9 +366,46 @@ function Composer({ project, user, onSent }: { project: Project; user: User; onS
         <span className="spacer" />
         {busy && <span className="muted small">{busy}…</span>}
         {!busy && pending && <span className="muted small">Waiting for uploads…</span>}
-        <button className="primary" onClick={() => void send()} disabled={!problem.trim() || !!busy || pending}>Send</button>
+        <button className="primary" onClick={() => void send()} disabled={!text.trim() || !!busy || pending}>Send</button>
       </div>
       {error && <p className="error small">{error}</p>}
+    </div>
+  )
+}
+
+function Composer({ project, onSent }: { project: Project; user: User; onSent: (id: string, title: string) => void }) {
+  return (
+    <MessageBox
+      slug={project.slug}
+      placeholder={`What should dex do in ${project.name}?`}
+      onSend={async (text, attachments) => {
+        // No title: dex names the task from the request, as it does locally.
+        const id = await submit(project.slug, '', text, attachments)
+        onSent(id, text.split('\n')[0].slice(0, 80))
+      }}
+    />
+  )
+}
+
+/** More to say to a task: to its run now if it is running, or as its next
+ *  attempt if it has finished (src/dex/remote.py `followup`). */
+function FollowUp({ task }: { task: Task }) {
+  const [sent, setSent] = useState(0)
+  const running = ACTIVE.has(task.state)
+  return (
+    <div className="follow-up">
+      <div className="small muted label">Follow up</div>
+      <MessageBox
+        slug={task.project}
+        rows={2}
+        className="follow-up-box"
+        placeholder={running ? 'Add to what dex is doing…' : 'Ask a follow-up: dex continues this task…'}
+        onSend={async (text, attachments) => {
+          await followUp(task.project, task.id, text, attachments)
+          setSent((n) => n + 1)
+        }}
+      />
+      {sent > 0 && <p className="muted small">Sent. It shows in the steps above once a dex takes it (within about 15 s).</p>}
     </div>
   )
 }
@@ -470,6 +514,7 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
               <div className="prose" dangerouslySetInnerHTML={{ __html: summary }} />
             </div>
           )}
+          <FollowUp task={task} />
         </div>
       </div>
       {shown.has('preview') && (

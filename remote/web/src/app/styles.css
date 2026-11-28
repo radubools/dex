@@ -194,3 +194,6 @@ button.icon { display: inline-grid; place-items: center; width: 34px; height: 34
 .options button { max-width: 100%; white-space: normal; text-align: left; word-break: break-word; }
 /* With the pane held to its width, wide code scrolls inside its own box. */
 .remote-viewer pre, .remote-viewer .code-view { max-width: 100%; overflow-x: auto; }
+
+.follow-up { display: grid; gap: 6px; margin-top: 4px; }
+.step.followup .what { color: var(--accent); }

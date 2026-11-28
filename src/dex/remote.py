@@ -873,6 +873,8 @@ class RemoteBridge:
         self._seen: dict[str, float] = {}
         #: Subscriptions known to exist, so each is made (or checked) once.
         self._subscribed: set[str] = set()
+        #: The number of the last step line written with no local event behind it.
+        self._note_seq = 0.0
 
     # lifecycle -------------------------------------------------------------
 
@@ -1049,6 +1051,9 @@ class RemoteBridge:
         if body.get("kind") == "answer":
             await self.answer(project, message, body)
             return
+        if body.get("kind") == "followup":
+            await self.followup(project, message, body)
+            return
         request_id = str(body.get("requestId") or "")
         if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
             log.warning("remote: message %s has no usable request id", message.get("messageId"))
@@ -1191,6 +1196,77 @@ class RemoteBridge:
                 log.info("remote: %s answered %s's question %s", email, attempt["id"], question_id)
                 return
         log.info("remote: question %s of %s is no longer open", question_id, root)
+
+    async def followup(self, project: str, message: dict[str, Any], body: dict[str, Any]) -> None:
+        """More to say to a task, from the page: `taskId` is the task as listed
+        (the first attempt), `followupId` the page's id for this message.
+
+        Goes where dex's own follow-up box sends it (`TaskManager.send`), to
+        the chain's latest attempt: a running one takes it at its next turn, a
+        queued or blocked one when it runs, and a finished one starts the next
+        attempt with it. Attachments are resolved as for a new request. The
+        page sees it at once as a line in the task's steps."""
+        assert self.google is not None
+        published = _rfc3339(message.get("publishTime")) or time.time()
+        root = str(body.get("taskId") or "")
+        followup_id = str(body.get("followupId") or "")
+        text = str(body.get("text") or "").strip()[:20000]
+        if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", followup_id) or not text:
+            log.info("remote: follow-up to %s has no id or no text", root)
+            return
+        try:
+            claims = await self.verifier.verify(str(body.get("idToken") or ""), at=published)
+        except ValueError as exc:
+            log.info("remote: follow-up to %s refused: %s", root, exc)
+            return
+        email = str(claims.get("email") or "").lower()
+        owner = await self.db.pool.fetchval("SELECT project FROM remote_tasks WHERE task_id = $1", root)
+        if owner != project:
+            log.info("remote: follow-up names %s, which is not a remote task of %s", root, project)
+            return
+        if not await self.authorized(email, project):
+            await self.note_line(project, root, "error", "A follow-up was refused: its sender is not authorised for this project.")
+            return
+        taken = await self.db.pool.fetchval(
+            """INSERT INTO remote_followups (id, task_id, email) VALUES ($1, $2, $3)
+               ON CONFLICT (id) DO NOTHING RETURNING id""",
+            f"{project}/{followup_id}", root, email,
+        )
+        if taken is None:
+            return  # delivered before
+        uid = str(claims.get("user_id") or claims.get("sub") or "")
+        attached, refused = await self.fetch_attachments(project, uid, body.get("attachments"))
+        if refused:
+            await self.db.pool.execute("DELETE FROM remote_followups WHERE id = $1", f"{project}/{followup_id}")
+            await self.note_line(project, root, "error", f"A follow-up was not sent: {refused}")
+            return
+        from . import uploads  # noqa: PLC0415
+
+        sources = self.config.project_datasets(project)
+        note = uploads.with_sources(text, attached, sources)
+        latest = (await self.chain(root))[-1]["id"]
+        await self.tasks.send(latest, note)
+        names = f" (attached: {', '.join(u.name for u in attached)})" if attached else ""
+        await self.note_line(project, root, "followup", _line(f"Follow-up from {email.split('@')[0]}: {text}{names}", 1000))
+        log.info("remote: %s followed up on %s", email, latest)
+
+    async def note_line(self, project: str, root: str, kind: str, text: str) -> None:
+        """A line in the task's steps on the page that no local event stands
+        for. Numbered just after the latest event, so a page polling for steps
+        after the ones it has sees it, and the task's own next steps follow."""
+        assert self.google is not None
+        latest = int(await self.db.pool.fetchval("SELECT coalesce(max(seq), 0) FROM events"))
+        # Several such lines between two events still each come after the last.
+        self._note_seq = max(latest + 0.5, self._note_seq + 0.001)
+        seq = round(self._note_seq, 3)
+        stamp = now_utc()
+        await self.google.commit([
+            self.google.update(f"projects/{project}/tasks/{root}/events/{seq:016.3f}", {
+                "seq": seq, "kind": kind, "text": text, "ts": stamp,
+            }),
+            self.google.update(f"projects/{project}/tasks/{root}", {"updatedAt": stamp, "activity": text[:200]},
+                               ["updatedAt", "activity"]),
+        ])
 
     async def thread_for(self, project: str, email: str) -> str:
         """One thread per person per project, so their tasks read together."""

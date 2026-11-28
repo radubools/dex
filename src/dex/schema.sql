@@ -392,3 +392,12 @@ CREATE TABLE IF NOT EXISTS remote_tasks (
     done       BOOLEAN     NOT NULL DEFAULT false,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Follow-ups sent from the dex-remote page, by the id the page gave each, so
+-- a message Pub/Sub delivers twice is sent to the task once.
+CREATE TABLE IF NOT EXISTS remote_followups (
+    id         TEXT PRIMARY KEY,
+    task_id    TEXT        NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    email      TEXT        NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
