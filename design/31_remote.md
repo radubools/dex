@@ -42,6 +42,11 @@ tests point that at nothing (`tests/conftest.py`).
      attempt (`parent_id`), which the mirror already follows. A
      `followup` line goes to the page's steps at once (`note_line`, numbered
      just after the latest event).
+   - `kind: stop` (`taskId`): same checks, then `TaskManager.cancel` on every
+     unfinished attempt of the chain, and a `stop` line on the page.
+   - An answer, follow-up or stop naming a task this machine did not accept
+     raises `NotHere` and is nacked: machines serving a project share its
+     subscription, and Pub/Sub redelivers it to the one that has the task.
 3. For each `remote_tasks` row: read new events of the task's chain and write
    them as one-liners (`summarize`: state changes, one line per tool step,
    questions and answers, errors, the closing summary — no prose, thinking,

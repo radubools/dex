@@ -233,6 +233,11 @@ export async function followUp(slug: string, taskId: string, text: string, attac
   await publish(slug, { kind: 'followup', taskId, text, attachments })
 }
 
+/** Stop a task (`taskId` as listed): its dex cancels every unfinished attempt. */
+export async function stopTask(slug: string, taskId: string): Promise<void> {
+  await publish(slug, { kind: 'stop', taskId })
+}
+
 /** Answer the question a task is waiting on; `taskId` is the task as listed. */
 export async function answer(slug: string, taskId: string, questionId: string, text: string): Promise<void> {
   await publish(slug, { kind: 'answer', taskId, questionId, answer: text })

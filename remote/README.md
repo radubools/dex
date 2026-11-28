@@ -109,7 +109,7 @@ command, never the command, its output, the agent's prose or its thinking),
 the questions it asks and their answers, the closing summary, and the package's
 files. Anyone granted the project can follow up on a task from its Activity
 tab: a running task takes the message at its next step, a finished one
-continues as its next attempt, as with dex's own follow-up box. Tool *approvals* stay with the operator in local dex.
+continues as its next attempt, as with dex's own follow-up box. The square button beside Send stops a running task, as dex's own Stop does. Tool *approvals* stay with the operator in local dex.
 
 ## First deploy
 

@@ -103,6 +103,7 @@ class FakeGoogle:
         self.docs: dict[str, dict[str, Any]] = {}
         self.queue: dict[str, list[dict[str, Any]]] = {}
         self.acked: list[str] = []
+        self.nacked: list[str] = []
         self.objects: dict[str, bytes] = {}
         self.fetched: list[str] = []
         self.subscriptions: set[str] = set()
@@ -147,6 +148,9 @@ class FakeGoogle:
 
     async def ack(self, project, ack_ids):
         self.acked += ack_ids
+
+    async def nack(self, project, ack_ids):
+        self.nacked += ack_ids
 
     async def upload(self, name, path):
         self.objects[name] = path.read_bytes()
@@ -561,3 +565,35 @@ async def test_a_follow_up_continues_the_same_task(bridge, db, config):
     await made.mirror_all()
     doc = google.docs[f"projects/ml/tasks/{root}"]
     assert doc["attempts"] == 2 and doc["state"] == "queued"
+
+
+async def test_stop_cancels_the_task_and_others_go_back_to_the_queue(bridge, db):
+    made, google, manager, _ = bridge
+    _authorise(google, "op@x.com", "user", "ml")
+    google.request("ml", "req-0030", token="op@x.com|u1", title="Fit", problem="Fit a model")
+    await made.poll("ml")
+    root = await db.pool.fetchval("SELECT task_id FROM remote_tasks")
+
+    def send(rid, token, kind, task_id, **body):
+        payload = json.dumps({"kind": kind, "taskId": task_id, "idToken": token, **body})
+        google.queue.setdefault("ml", []).append({"ackId": f"ack-{rid}", "message": {
+            "data": base64.b64encode(payload.encode()).decode(), "publishTime": "2026-11-27T10:00:00Z"}})
+
+    send("s1", "other@x.com|u2", "stop", root)             # not authorised
+    send("s2", "op@x.com|u1", "stop", "elsewhere01")       # a task another machine accepted
+    send("s3", "op@x.com|u1", "followup", "elsewhere01", text="more")
+    send("s4", "op@x.com|u1", "answer", "elsewhere01", questionId="q1", answer="yes")
+    send("s5", "op@x.com|u1", "stop", root)
+    send("s6", "op@x.com|u1", "stop", root)                # again: already finished
+    await made.poll("ml")
+
+    assert (await manager.tasks.get(root)).state is TaskState.CANCELLED
+    assert google.nacked == ["ack-s2", "ack-s3", "ack-s4"]
+    assert {"ack-s1", "ack-s5", "ack-s6"} <= set(google.acked) and "ack-s2" not in google.acked
+    lines = sorted((d["seq"], d["kind"], d["text"]) for p, d in google.docs.items()
+                   if p.startswith(f"projects/ml/tasks/{root}/events/"))
+    assert [(k, t) for _, k, t in lines] == [
+        ("error", "A stop was refused: its sender is not authorised for this project."),
+        ("stop", "Stopped by op"),
+        ("stop", "op asked to stop it, but it had already finished"),
+    ]

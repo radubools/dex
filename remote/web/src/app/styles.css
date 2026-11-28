@@ -218,3 +218,5 @@ button.icon { display: inline-grid; place-items: center; width: 34px; height: 34
 .step.summary-step { display: block; padding: 6px 0; }
 .summary-toggle { justify-self: start; }
 .summary.card { display: grid; gap: 6px; }
+.chat-row button.stop:not(:disabled) { color: var(--del); border-color: rgba(248, 113, 113, 0.5); }
+.step.stop .what { color: var(--del); }

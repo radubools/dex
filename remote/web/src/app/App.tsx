@@ -7,7 +7,7 @@ import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import type { Profile } from '../firebase'
 import {
-  answer, eventsOf, fetchFile, followUp, myProjects, myRequests, served, signOutNow, submit, tasksOf, uploadAttachment,
+  answer, eventsOf, fetchFile, followUp, myProjects, stopTask, myRequests, served, signOutNow, submit, tasksOf, uploadAttachment,
   type Attachment, type Project, type Question, type Request, type Task, type TaskEvent, type TaskFile,
 } from './data'
 
@@ -285,7 +285,7 @@ let pickedKeys = 0
 /** A message with attachments: files upload to the bucket as soon as they
  *  are picked or dropped, and Send waits for them. The new-task composer and
  *  a task's follow-up box are both this. */
-function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false, onSend }: {
+function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false, extra, onSend }: {
   slug: string
   placeholder: string
   rows?: number
@@ -293,6 +293,8 @@ function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false,
   /** One line that grows as it is typed into, icons for Attach and Send, and
    *  Enter sends (Shift+Enter, or Enter on a touch keyboard, is a new line). */
   chat?: boolean
+  /** More buttons beside Send, in a chat line. */
+  extra?: React.ReactNode
   onSend: (text: string, attachments: Attachment[]) => Promise<void>
 }) {
   const [text, setText] = useState('')
@@ -390,6 +392,7 @@ function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false,
               if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
               if (e.metaKey || e.ctrlKey || (!e.shiftKey && !touch)) { e.preventDefault(); void send() }
             }} />
+          {extra}
           <button className="primary icon" onClick={() => void send()} disabled={!text.trim() || !!busy || pending}
             aria-label="Send" title={pending ? 'Waiting for uploads' : 'Send'}>
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
@@ -461,6 +464,36 @@ function Composer({ project, onSent }: { project: Project; user: User; onSent: (
   )
 }
 
+/** Stops the task (every unfinished attempt), like dex's own Stop: asks
+ *  first, then publishes {kind: stop, taskId} for the dex that runs it. */
+function StopButton({ task }: { task: Task }) {
+  const [stopping, setStopping] = useState(false)
+  const [error, setError] = useState('')
+  const running = ACTIVE.has(task.state)
+  useEffect(() => { if (!running) setStopping(false) }, [running])
+  const stop = async () => {
+    if (!window.confirm('Stop this task? dex cancels what it is doing.')) return
+    setError('')
+    setStopping(true)
+    try {
+      await stopTask(task.project, task.id)
+    } catch (e) {
+      setStopping(false)
+      setError(String((e as Error).message ?? e))
+      window.alert(`Could not send the stop: ${String((e as Error).message ?? e)}`)
+    }
+  }
+  return (
+    <button className="ghost icon stop" onClick={() => void stop()} disabled={!running || stopping}
+      aria-label={stopping ? 'Stopping' : 'Stop the task'}
+      title={error || (stopping ? 'Stopping… (once its dex takes it)' : running ? 'Stop the task' : 'Not running')}>
+      <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+        <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
+      </svg>
+    </button>
+  )
+}
+
 /** More to say to a task, from the chat line under all three tabs: to its run
  *  now if it is running, or as its next attempt if it has finished
  *  (src/dex/remote.py `followup`). */
@@ -478,6 +511,7 @@ function FollowUp({ task }: { task: Task }) {
       <MessageBox
         chat
         slug={task.project}
+        extra={<StopButton task={task} />}
         placeholder={running ? 'Add to what dex is doing…' : 'Ask a follow-up…'}
         onSend={async (text, attachments) => {
           await followUp(task.project, task.id, text, attachments)

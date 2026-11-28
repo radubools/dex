@@ -260,6 +260,12 @@ MIRRORED_TYPES = ["task_state", "tool", "result", "error", "question", "question
 # ---------------------------------------------------------------- credentials
 
 
+class NotHere(Exception):
+    """A message about a task this machine did not accept. Machines serving
+    one project share its subscription, so it is handed back to Pub/Sub at
+    once (nacked) for the machine that has the task."""
+
+
 @dataclass
 class RemoteConfig:
     gcp_project: str
@@ -610,6 +616,17 @@ class Google:
         reply = await self._call(
             "POST", f"https://pubsub.googleapis.com/v1/{self.subscription_path(project)}:acknowledge",
             json={"ackIds": ack_ids},
+        )
+        reply.raise_for_status()
+
+    async def nack(self, project: str, ack_ids: list[str]) -> None:
+        """Hand messages back for immediate redelivery, to whichever machine
+        pulls next."""
+        if not ack_ids:
+            return
+        reply = await self._call(
+            "POST", f"https://pubsub.googleapis.com/v1/{self.subscription_path(project)}:modifyAckDeadline",
+            json={"ackIds": ack_ids, "ackDeadlineSeconds": 0},
         )
         reply.raise_for_status()
 
@@ -1013,13 +1030,17 @@ class RemoteBridge:
             self._subscribed.add(project)
         messages = await self.google.pull(project)
         done: list[str] = []
+        elsewhere: list[str] = []
         for message in messages:
             try:
                 await self.accept(project, message)
                 done.append(message["ackId"])
+            except NotHere:
+                elsewhere.append(message["ackId"])
             except Exception as exc:  # noqa: BLE001 - left unacked, Pub/Sub redelivers
                 log.warning("remote request in %s not taken: %s", project, exc, exc_info=True)
         await self.google.ack(project, done)
+        await self.google.nack(project, elsewhere)
         # Keep the project's `seen` fresh, so the page can say whether anyone
         # serves it: once a minute, not every tick, as it is a billed write.
         if time.monotonic() - self._seen.get(project, -1e9) < SEEN_S:
@@ -1053,6 +1074,9 @@ class RemoteBridge:
             return
         if body.get("kind") == "followup":
             await self.followup(project, message, body)
+            return
+        if body.get("kind") == "stop":
+            await self.stop(project, message, body)
             return
         request_id = str(body.get("requestId") or "")
         if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
@@ -1184,12 +1208,7 @@ class RemoteBridge:
         if not answer or not await self.authorized(email, project):
             log.info("remote: answer to %s from %s refused", root, email)
             return
-        owner = await self.db.pool.fetchval(
-            "SELECT project FROM remote_tasks WHERE task_id = $1", root
-        )
-        if owner != project:
-            log.info("remote: answer names %s, which is not a remote task of %s", root, project)
-            return
+        await self.owned(project, root)
         # The question belongs to whichever attempt asked it, usually the latest.
         for attempt in reversed(await self.chain(root)):
             if self.tasks.answer(attempt["id"], question_id, answer):
@@ -1219,10 +1238,7 @@ class RemoteBridge:
             log.info("remote: follow-up to %s refused: %s", root, exc)
             return
         email = str(claims.get("email") or "").lower()
-        owner = await self.db.pool.fetchval("SELECT project FROM remote_tasks WHERE task_id = $1", root)
-        if owner != project:
-            log.info("remote: follow-up names %s, which is not a remote task of %s", root, project)
-            return
+        await self.owned(project, root)
         if not await self.authorized(email, project):
             await self.note_line(project, root, "error", "A follow-up was refused: its sender is not authorised for this project.")
             return
@@ -1240,6 +1256,39 @@ class RemoteBridge:
         names = f" (attached: {', '.join(u.name for u in attached)})" if attached else ""
         await self.note_line(project, root, "followup", _line(f"Follow-up from {email.split('@')[0]}: {text}{names}", 1000))
         log.info("remote: %s followed up on %s", email, latest)
+
+    async def owned(self, project: str, root: str) -> None:
+        """Returns when `root` is a remote task this machine accepted for
+        `project`; else raises NotHere, so the message goes back to Pub/Sub for
+        another serving machine, the one that has the task."""
+        owner = await self.db.pool.fetchval("SELECT project FROM remote_tasks WHERE task_id = $1", root)
+        if owner != project:
+            raise NotHere(root)
+
+    async def stop(self, project: str, message: dict[str, Any], body: dict[str, Any]) -> None:
+        """Stop a task, from the page: `taskId` is the task as listed. Cancels
+        whichever attempts of it are not finished, as dex's own Stop does."""
+        assert self.google is not None
+        published = _rfc3339(message.get("publishTime")) or time.time()
+        root = str(body.get("taskId") or "")
+        try:
+            claims = await self.verifier.verify(str(body.get("idToken") or ""), at=published)
+        except ValueError as exc:
+            log.info("remote: stop of %s refused: %s", root, exc)
+            return
+        email = str(claims.get("email") or "").lower()
+        await self.owned(project, root)
+        who = email.split("@")[0]
+        if not await self.authorized(email, project):
+            await self.note_line(project, root, "error", "A stop was refused: its sender is not authorised for this project.")
+            return
+        stopped = False
+        for attempt in reversed(await self.chain(root)):
+            if str(attempt["state"]) not in TERMINAL:
+                stopped = await self.tasks.cancel(attempt["id"]) or stopped
+        await self.note_line(project, root, "stop", f"Stopped by {who}" if stopped
+                             else f"{who} asked to stop it, but it had already finished")
+        log.info("remote: %s stopped %s (%s)", email, root, "cancelled" if stopped else "already finished")
 
     async def note_line(self, project: str, root: str, kind: str, text: str) -> None:
         """A line in the task's steps on the page that no local event stands
