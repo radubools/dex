@@ -179,3 +179,18 @@ button.icon { display: inline-grid; place-items: center; width: 34px; height: 34
 .remote-viewer .package-link { max-width: 100%; min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .remote-viewer .slideshow-title { min-width: 0; }
 .remote-viewer .slideshow-name { overflow-wrap: anywhere; }
+
+/* Nothing in a task's panes may push them sideways on a phone. Safari before
+   15.4 ignores `overflow-wrap: anywhere`, so long tokens (paths, URLs, hashes)
+   also get `word-break: break-word`; tables and images in the summary keep to
+   the width (a table scrolls inside itself); and the pane never scrolls
+   sideways, so whatever is still too wide is held inside it. */
+.detail-pane { overflow-x: hidden; }
+.detail-body > * { min-width: 0; max-width: 100%; }
+.step .what, .question-text, .problem pre, .summary .prose, .detail-body > p { word-break: break-word; overflow-wrap: anywhere; }
+.prose table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
+.prose img, .prose video, .prose svg { max-width: 100%; height: auto; }
+.prose pre { max-width: 100%; white-space: pre; }
+.options button { max-width: 100%; white-space: normal; text-align: left; word-break: break-word; }
+/* With the pane held to its width, wide code scrolls inside its own box. */
+.remote-viewer pre, .remote-viewer .code-view { max-width: 100%; overflow-x: auto; }
