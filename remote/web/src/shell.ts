@@ -5,7 +5,9 @@
 // about projects or tasks is in here.
 import type { User } from 'firebase/auth'
 import { connect, type AppContext, type Fb, type Profile, type RemoteConfig } from './firebase'
-import { PUBSUB_SCOPE, rememberToken, storedToken } from './tokens'
+import {
+  NO_PUBSUB, PUBSUB_SCOPE, forgetToken, hasPubsubScope, needConsent, rememberToken, setNeedConsent, storedToken,
+} from './tokens'
 import './shell.css'
 
 const root = document.getElementById('root')!
@@ -17,14 +19,32 @@ function screen(html: string) {
 const escape = (text: string) =>
   text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
+/** Sign in with Google, asking for the Pub/Sub scope that sending needs.
+ *  Returns the access token, or '' when Google gave none with that scope
+ *  (it can be unticked on the consent screen; the next try shows it again). */
 async function signIn(fb: Fb, hint?: string): Promise<string> {
   const provider = new fb.a.GoogleAuthProvider()
   provider.addScope(PUBSUB_SCOPE)
-  provider.setCustomParameters(hint ? { login_hint: hint } : { prompt: 'select_account' })
+  const params: Record<string, string> = hint ? { login_hint: hint } : { prompt: 'select_account' }
+  if (needConsent()) params.prompt = 'consent'
+  provider.setCustomParameters(params)
   const result = await fb.a.signInWithPopup(fb.auth, provider)
-  const token = fb.a.GoogleAuthProvider.credentialFromResult(result)?.accessToken
+  const token = fb.a.GoogleAuthProvider.credentialFromResult(result)?.accessToken ?? ''
+  if (!token || !(await hasPubsubScope(token))) {
+    forgetToken()
+    setNeedConsent(true)
+    return ''
+  }
+  setNeedConsent(false)
   rememberToken(token)
-  return token ?? ''
+  return token
+}
+
+/** The token sending uses: the session's, else a sign-in for one. */
+async function pubsubToken(fb: Fb, user: User): Promise<string> {
+  const token = storedToken() ?? (await signIn(fb, user.email ?? undefined))
+  if (!token) throw new Error(NO_PUBSUB)
+  return token
 }
 
 function showSignIn(fb: Fb, note = '') {
@@ -77,7 +97,7 @@ async function enter(config: RemoteConfig, fb: Fb, user: User) {
   root.innerHTML = ''
   mounted = app.mount(root, {
     config, user, profile, fb,
-    pubsubToken: async () => storedToken() ?? (await signIn(fb, user.email ?? undefined)),
+    pubsubToken: () => pubsubToken(fb, user),
   })
 }
 

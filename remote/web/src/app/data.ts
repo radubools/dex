@@ -9,7 +9,7 @@
 import type { User } from 'firebase/auth'
 import type { Timestamp } from 'firebase/firestore'
 import type { AppContext, Fb, Profile } from '../firebase'
-import { forgetToken } from '../tokens'
+import { NO_PUBSUB, forgetToken, setNeedConsent } from '../tokens'
 
 export type Project = {
   slug: string
@@ -171,7 +171,18 @@ async function publish(slug: string, body: Record<string, unknown>): Promise<voi
     throw new Error('Your Google sign-in for sending expired; send again to renew it.')
   }
   if (reply.status === 403) {
-    throw new Error('You may not send to this queue yet: a dex grants that within a couple of minutes of your being authorised.')
+    // Two different refusals: the token lacks the Pub/Sub scope (unticked on
+    // Google's consent screen), or the person is not yet a publisher.
+    const detail = (await reply.text()).slice(0, 400)
+    if (/scope/i.test(detail)) {
+      forgetToken()
+      setNeedConsent(true)
+      throw new Error(NO_PUBSUB)
+    }
+    throw new Error(
+      'You may not send to this queue yet: a dex grants that within a couple of minutes of your being authorised. ' +
+      `(Google said: ${detail.replace(/\s+/g, ' ').slice(0, 200)})`,
+    )
   }
   if (!reply.ok) throw new Error(`Pub/Sub: ${reply.status} ${(await reply.text()).slice(0, 200)}`)
 }
