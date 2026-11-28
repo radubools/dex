@@ -1199,7 +1199,7 @@ class RemoteBridge:
 
     async def followup(self, project: str, message: dict[str, Any], body: dict[str, Any]) -> None:
         """More to say to a task, from the page: `taskId` is the task as listed
-        (the first attempt), `followupId` the page's id for this message.
+        (the first attempt).
 
         Goes where dex's own follow-up box sends it (`TaskManager.send`), to
         the chain's latest attempt: a running one takes it at its next turn, a
@@ -1209,10 +1209,9 @@ class RemoteBridge:
         assert self.google is not None
         published = _rfc3339(message.get("publishTime")) or time.time()
         root = str(body.get("taskId") or "")
-        followup_id = str(body.get("followupId") or "")
         text = str(body.get("text") or "").strip()[:20000]
-        if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", followup_id) or not text:
-            log.info("remote: follow-up to %s has no id or no text", root)
+        if not text:
+            log.info("remote: follow-up to %s has no text", root)
             return
         try:
             claims = await self.verifier.verify(str(body.get("idToken") or ""), at=published)
@@ -1227,17 +1226,9 @@ class RemoteBridge:
         if not await self.authorized(email, project):
             await self.note_line(project, root, "error", "A follow-up was refused: its sender is not authorised for this project.")
             return
-        taken = await self.db.pool.fetchval(
-            """INSERT INTO remote_followups (id, task_id, email) VALUES ($1, $2, $3)
-               ON CONFLICT (id) DO NOTHING RETURNING id""",
-            f"{project}/{followup_id}", root, email,
-        )
-        if taken is None:
-            return  # delivered before
         uid = str(claims.get("user_id") or claims.get("sub") or "")
         attached, refused = await self.fetch_attachments(project, uid, body.get("attachments"))
         if refused:
-            await self.db.pool.execute("DELETE FROM remote_followups WHERE id = $1", f"{project}/{followup_id}")
             await self.note_line(project, root, "error", f"A follow-up was not sent: {refused}")
             return
         from . import uploads  # noqa: PLC0415

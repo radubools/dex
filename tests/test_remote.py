@@ -524,7 +524,7 @@ async def test_an_open_question_is_mirrored_and_answered_from_the_page(bridge, d
     assert set(google.acked) >= {"ack-a1", "ack-a2", "ack-a3"}
 
 
-async def test_a_follow_up_continues_the_task_once(bridge, db, config):
+async def test_a_follow_up_continues_the_same_task(bridge, db, config):
     made, google, manager, _ = bridge
     _authorise(google, "op@x.com", "user", "ml")
     google.request("ml", "req-0020", token="op@x.com|u1", title="Fit", problem="Fit a model")
@@ -534,16 +534,14 @@ async def test_a_follow_up_continues_the_task_once(bridge, db, config):
     data = b"more rows\n"
     google.objects[f"projects/ml/attachments/u1/{_sha(data)}"] = data
 
-    def followup(rid, token, fid, text, **body):
-        payload = json.dumps({"kind": "followup", "taskId": root, "followupId": fid, "text": text,
-                              "idToken": token, **body})
+    def followup(rid, token, text, **body):
+        payload = json.dumps({"kind": "followup", "taskId": root, "text": text, "idToken": token, **body})
         google.queue.setdefault("ml", []).append({"ackId": f"ack-{rid}", "message": {
             "data": base64.b64encode(payload.encode()).decode(), "publishTime": "2026-11-27T10:00:00Z"}})
 
-    followup("f1", "op@x.com|u1", "follow-0001", "Now try a smaller learning rate",
+    followup("f1", "op@x.com|u1", "Now try a smaller learning rate",
              attachments=[{"id": _sha(data), "name": "more.csv", "size": len(data)}])
-    followup("f2", "op@x.com|u1", "follow-0001", "Now try a smaller learning rate")   # delivered twice
-    followup("f3", "other@x.com|u2", "follow-0002", "Delete everything")               # not authorised
+    followup("f3", "other@x.com|u2", "Delete everything")               # not authorised
     await made.poll("ml")
 
     attempts = await db.pool.fetch("SELECT id, problem FROM tasks WHERE parent_id = $1", root)
@@ -557,7 +555,7 @@ async def test_a_follow_up_continues_the_task_once(bridge, db, config):
         ("followup", "Follow-up from op: Now try a smaller learning rate (attached: more.csv)"),
         ("error", "A follow-up was refused: its sender is not authorised for this project."),
     ]
-    assert set(google.acked) >= {"ack-f1", "ack-f2", "ack-f3"}
+    assert set(google.acked) >= {"ack-f1", "ack-f3"}
 
     # The mirror follows the new attempt under the same remote task.
     await made.mirror_all()

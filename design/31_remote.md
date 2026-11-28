@@ -35,7 +35,7 @@ tests point that at nothing (`tests/conftest.py`).
      why), ack.
    - `kind: answer`: same checks, then `TaskManager.answer` on whichever
      attempt of that task holds the question.
-   - `kind: followup`: same checks, once per `followupId` (`remote_followups`),
+   - `kind: followup` (`taskId`, text, attachments): same checks,
      attachments resolved as for a task, then `TaskManager.send` on the
      chain's latest attempt, as dex's own follow-up box does: a running
      attempt takes it at its next turn, a finished one starts the next
