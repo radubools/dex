@@ -203,7 +203,6 @@ function PackageView({
   if (files === null) return <p className="muted">Loading…</p>
 
   const shortName = (name: string) => name.slice(path.length + 1)
-  const claimed = new Set<string>()
   // What to show when there is no explanation: the one asset worth reading,
   // never the source code, and only when it is unambiguous. A package's own
   // deliverable counts — a rendered page, a score sidecar a widget opens — not
@@ -219,27 +218,7 @@ function PackageView({
 
       <WidgetSlideshow paths={files} label={shortName} onCount={setSlides} />
 
-      {ASSET_GROUPS.map((group) => {
-        const members = files.filter((n) => !claimed.has(n) && group.test(n))
-        members.forEach((n) => claimed.add(n))
-        if (members.length === 0) return null
-        return (
-          <div className="package-group" key={group.label}>
-            <div className="explorer-label">{group.label}</div>
-            <div className="package-links">
-              {members.map((name) => (
-                <button
-                  key={name}
-                  className="package-link"
-                  onClick={() => onOpen?.({ kind: 'asset', path: name })}
-                >
-                  <span aria-hidden="true">{group.icon}</span> {shortName(name)}
-                </button>
-              ))}
-            </div>
-          </div>
-        )
-      })}
+      <FileGroups files={files} label={shortName} onOpen={(name) => onOpen?.({ kind: 'asset', path: name })} />
 
       {explanation ? (
         <Suspense fallback={<p className="muted">Rendering diagrams…</p>}>
@@ -253,6 +232,40 @@ function PackageView({
         <p className="muted small">Nothing to preview in this package.</p>
       ) : null}
     </div>
+  )
+}
+
+/** A package's files by kind, each a button that opens it (`ASSET_GROUPS`). */
+export function FileGroups({
+  files,
+  label,
+  onOpen,
+}: {
+  files: string[]
+  label: (path: string) => string
+  onOpen: (path: string) => void
+}) {
+  const claimed = new Set<string>()
+  return (
+    <>
+      {ASSET_GROUPS.map((group) => {
+        const members = files.filter((n) => !claimed.has(n) && group.test(n))
+        members.forEach((n) => claimed.add(n))
+        if (members.length === 0) return null
+        return (
+          <div className="package-group" key={group.label}>
+            <div className="explorer-label">{group.label}</div>
+            <div className="package-links">
+              {members.map((name) => (
+                <button key={name} className="package-link" onClick={() => onOpen(name)}>
+                  <span aria-hidden="true">{group.icon}</span> {label(name)}
+                </button>
+              ))}
+            </div>
+          </div>
+        )
+      })}
+    </>
   )
 }
 

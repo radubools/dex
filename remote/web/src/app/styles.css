@@ -158,6 +158,13 @@ body.resizing iframe { pointer-events: none; }
    than the full-screen pane it is in dex. */
 .remote-viewer { flex: none; margin: 12px 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: clip; background: var(--panel); }
 .remote-viewer .viewer { position: static; inset: auto; height: auto; animation: none; z-index: auto; border: none; border-radius: 0; background: transparent; box-shadow: none; }
-.remote-viewer .viewer-body { padding: 12px; max-height: 85vh; }
-.remote-viewer:not(.opened) .viewer-bar { display: none; }
+.remote-viewer .viewer-body { padding: 12px; overflow: visible; }
 .remote-viewer .package-title { font-size: 15px; margin: 0 0 8px; }
+.remote-viewer .file-bar {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 14px;
+  border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 2; background: var(--panel);
+}
+.remote-viewer .file-bar .viewer-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.remote-viewer .download { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+button.icon { display: inline-grid; place-items: center; width: 34px; height: 34px; padding: 0; }
+.remote-viewer.preview .viewer-body, .remote-viewer.files-list .viewer-body { display: grid; gap: 14px; }

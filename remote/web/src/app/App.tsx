@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Viewer, type ViewerTarget } from '../../../../web/src/components/Viewer'
+import { AssetView, FileGroups, WidgetSlideshow } from '../../../../web/src/components/Viewer'
 import { ROOT, setFiles } from './viewers/api'
 import type React from 'react'
 import type { User } from 'firebase/auth'
@@ -399,7 +399,11 @@ function useStickToBottom(active: boolean) {
 
 function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: number; onClose: () => void }) {
   const [events, setEvents] = useState<TaskEvent[]>([])
-  const [tab, setTab] = useState<'activity' | 'files'>('activity')
+  const [tab, setTab] = useState<Tab>('activity')
+  // A tab is built the first time it is shown, then kept, with its place.
+  const [shown, setShown] = useState<Set<Tab>>(() => new Set(['activity']))
+  const open = (next: Tab) => { setTab(next); setShown((s) => new Set(s).add(next)) }
+  const ready = usePackage(task)
   const last = useRef(0)
   const activity = useStickToBottom(tab === 'activity')
 
@@ -426,13 +430,14 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
         <button className="ghost" onClick={onClose} aria-label="Close">✕</button>
       </header>
       <nav className="detail-tabs" role="tablist">
-        <button role="tab" aria-selected={tab === 'activity'} className={tab === 'activity' ? 'on' : ''}
-          onClick={() => setTab('activity')}>Activity</button>
-        <button role="tab" aria-selected={tab === 'files'} className={tab === 'files' ? 'on' : ''}
-          onClick={() => setTab('files')}>Files{files.length ? ` (${files.length})` : ''}</button>
+        {TABS.map(([id, label]) => (
+          <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => open(id)}>
+            {label}{id === 'files' && files.length ? ` (${files.length})` : ''}
+          </button>
+        ))}
       </nav>
-      {/* Both stay mounted, so each keeps its scroll position and the viewer
-          its open file across a switch. */}
+      {/* Each stays mounted once shown, so it keeps its scroll position (and
+          Files its open file) across a switch. */}
       <div className="detail-pane" ref={activity.box} onScroll={activity.onScroll} hidden={tab !== 'activity'}>
         <div className="detail-body" ref={activity.content}>
           <p className="muted small">
@@ -467,86 +472,124 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
           )}
         </div>
       </div>
-      <div className="detail-pane" hidden={tab !== 'files'}>
-        <div className="detail-body">
-          {files.some((f) => f.available) && <PackageFiles task={task} />}
-          {files.length > 0 ? <Files files={files} /> : <p className="muted small">No files yet.</p>}
+      {shown.has('preview') && (
+        <div className="detail-pane" hidden={tab !== 'preview'}>
+          <div className="detail-body">{ready && <Preview files={files} />}</div>
         </div>
-      </div>
+      )}
+      {shown.has('files') && (
+        <div className="detail-pane" hidden={tab !== 'files'}>
+          <div className="detail-body">{ready && <FileBrowser files={files} />}</div>
+        </div>
+      )}
     </section>
   )
 }
 
-/** The task's package as dex itself shows it: its widget slideshow, files by
- *  kind, its explanation, and each file in dex's own viewer (imported from
- *  web/src, answering from the bucket: see viewers/api.ts). */
-function PackageFiles({ task }: { task: Task }) {
+type Tab = 'activity' | 'preview' | 'files'
+const TABS: [Tab, string][] = [['activity', 'Activity'], ['preview', 'Preview'], ['files', 'Files']]
+
+/** Hands the task's uploaded files to dex's viewers (viewers/api.ts), under
+ *  the made-up root `pkg/`; true once they have them. */
+function usePackage(task: Task): boolean {
   const [ready, setReady] = useState(false)
-  const [stack, setStack] = useState<ViewerTarget[]>([])
   useLayoutEffect(() => {
     setFiles(task.files ?? [])
     setReady(true)
   }, [task.files])
-  useEffect(() => setStack([]), [task.id])
-  const available = (task.files ?? []).filter((f) => f.available).length
-  if (!ready) return null
-  const target: ViewerTarget = stack[stack.length - 1] ?? { kind: 'package', path: ROOT, title: 'Files' }
+  return ready
+}
+
+const inPackage = (files: TaskFile[]) => files.filter((f) => f.available).map((f) => `${ROOT}/${f.path}`)
+const shortName = (path: string) => path.slice(ROOT.length + 1)
+const EXPLANATION = /(^|\/)(explanation|SPEC|IDEAS)\.md$/
+
+/** What the package is for, at a glance: every file a project widget opens,
+ *  one at a time (dex's own slideshow), then its explanation. */
+function Preview({ files }: { files: TaskFile[] }) {
+  const paths = inPackage(files)
+  const [slides, setSlides] = useState(0)
+  const explanation = paths.find((p) => EXPLANATION.test(shortName(p)))
   return (
-    <div className={`dex-viewer remote-viewer${stack.length ? ' opened' : ''}`}>
-      <Viewer
-        key={target.kind === 'package' ? `package:${available}` : JSON.stringify(target)}
-        target={target}
-        onClose={() => setStack([])}
-        onBack={() => setStack((s) => s.slice(0, -1))}
-        onOpen={(next) => setStack((s) => [...s, next])}
-      />
+    <div className="dex-viewer remote-viewer preview">
+      <div className="viewer-body">
+        <WidgetSlideshow paths={paths} label={shortName} onCount={setSlides} />
+        {explanation && <AssetView key={explanation} path={explanation} />}
+        {!slides && !explanation && (
+          <p className="muted small">
+            {paths.length ? 'Nothing to preview: no file here has a widget, and there is no explanation. See Files.' : 'No files yet.'}
+          </p>
+        )}
+      </div>
     </div>
   )
 }
 
-function Files({ files }: { files: TaskFile[] }) {
-  const [busy, setBusy] = useState<string | null>(null)
+/** The package's files by kind (dex's own list), and the one opened, in dex's
+ *  own viewer, with a button to download it. */
+function FileBrowser({ files }: { files: TaskFile[] }) {
+  const [opened, setOpened] = useState<string | null>(null)
+  const paths = inPackage(files)
+  const waiting = files.length - paths.length
+  const file = opened ? files.find((f) => `${ROOT}/${f.path}` === opened) : undefined
+  if (opened && file) {
+    return (
+      <div className="dex-viewer remote-viewer opened">
+        <header className="file-bar">
+          <button className="back-btn" onClick={() => setOpened(null)} aria-label="Back to the files">‹</button>
+          <span className="viewer-path" title={file.path}>{file.path}</span>
+          <DownloadButton file={file} />
+        </header>
+        <div className="viewer-body">
+          <AssetView key={opened} path={opened} />
+        </div>
+      </div>
+    )
+  }
+  return (
+    <div className="dex-viewer remote-viewer files-list">
+      <div className="viewer-body">
+        {paths.length > 0 && <FileGroups files={paths} label={shortName} onOpen={setOpened} />}
+        {waiting > 0 && <p className="muted small">{waiting} more file{waiting === 1 ? '' : 's'} still uploading.</p>}
+        {files.length === 0 && <p className="muted small">No files yet.</p>}
+      </div>
+    </div>
+  )
+}
+
+/** Saves the file to this computer: fetched through Firebase (checked by the
+ *  storage rules), then handed to the browser as a download. */
+function DownloadButton({ file }: { file: TaskFile }) {
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const get = async (file: TaskFile, open: boolean) => {
-    setBusy(file.path)
+  const name = file.path.split('/').pop() ?? 'file'
+  const download = async () => {
+    setBusy(true)
     setError('')
     try {
-      const blob = await fetchFile(file.object)
-      const url = URL.createObjectURL(blob)
-      if (open) {
-        window.open(url, '_blank', 'noopener')
-      } else {
-        const a = document.createElement('a')
-        a.href = url
-        a.download = file.path.split('/').pop() ?? 'file'
-        a.click()
-      }
+      const url = URL.createObjectURL(await fetchFile(file.object))
+      const a = document.createElement('a')
+      a.href = url
+      a.download = name
+      a.click()
       setTimeout(() => URL.revokeObjectURL(url), 60_000)
     } catch (e) {
       setError(String((e as Error).message ?? e))
     } finally {
-      setBusy(null)
+      setBusy(false)
     }
   }
   return (
-    <div className="files">
-      <div className="small muted label">Files</div>
-      <ul>
-        {files.map((f) => (
-          <li key={f.path} className={f.available ? '' : 'pending'}>
-            <span className="path">{f.path}</span>
-            <span className="muted small">{size(f.size)}</span>
-            {f.available ? (
-              <>
-                <button className="ghost small" disabled={busy === f.path} onClick={() => void get(f, true)}>Open</button>
-                <button className="ghost small" disabled={busy === f.path} onClick={() => void get(f, false)}>Download</button>
-              </>
-            ) : <span className="muted small">uploading…</span>}
-          </li>
-        ))}
-      </ul>
-      {error && <p className="error small">{error}</p>}
-    </div>
+    <span className="download">
+      {error && <span className="error small" title={error}>Download failed</span>}
+      <button className="ghost icon" onClick={() => void download()} disabled={busy}
+        aria-label={`Download ${name}`} title={`Download ${name}`}>
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
+          strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 4v11" /><path d="m7 10 5 5 5-5" /><path d="M5 20h14" />
+        </svg>
+      </button>
+    </span>
   )
 }
 
