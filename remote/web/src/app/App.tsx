@@ -211,7 +211,6 @@ type Picked = { key: number; file: File; fraction: number; attachment?: Attachme
 let pickedKeys = 0
 
 function Composer({ project, user, onSent }: { project: Project; user: User; onSent: (id: string, title: string) => void }) {
-  const [title, setTitle] = useState('')
   const [problem, setProblem] = useState('')
   const [picked, setPicked] = useState<Picked[]>([])
   const [busy, setBusy] = useState('')
@@ -241,9 +240,10 @@ function Composer({ project, user, onSent }: { project: Project; user: User; onS
     setError('')
     setBusy('Sending')
     try {
-      const id = await submit(project.slug, title.trim(), problem.trim(), picked.map((p) => p.attachment!))
-      onSent(id, title.trim() || problem.trim().split('\n')[0].slice(0, 80))
-      setTitle(''); setProblem(''); setPicked([])
+      // No title: dex names the task from the request, as it does locally.
+      const id = await submit(project.slug, '', problem.trim(), picked.map((p) => p.attachment!))
+      onSent(id, problem.trim().split('\n')[0].slice(0, 80))
+      setProblem(''); setPicked([])
     } catch (e) {
       setError(String((e as Error).message ?? e))
     } finally {
@@ -255,8 +255,6 @@ function Composer({ project, user, onSent }: { project: Project; user: User; onS
     <div className="composer card"
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
       onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); add(Array.from(e.dataTransfer.files)) } }}>
-      <input className="title-input" placeholder="Title (optional)" value={title} maxLength={200}
-        onChange={(e) => setTitle(e.target.value)} />
       <textarea placeholder={`What should dex do in ${project.name}?`} value={problem} maxLength={20000}
         rows={4} onChange={(e) => setProblem(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send() }} />
@@ -296,9 +294,42 @@ function Composer({ project, user, onSent }: { project: Project; user: User; onS
   )
 }
 
+/**
+ * Keeps a scroll container pinned to its bottom while the reader is there:
+ * new content (steps, a question, the summary) scrolls into view. Scrolling up
+ * away from the very bottom stops it; scrolling back to the very bottom starts
+ * it again. `active` is false while the container is hidden behind another tab.
+ */
+function useStickToBottom(active: boolean) {
+  const box = useRef<HTMLDivElement>(null)
+  const content = useRef<HTMLDivElement>(null)
+  const stuck = useRef(true)
+  const toBottom = useCallback(() => {
+    const el = box.current
+    if (el && stuck.current) el.scrollTop = el.scrollHeight
+  }, [])
+  const onScroll = useCallback(() => {
+    const el = box.current
+    if (!el || !el.clientHeight) return // hidden: no position to judge
+    stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 2
+  }, [])
+  useLayoutEffect(() => {
+    if (!active) return
+    toBottom()
+    const watched = content.current
+    if (!watched) return
+    const observer = new ResizeObserver(toBottom)
+    observer.observe(watched)
+    return () => observer.disconnect()
+  }, [active, toBottom])
+  return { box, content, onScroll }
+}
+
 function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: number; onClose: () => void }) {
   const [events, setEvents] = useState<TaskEvent[]>([])
+  const [tab, setTab] = useState<'activity' | 'files'>('activity')
   const last = useRef(0)
+  const activity = useStickToBottom(tab === 'activity')
 
   usePoll(async () => {
     const fresh = await eventsOf(task.project, task.id, last.current)
@@ -313,6 +344,7 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
     [task.summary],
   )
   const steps = events.filter((e) => e.kind !== 'summary')
+  const files = task.files ?? []
 
   return (
     <section className="detail">
@@ -321,40 +353,53 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
         <span className="detail-title">{task.title}</span>
         <button className="ghost" onClick={onClose} aria-label="Close">✕</button>
       </header>
-      <div className="detail-body">
-        <p className="muted small">
-          {task.email} · {task.createdAt?.toDate().toLocaleString()}{task.machine ? ` · on ${task.machine}` : ''}
-          {task.attempts && task.attempts > 1 ? ` · attempt ${task.attempts}` : ''}
-        </p>
-        <details className="problem">
-          <summary className="small muted">Request</summary>
-          <pre>{task.problem}</pre>
-          {task.attachments?.length ? (
-            <p className="small muted">Attached: {task.attachments.map((a) => a.name).join(', ')}</p>
-          ) : null}
-        </details>
-        {task.error && <p className="error">{task.error}</p>}
-        {task.question && task.state === 'awaiting_input' && (
-          <AnswerBox key={task.question.id} task={task} question={task.question} />
-        )}
-        {summary && (
-          <div className="summary card">
-            <div className="small muted label">Summary</div>
-            <div className="prose" dangerouslySetInnerHTML={{ __html: summary }} />
-          </div>
-        )}
-        {task.files?.some((f) => f.available) && <PackageFiles task={task} />}
-        {task.files?.length > 0 && <Files files={task.files} />}
-        <div className="small muted label">Steps</div>
-        <ol className="steps">
-          {steps.map((e) => (
-            <li key={e.id} className={`step ${e.kind}`}>
-              <span className="when">{e.ts?.toDate().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
-              <span className="what">{e.text}</span>
-            </li>
-          ))}
-          {steps.length === 0 && <li className="muted small">Nothing yet. This refreshes every {pollSeconds} s.</li>}
-        </ol>
+      <nav className="detail-tabs" role="tablist">
+        <button role="tab" aria-selected={tab === 'activity'} className={tab === 'activity' ? 'on' : ''}
+          onClick={() => setTab('activity')}>Activity</button>
+        <button role="tab" aria-selected={tab === 'files'} className={tab === 'files' ? 'on' : ''}
+          onClick={() => setTab('files')}>Files{files.length ? ` (${files.length})` : ''}</button>
+      </nav>
+      {/* Both stay mounted, so each keeps its scroll position and the viewer
+          its open file across a switch. */}
+      <div className="detail-pane" ref={activity.box} onScroll={activity.onScroll} hidden={tab !== 'activity'}>
+        <div className="detail-body" ref={activity.content}>
+          <p className="muted small">
+            {task.email} · {task.createdAt?.toDate().toLocaleString()}{task.machine ? ` · on ${task.machine}` : ''}
+            {task.attempts && task.attempts > 1 ? ` · attempt ${task.attempts}` : ''}
+          </p>
+          <details className="problem">
+            <summary className="small muted">Request</summary>
+            <pre>{task.problem}</pre>
+            {task.attachments?.length ? (
+              <p className="small muted">Attached: {task.attachments.map((a) => a.name).join(', ')}</p>
+            ) : null}
+          </details>
+          <ol className="steps">
+            {steps.map((e) => (
+              <li key={e.id} className={`step ${e.kind}`}>
+                <span className="when">{e.ts?.toDate().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+                <span className="what">{e.text}</span>
+              </li>
+            ))}
+            {steps.length === 0 && <li className="muted small">Nothing yet. This refreshes every {pollSeconds} s.</li>}
+          </ol>
+          {task.error && <p className="error">{task.error}</p>}
+          {task.question && task.state === 'awaiting_input' && (
+            <AnswerBox key={task.question.id} task={task} question={task.question} />
+          )}
+          {summary && (
+            <div className="summary card">
+              <div className="small muted label">Summary</div>
+              <div className="prose" dangerouslySetInnerHTML={{ __html: summary }} />
+            </div>
+          )}
+        </div>
+      </div>
+      <div className="detail-pane" hidden={tab !== 'files'}>
+        <div className="detail-body">
+          {files.some((f) => f.available) && <PackageFiles task={task} />}
+          {files.length > 0 ? <Files files={files} /> : <p className="muted small">No files yet.</p>}
+        </div>
       </div>
     </section>
   )

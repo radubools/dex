@@ -55,7 +55,8 @@ code, pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospa
 .banner { margin: 0; padding: 8px 16px; background: rgba(248, 113, 113, 0.08); }
 
 .columns { display: grid; grid-template-columns: minmax(0, 1fr); min-height: 0; }
-.list, .detail { overflow-y: auto; min-height: 0; }
+.list { overflow-y: auto; min-height: 0; }
+.detail { overflow: hidden; min-height: 0; }
 .list { padding: 16px; max-width: 760px; width: 100%; margin: 0 auto; }
 @media (min-width: 1000px) {
   .columns.has-detail { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
@@ -70,7 +71,7 @@ code, pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospa
 .dot.on { background: var(--add); }
 
 .composer { display: grid; gap: 8px; margin: 12px 0 16px; }
-.composer input.title-input, .composer textarea {
+.composer textarea {
   width: 100%; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
 }
 .composer textarea { resize: vertical; min-height: 90px; }
@@ -97,7 +98,16 @@ code, pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospa
 .chip.failed, .chip.cancelled { color: var(--del); border-color: rgba(248, 113, 113, 0.4); }
 .chip.awaiting_input, .chip.paused, .chip.blocked { color: var(--warn); border-color: rgba(251, 191, 36, 0.4); }
 
-.detail { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.detail { display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
+/* Activity and Files scroll on their own; only Activity follows new steps. */
+.detail-pane { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
+.detail-pane[hidden] { display: none; }
+.detail-tabs { display: flex; gap: 4px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+.detail-tabs button {
+  background: none; border: none; border-bottom: 2px solid transparent; border-radius: 0;
+  color: var(--muted); padding: 10px 10px 8px; font: inherit; font-size: 13.5px; cursor: pointer;
+}
+.detail-tabs button.on { color: var(--text); border-bottom-color: var(--accent); }
 .detail-bar {
   display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line);
   position: sticky; top: 0; background: var(--bg);
