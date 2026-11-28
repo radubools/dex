@@ -215,3 +215,6 @@ button.icon { display: inline-grid; place-items: center; width: 34px; height: 34
 .chat-input:focus { outline: none; border-color: var(--accent); }
 .chat-row button.icon { border-radius: 50%; flex: none; }
 .step.followup .what { color: var(--accent); }
+.step.summary-step { display: block; padding: 6px 0; }
+.summary-toggle { justify-self: start; }
+.summary.card { display: grid; gap: 6px; }

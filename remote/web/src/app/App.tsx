@@ -537,11 +537,11 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
     }
   }, pollSeconds, [task.id])
 
-  const summary = useMemo(
-    () => (task.summary ? DOMPurify.sanitize(marked.parse(task.summary, { async: false }) as string) : ''),
-    [task.summary],
-  )
-  const steps = events.filter((e) => e.kind !== 'summary')
+  // Each attempt's summary is a step of its own, in order, so a follow-up and
+  // what it did come after the summary before it. The task's `summary` field
+  // only stands in when no summary step has arrived (an older task).
+  const steps = events
+  const lateSummary = task.summary && !events.some((e) => e.kind === 'summary') ? task.summary : null
   const files = task.files ?? []
 
   return (
@@ -574,7 +574,9 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
             ) : null}
           </details>
           <ol className="steps">
-            {steps.map((e) => (
+            {steps.map((e) => e.kind === 'summary' ? (
+              <li key={e.id} className="step summary-step"><Summary text={e.text} /></li>
+            ) : (
               <li key={e.id} className={`step ${e.kind}`}>
                 <span className="when">{e.ts?.toDate().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
                 <span className="what">{e.text}</span>
@@ -586,12 +588,7 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
           {task.question && task.state === 'awaiting_input' && (
             <AnswerBox key={task.question.id} task={task} question={task.question} />
           )}
-          {summary && (
-            <div className="summary card">
-              <div className="small muted label">Summary</div>
-              <div className="prose" dangerouslySetInnerHTML={{ __html: summary }} />
-            </div>
-          )}
+          {lateSummary && <Summary text={lateSummary} />}
         </div>
       </div>
       {shown.has('preview') && (
@@ -606,6 +603,43 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
       )}
       <FollowUp task={task} />
     </section>
+  )
+}
+
+const SUMMARY_WORDS = 500
+
+/** The source up to its `limit`th word, or null when it is no longer than that. */
+function firstWords(text: string, limit: number): string | null {
+  const words = /\S+/g
+  let count = 0
+  let match: RegExpExecArray | null
+  while ((match = words.exec(text))) {
+    count += 1
+    if (count === limit) {
+      const end = match.index + match[0].length
+      return text.slice(end).trim() ? text.slice(0, end) : null
+    }
+  }
+  return null
+}
+
+/** An attempt's closing summary: its first 500 words, and a button to show
+ *  the rest and fold it again. */
+function Summary({ text }: { text: string }) {
+  const [open, setOpen] = useState(false)
+  const short = useMemo(() => firstWords(text, SUMMARY_WORDS), [text])
+  const shown = open || short === null ? text : `${short} …`
+  const html = useMemo(() => DOMPurify.sanitize(marked.parse(shown, { async: false }) as string), [shown])
+  return (
+    <div className="summary card">
+      <div className="small muted label">Summary</div>
+      <div className="prose" dangerouslySetInnerHTML={{ __html: html }} />
+      {short !== null && (
+        <button className="ghost small summary-toggle" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+          {open ? 'Show less' : '… Show more'}
+        </button>
+      )}
+    </div>
   )
 }
 
