@@ -285,11 +285,14 @@ let pickedKeys = 0
 /** A message with attachments: files upload to the bucket as soon as they
  *  are picked or dropped, and Send waits for them. The new-task composer and
  *  a task's follow-up box are both this. */
-function MessageBox({ slug, placeholder, rows = 4, className = '', onSend }: {
+function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false, onSend }: {
   slug: string
   placeholder: string
   rows?: number
   className?: string
+  /** One line that grows as it is typed into, icons for Attach and Send, and
+   *  Enter sends (Shift+Enter, or Enter on a touch keyboard, is a new line). */
+  chat?: boolean
   onSend: (text: string, attachments: Attachment[]) => Promise<void>
 }) {
   const [text, setText] = useState('')
@@ -297,6 +300,14 @@ function MessageBox({ slug, placeholder, rows = 4, className = '', onSend }: {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const input = useRef<HTMLInputElement>(null)
+  const area = useRef<HTMLTextAreaElement>(null)
+  // A chat line grows with what is typed, up to a few lines, then scrolls.
+  useLayoutEffect(() => {
+    const el = area.current
+    if (!chat || !el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 160)}px`
+  }, [chat, text])
 
   const patch = (key: number, change: Partial<Picked>) =>
     setPicked((all) => all.map((p) => (p.key === key ? { ...p, ...change } : p)))
@@ -328,6 +339,69 @@ function MessageBox({ slug, placeholder, rows = 4, className = '', onSend }: {
     } finally {
       setBusy('')
     }
+  }
+
+  const drop = {
+    onDragOver: (e: React.DragEvent) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() },
+    onDrop: (e: React.DragEvent) => { if (e.dataTransfer.files.length) { e.preventDefault(); add(Array.from(e.dataTransfer.files)) } },
+  }
+  const fileInput = (
+    <input ref={input} type="file" multiple hidden onChange={(e) => {
+      add(Array.from(e.target.files ?? [])); e.target.value = ''
+    }} />
+  )
+  if (chat) {
+    const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+    return (
+      <div className={`chat-box ${className}`} {...drop}>
+        {picked.length > 0 && (
+          <ul className="attached small">
+            {picked.map((p) => (
+                <li key={p.key}>
+                  <span className="name">{p.file.name}</span> <span className="muted">{size(p.file.size)}</span>
+                  {p.error ? (
+                    <>
+                        <span className="error">{p.error}</span>
+                        <button className="ghost small" onClick={() => upload(p)}>Retry</button>
+                    </>
+                  ) : p.attachment ? (
+                    <span className="muted" title={p.attachment.id}>uploaded</span>
+                  ) : (
+                    <span className="muted">{p.fraction > 0 ? `uploading ${Math.round(p.fraction * 100)}%` : 'preparing…'}</span>
+                  )}
+                  <button className="ghost small" onClick={() => setPicked((all) => all.filter((q) => q.key !== p.key))}
+                    aria-label={`Remove ${p.file.name}`}>✕</button>
+                </li>
+            ))}
+          </ul>
+        )}
+        <div className="chat-row">
+          {fileInput}
+          <button className="ghost icon" onClick={() => input.current?.click()} disabled={!!busy || picked.length >= 20}
+            aria-label="Attach files" title="Attach files">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
+              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7" />
+            </svg>
+          </button>
+          <textarea ref={area} className="chat-input" placeholder={placeholder} value={text} maxLength={20000} rows={1}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+              if (e.metaKey || e.ctrlKey || (!e.shiftKey && !touch)) { e.preventDefault(); void send() }
+            }} />
+          <button className="primary icon" onClick={() => void send()} disabled={!text.trim() || !!busy || pending}
+            aria-label="Send" title={pending ? 'Waiting for uploads' : 'Send'}>
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
+              strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 19V5" /><path d="m5 12 7-7 7 7" />
+            </svg>
+          </button>
+        </div>
+        {busy && <p className="muted small">{busy}…</p>}
+        {error && <p className="error small">{error}</p>}
+      </div>
+    )
   }
 
   return (
@@ -387,26 +461,30 @@ function Composer({ project, onSent }: { project: Project; user: User; onSent: (
   )
 }
 
-/** More to say to a task: to its run now if it is running, or as its next
- *  attempt if it has finished (src/dex/remote.py `followup`). */
+/** More to say to a task, from the chat line under all three tabs: to its run
+ *  now if it is running, or as its next attempt if it has finished
+ *  (src/dex/remote.py `followup`). */
 function FollowUp({ task }: { task: Task }) {
-  const [sent, setSent] = useState(0)
+  const [sent, setSent] = useState(false)
+  useEffect(() => {
+    if (!sent) return
+    const t = setTimeout(() => setSent(false), 8000)
+    return () => clearTimeout(t)
+  }, [sent])
   const running = ACTIVE.has(task.state)
   return (
-    <div className="follow-up">
-      <div className="small muted label">Follow up</div>
+    <footer className="follow-up">
+      {sent && <p className="muted small">Sent. It shows in Activity once a dex takes it (within about 15 s).</p>}
       <MessageBox
+        chat
         slug={task.project}
-        rows={2}
-        className="follow-up-box"
-        placeholder={running ? 'Add to what dex is doing…' : 'Ask a follow-up: dex continues this task…'}
+        placeholder={running ? 'Add to what dex is doing…' : 'Ask a follow-up…'}
         onSend={async (text, attachments) => {
           await followUp(task.project, task.id, text, attachments)
-          setSent((n) => n + 1)
+          setSent(true)
         }}
       />
-      {sent > 0 && <p className="muted small">Sent. It shows in the steps above once a dex takes it (within about 15 s).</p>}
-    </div>
+    </footer>
   )
 }
 
@@ -514,7 +592,6 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
               <div className="prose" dangerouslySetInnerHTML={{ __html: summary }} />
             </div>
           )}
-          <FollowUp task={task} />
         </div>
       </div>
       {shown.has('preview') && (
@@ -527,6 +604,7 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
           <div className="detail-body">{ready && <FileBrowser files={files} />}</div>
         </div>
       )}
+      <FollowUp task={task} />
     </section>
   )
 }

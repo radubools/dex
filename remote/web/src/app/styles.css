@@ -43,7 +43,11 @@ code, pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospa
 .ghost:hover:not(:disabled) { border-color: var(--muted); }
 .ghost.small { padding: 2px 8px; }
 
-.shell { display: grid; grid-template-rows: auto auto minmax(0, 1fr); height: 100dvh; }
+/* Header, an optional banner, then the columns filling what is left: a grid
+   with a row per child left the columns in the banner's row when it was absent. */
+.shell { display: flex; flex-direction: column; height: 100dvh; }
+.shell > .columns { flex: 1; }
+.shell > header, .shell > .banner { flex: none; }
 .top {
   display: flex; align-items: center; gap: 10px; padding: 10px 16px;
   border-bottom: 1px solid var(--line); background: var(--panel); min-width: 0;
@@ -110,7 +114,7 @@ body.resizing iframe { pointer-events: none; }
 .chip.failed, .chip.cancelled { color: var(--del); border-color: rgba(248, 113, 113, 0.4); }
 .chip.awaiting_input, .chip.paused, .chip.blocked { color: var(--warn); border-color: rgba(251, 191, 36, 0.4); }
 
-.detail { display: grid; grid-template-rows: auto auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
+.detail { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); }
 /* Activity and Files scroll on their own; only Activity follows new steps. */
 .detail-pane { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
 .detail-pane[hidden] { display: none; }
@@ -195,5 +199,19 @@ button.icon { display: inline-grid; place-items: center; width: 34px; height: 34
 /* With the pane held to its width, wide code scrolls inside its own box. */
 .remote-viewer pre, .remote-viewer .code-view { max-width: 100%; overflow-x: auto; }
 
-.follow-up { display: grid; gap: 6px; margin-top: 4px; }
+/* The follow-up chat line, under whichever tab is open. */
+.follow-up {
+  display: grid; gap: 6px; padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line); background: var(--bg);
+}
+.follow-up p { margin: 0; }
+.chat-box { display: grid; gap: 6px; }
+.chat-row { display: flex; align-items: flex-end; gap: 6px; }
+.chat-input {
+  flex: 1; min-width: 0; resize: none; overflow-y: auto; max-height: 160px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 18px;
+  padding: 8px 12px; font: inherit; line-height: 1.35; color: inherit;
+}
+.chat-input:focus { outline: none; border-color: var(--accent); }
+.chat-row button.icon { border-radius: 50%; flex: none; }
 .step.followup .what { color: var(--accent); }
