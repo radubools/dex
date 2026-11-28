@@ -110,7 +110,7 @@ body.resizing iframe { pointer-events: none; }
 .chip.failed, .chip.cancelled { color: var(--del); border-color: rgba(248, 113, 113, 0.4); }
 .chip.awaiting_input, .chip.paused, .chip.blocked { color: var(--warn); border-color: rgba(251, 191, 36, 0.4); }
 
-.detail { display: grid; grid-template-rows: auto auto minmax(0, 1fr); }
+.detail { display: grid; grid-template-rows: auto auto minmax(0, 1fr); grid-template-columns: minmax(0, 1fr); }
 /* Activity and Files scroll on their own; only Activity follows new steps. */
 .detail-pane { overflow-y: auto; min-height: 0; overscroll-behavior: contain; }
 .detail-pane[hidden] { display: none; }
@@ -125,7 +125,9 @@ body.resizing iframe { pointer-events: none; }
   position: sticky; top: 0; background: var(--bg);
 }
 .detail-title { font-weight: 600; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.detail-body { padding: 12px 16px 32px; display: grid; gap: 12px; align-content: start; }
+/* One column the pane's width: an implicit `auto` column grows to its widest
+   child (a long file name, a widget's frame) and pushes past a phone's edge. */
+.detail-body { padding: 12px 16px 32px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; }
 .detail-body p { margin: 0; }
 .label { text-transform: uppercase; letter-spacing: 0.06em; font-size: 11px; margin-bottom: 4px; }
 .problem pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); padding: 10px; border-radius: 10px; margin: 6px 0 0; font-size: 13px; }
@@ -152,7 +154,13 @@ body.resizing iframe { pointer-events: none; }
 .options { display: flex; flex-wrap: wrap; gap: 6px; }
 .answer-input { flex: 1; min-width: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
 
-.project-pick { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.project-pick { display: flex; align-items: center; gap: 6px; flex: none; }
+.top button { white-space: nowrap; flex: none; }
+/* A phone has room for the picker and Sign out, not the email as well. */
+@media (max-width: 520px) {
+  .top .who, .project-pick > .muted { display: none; }
+  .top select { max-width: 52vw; }
+}
 
 /* dex's own viewer (web/src/components/Viewer.tsx), inline in a task rather
    than the full-screen pane it is in dex. */
@@ -167,4 +175,7 @@ body.resizing iframe { pointer-events: none; }
 .remote-viewer .file-bar .viewer-path { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .remote-viewer .download { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
 button.icon { display: inline-grid; place-items: center; width: 34px; height: 34px; padding: 0; }
-.remote-viewer.preview .viewer-body, .remote-viewer.files-list .viewer-body { display: grid; gap: 14px; }
+.remote-viewer.preview .viewer-body, .remote-viewer.files-list .viewer-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.remote-viewer .package-link { max-width: 100%; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+.remote-viewer .slideshow-title { min-width: 0; }
+.remote-viewer .slideshow-name { overflow-wrap: anywhere; }
