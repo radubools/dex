@@ -871,6 +871,8 @@ class RemoteBridge:
         self._last_access = 0.0
         self.verifier: Any = None
         self._seen: dict[str, float] = {}
+        #: Subscriptions known to exist, so each is made (or checked) once.
+        self._subscribed: set[str] = set()
 
     # lifecycle -------------------------------------------------------------
 
@@ -981,6 +983,19 @@ class RemoteBridge:
             writes.append(self.google.update(f"projects/{project}", fields, mask))
         if writes:
             await self.google.commit(writes)
+        # Every project on the page gets its subscription now, served or not:
+        # Pub/Sub keeps a message only for subscriptions that exist when it is
+        # published, so a request sent before any machine had served its
+        # project was dropped rather than waiting for one.
+        listed = set(await self.google.list_docs("projects")) | set(enabled)
+        for project in sorted(listed - self._subscribed):
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", project):
+                continue
+            try:
+                await self.google.ensure_subscription(project)
+                self._subscribed.add(project)
+            except Exception as exc:  # noqa: BLE001 - tried again at the next sync
+                log.warning("remote: subscription for %s: %s", project, exc)
         users = await self.google.list_docs("users")
         everyone = {email.lower() for email, user in users.items() if user.get("role") in ("user", "admin")}
         self.status.refused = await self.google.topic_publishers(everyone)
@@ -991,7 +1006,9 @@ class RemoteBridge:
 
     async def poll(self, project: str) -> None:
         assert self.google is not None
-        await self.google.ensure_subscription(project)
+        if project not in self._subscribed:
+            await self.google.ensure_subscription(project)
+            self._subscribed.add(project)
         messages = await self.google.pull(project)
         done: list[str] = []
         for message in messages:

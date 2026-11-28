@@ -73,8 +73,13 @@ Pub/Sub access. That is expected for a private app; *Advanced → continue*.
    `<project>`**. It is off for every project until you turn it on.
 
 Each project gets its own Pub/Sub subscription; two machines serving the same
-project share it, and each request goes to one of them. A request sent while
-no machine serves its project waits in the queue for up to 7 days.
+project share it, and each request goes to one of them. Any dex with the
+config makes one for every project in Firestore `projects`, served or not,
+within two minutes of it appearing there, so a request sent while no machine
+serves its project waits in the queue for up to 7 days. (Pub/Sub keeps a
+message only for subscriptions that existed when it was sent: one sent to a
+project in the first two minutes after it was added, before any dex has
+synced, is lost.)
 
 Attachments upload to the bucket the moment they are picked (or dropped on
 the composer), each named by the SHA-256 of its bytes: its attachment id. A

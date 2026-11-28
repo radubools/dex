@@ -16,7 +16,10 @@ tests point that at nothing (`tests/conftest.py`).
 
 1. Every two minutes: write `projects/<slug>` for the projects switched on
    (this machine's `machines.<name>` only), and set the Pub/Sub topic's
-   publishers to the people Firestore `users/<email>` authorises.
+   publishers to the people Firestore `users/<email>` authorises. Make the
+   filtered subscription of every project in Firestore `projects`, served or
+   not: Pub/Sub keeps a message only for subscriptions that exist when it is
+   published, so without one a request to an unserved project was dropped.
 2. For each project switched on: make its filtered subscription if needed,
    pull, and handle each message:
    - `kind: task`: check the Firebase ID token in the message was valid at

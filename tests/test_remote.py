@@ -223,6 +223,14 @@ async def test_projects_and_publishers_follow_the_firebase_user_list(bridge, db)
     assert google.publishers == {"op@x.com", "boss@x.com"}
     assert google.docs["projects/ml"]["name"] == "Machine learning"
     assert made.status.machine in google.docs["projects/ml"]["machines"]
+    assert google.subscriptions == {"ml"}
+
+    # A project on the page that no machine serves yet gets its subscription
+    # too, so what is sent to it waits for a machine instead of being dropped.
+    google.docs["projects/romans"] = {"slug": "romans", "name": "Romans"}
+    google.docs["projects/Bad Slug!"] = {"name": "typed by hand"}
+    await made.sync_access(await made.enabled_projects())
+    assert google.subscriptions == {"ml", "romans"}
 
     # Switched off: this machine is taken off the project.
     await SettingsStore(db).set(setting_key("ml"), False)
