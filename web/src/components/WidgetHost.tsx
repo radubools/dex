@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { readAsset, writeAsset, type WidgetInfo } from '../api'
+import { assetUrl, readAsset, writeAsset, type WidgetInfo } from '../api'
 
 /**
  * Runs a project widget in a sandboxed iframe.
@@ -293,10 +293,7 @@ export function WidgetHost({
           if (msg.binary) {
             // Fetched here, with credentials, and handed over as bytes. The
             // frame turns them into a blob URL of its own.
-            const response = await fetch(
-              `/api/assets/raw?path=${encodeURIComponent(normalised)}`,
-              { credentials: 'same-origin' },
-            )
+            const response = await fetch(assetUrl(normalised), { credentials: 'same-origin' })
             if (!response.ok) throw new Error(`asset ${response.status}`)
             const buffer = await response.arrayBuffer()
             frame.current?.contentWindow?.postMessage(

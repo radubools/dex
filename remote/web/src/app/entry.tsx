@@ -7,11 +7,12 @@ import type { AppContext } from '../firebase'
 import { App } from './App'
 import { init } from './data'
 import css from './styles.css?inline'
+import viewerCss from 'virtual:dex-viewer-css'
 
 export function mount(el: HTMLElement, ctx: AppContext) {
   init(ctx)
   const style = document.createElement('style')
-  style.textContent = css
+  style.textContent = `${viewerCss}\n${css}`
   document.head.appendChild(style)
   const root = createRoot(el)
   root.render(

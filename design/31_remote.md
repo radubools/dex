@@ -46,7 +46,27 @@ last_state, files, done)`: `request_id` keeps a redelivered message from
 queueing twice; `last_seq` is how far the events are mirrored; `files` is what
 was uploaded (`path → [size, mtime_ns]`).
 
+## Viewers
+
+The page shows files with dex's own viewers. `remote/web/vite.app.config.ts`
+imports `web/src/components/Viewer.tsx` (and what it imports) into the app
+bundle, redirecting their `../api` and `../assetChanges` to
+`remote/web/src/app/viewers/` and building their CSS from `web/src/styles.css`
+(rules naming a class those files use, scoped under `.dex-viewer`). Files sit
+under a made-up root `pkg/`. `sync_files` supplies what dex's server answers
+on request: a Firebase download token per object (the URL is in the task's
+`files` list, readable only by people granted the project), the widget per
+file (`widgets.resolve_many` on the real asset path; the bundle uploaded once
+per build, remembered in the `remote_widgets` setting), a table sidecar
+(`tables.read_page`, up to 5,000 rows a sheet, 8 MB) and animation info
+(`animation.describe`; a GIF gets no sections and one speed, as re-timing is
+server-side). Mermaid loads from jsDelivr at dex's version, because the bundle
+is one module imported from a blob URL and cannot load chunks of its own.
+
 ## Improvement opportunities
+
+- **Download tokens outlive a revoked grant.** Someone removed from a project
+  keeps any file URL they already had until the object is re-uploaded.
 
 - **Approvals stay local.** A task waiting on a tool approval shows "waiting
   for the operator" on the page and nothing more; only questions can be

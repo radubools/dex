@@ -44,6 +44,7 @@ import logging
 import mimetypes
 import os
 import re
+import secrets
 import socket
 import time
 from dataclasses import dataclass, field
@@ -632,6 +633,30 @@ class Google:
         if reply.is_error:
             raise RuntimeError(f"upload {name}: {reply.status_code} {reply.text[:300]}")
 
+    async def upload_bytes(self, name: str, data: bytes, content_type: str = "application/json") -> None:
+        reply = await self._call(
+            "POST",
+            f"https://storage.googleapis.com/upload/storage/v1/b/{self.config.bucket}/o",
+            params={"uploadType": "media", "name": name},
+            headers={"Content-Type": content_type},
+            content=data,
+        )
+        if reply.is_error:
+            raise RuntimeError(f"upload {name}: {reply.status_code} {reply.text[:300]}")
+
+    async def set_token(self, name: str, token: str) -> str:
+        """Give an object a Firebase download token and return its download URL:
+        a capability URL, so viewers (`<img>`, `<video>`, a widget's bundle) can
+        load it without a sign-in header. Only people the project is granted to
+        ever see it, in the task's Firestore document."""
+        reply = await self._call(
+            "PATCH", f"https://storage.googleapis.com/storage/v1/b/{self.config.bucket}/o/{quote(name, safe='')}",
+            json={"metadata": {"firebaseStorageDownloadTokens": token}},
+        )
+        if reply.is_error:
+            raise RuntimeError(f"token {name}: {reply.status_code} {reply.text[:300]}")
+        return download_url(self.config.bucket, name, token)
+
     async def download(self, name: str, limit: int = 100 * 1024 * 1024) -> bytes:
         reply = await self._call(
             "GET", f"https://storage.googleapis.com/storage/v1/b/{self.config.bucket}/o/{quote(name, safe='')}",
@@ -649,6 +674,72 @@ class Google:
         )
         if reply.is_error and reply.status_code != 404:
             raise RuntimeError(f"delete {name}: {reply.status_code}")
+
+
+# -------------------------------------------------------------------- views
+
+#: How much of a data file the page gets as a table: the viewer pages through
+#: these rows itself, as nothing in the cloud can cut pages on request.
+VIEW_TABLE_ROWS = 5000
+VIEW_TABLE_BYTES = 8 * 1024 * 1024
+ANIMATED = (".gif", ".mp4", ".webm", ".mov")
+
+
+def download_url(bucket: str, name: str, token: str) -> str:
+    return (f"https://firebasestorage.googleapis.com/v0/b/{bucket}/o/{quote(name, safe='')}"
+            f"?alt=media&token={token}")
+
+
+def new_token() -> str:
+    return secrets.token_hex(16)
+
+
+def table_view(path: Path) -> dict[str, Any] | None:
+    """A data file as the page's table viewer reads it: every sheet's columns
+    and up to `VIEW_TABLE_ROWS` rows, cut by `tables` exactly as local dex's
+    viewer would. None when it is not a table (a `.json` that is not a list of
+    objects) or too large to send whole."""
+    from . import tables  # noqa: PLC0415
+
+    if not tables.readable(path):
+        return None
+    try:
+        first = tables.read_page(path, offset=0, limit=tables.MAX_LIMIT)
+        sheets = first.get("sheets") or None
+        pages: dict[str, Any] = {}
+        for sheet in sheets or [None]:
+            rows: list[list[str]] = []
+            columns: list[str] = []
+            total = 0
+            while len(rows) < VIEW_TABLE_ROWS:
+                page = first if not rows and sheet in (None, first.get("sheet")) else tables.read_page(
+                    path, sheet=sheet, offset=len(rows), limit=tables.MAX_LIMIT)
+                columns, total = page["columns"], page["total"]
+                rows += page["rows"]
+                if not page["rows"] or len(rows) >= total:
+                    break
+            pages[sheet or ""] = {"columns": columns, "rows": rows[:VIEW_TABLE_ROWS], "total": total}
+    except tables.Unreadable:
+        return None
+    return {"sheets": sheets, "pages": pages}
+
+
+def animation_view(path: Path, default_speed: float) -> dict[str, Any] | None:
+    """What local dex's players ask `/api/assets/animation` for. A video seeks
+    to its sections by itself; a GIF's speeds and sections are re-encoded by
+    the server, which the page does not have, so it plays as it is."""
+    from . import animation  # noqa: PLC0415
+
+    if path.suffix.lower() not in ANIMATED:
+        return None
+    try:
+        info = animation.describe(path)
+    except Exception as exc:  # noqa: BLE001 - a viewer extra, never a reason not to send the file
+        log.info("remote: no animation info for %s: %s", path.name, exc)
+        return None
+    if info.get("kind") == "gif":
+        return {**info, "checkpoints": [], "named": False, "speeds": [1.0], "defaultSpeed": 1.0}
+    return {**info, "defaultSpeed": default_speed}
 
 
 # --------------------------------------------------------------- attachments
@@ -1211,30 +1302,41 @@ class RemoteBridge:
     async def sync_files(self, project: str, root: str, latest_id: str,
                          row: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]:
         """Upload what changed in the package. Returns the file list for the
-        task document (None when nothing changed) and the new upload record."""
+        task document (None when nothing changed) and the new upload record.
+
+        Each file is uploaded with a download token, and with what local dex's
+        viewers would ask its server for: the widget this project opens it
+        with (whose bundle is uploaded too), a data file's table, an
+        animation's sections. The page has no server to ask."""
         assert self.google is not None
         task = await self.tasks.tasks.get(latest_id)
         before = row["files"]
         if not isinstance(before, dict):
             before = Database.load(before) if before else {}
-        before = dict(before or {})
+        # Records from before downloads had tokens are sent again.
+        before = {p: v for p, v in dict(before or {}).items() if isinstance(v, dict)}
         if task is None or task.scope != "package":
             return None, before
         directory = task.output_dir(self.config.assets_dir)
         found = scan_files(directory)
-        changed = [p for p, stat in found.items() if before.get(p) != list(stat)]
+        changed = [p for p, stat in found.items() if (before.get(p) or {}).get("stat") != list(stat)]
         gone = [p for p in before if p not in found]
         if not changed and not gone:
             return None, before
 
         prefix = f"projects/{project}/tasks/{root}/files/"
+        views = f"projects/{project}/tasks/{root}/view/"
 
-        def listing(available: dict[str, Any]) -> list[dict[str, Any]]:
-            return [
-                {"path": p, "size": found[p][0], "available": p in available,
-                 "object": prefix + p}
-                for p in sorted(found)
-            ]
+        def listing(current: dict[str, Any]) -> list[dict[str, Any]]:
+            out = []
+            for p in sorted(found):
+                entry: dict[str, Any] = {"path": p, "size": found[p][0], "available": p in current,
+                                         "object": prefix + p}
+                if p in current:
+                    entry["url"] = current[p]["url"]
+                    entry.update(current[p].get("view") or {})
+                out.append(entry)
+            return out
 
         # First the list with the new files pending, so the page can show them
         # arriving; then each upload; then the list with them available.
@@ -1243,12 +1345,67 @@ class RemoteBridge:
             f"projects/{project}/tasks/{root}", {"files": listing(current)}, ["files"]
         )])
         for path in gone:
-            with contextlib.suppress(Exception):
-                await self.google.delete_object(prefix + path)
+            for name in (prefix + path, f"{views}{path}.table.json"):
+                with contextlib.suppress(Exception):
+                    await self.google.delete_object(name)
+        speed = await self.settings.animation_speed()
+        widgets_for = await self.widgets_for(project, directory, changed)
         for path in changed:
             try:
                 await self.google.upload(prefix + path, directory / path)
-                current[path] = list(found[path])
+                url = await self.google.set_token(prefix + path, new_token())
+                view: dict[str, Any] = {}
+                if path in widgets_for:
+                    view["widget"] = widgets_for[path]
+                table = await asyncio.to_thread(table_view, directory / path)
+                data = json.dumps(table, separators=(",", ":")).encode() if table else b""
+                if data and len(data) <= VIEW_TABLE_BYTES:
+                    await self.google.upload_bytes(f"{views}{path}.table.json", data)
+                    view["table"] = await self.google.set_token(f"{views}{path}.table.json", new_token())
+                motion = await asyncio.to_thread(animation_view, directory / path, speed)
+                if motion:
+                    view["animation"] = motion
+                current[path] = {"stat": list(found[path]), "url": url, "view": view}
             except Exception as exc:  # noqa: BLE001 - try again next tick
                 log.warning("remote: upload %s failed: %s", path, exc)
         return listing(current), current
+
+    async def widgets_for(self, project: str, directory: Path, paths: list[str]) -> dict[str, dict[str, Any]]:
+        """The widget this project opens each of `paths` with, as the page
+        loads it: its bundle uploaded once per build, under a download token."""
+        from . import widgets  # noqa: PLC0415
+
+        assert self.google is not None
+        try:
+            base = directory.relative_to(self.config.assets_dir).as_posix()
+        except ValueError:
+            return {}
+        try:
+            found = await asyncio.to_thread(
+                widgets.resolve_many, self.config.assets_dir, self.config.workspace,
+                [f"{base}/{p}" for p in paths],
+            )
+        except Exception as exc:  # noqa: BLE001 - files still go, in the built-in viewers
+            log.warning("remote: widgets for %s: %s", base, exc)
+            return {}
+        bundles = await self.settings.get("remote_widgets", {}) or {}
+        out: dict[str, dict[str, Any]] = {}
+        for full, widget in found.items():
+            name = (f"projects/{project}/widgets/{widget.skill}/{widget.skill_version}/"
+                    f"{widget.name}/{widget.version}.js")
+            if name not in bundles:
+                bundle = widgets.bundle_path(self.config.workspace, widget.skill, widget.skill_version, widget.name)
+                if bundle is None:
+                    continue
+                try:
+                    await self.google.upload(name, bundle)
+                    bundles[name] = await self.google.set_token(name, new_token())
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("remote: widget bundle %s failed: %s", name, exc)
+                    continue
+                await self.settings.set("remote_widgets", bundles)
+            out[full[len(base) + 1:]] = {
+                "name": widget.name, "title": widget.title, "description": widget.description,
+                "version": widget.version, "built": True, "url": bundles[name],
+            }
+        return out

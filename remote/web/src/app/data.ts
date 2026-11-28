@@ -19,7 +19,18 @@ export type Project = {
   machines: Record<string, { seen?: Timestamp }>
 }
 
-export type TaskFile = { path: string; size: number; available: boolean; object: string }
+export type TaskFile = {
+  path: string
+  size: number
+  available: boolean
+  object: string
+  /** Download URL (with a token) once uploaded; and what dex's viewers would
+   *  ask its server for, worked out by local dex (src/dex/remote.py). */
+  url?: string
+  widget?: { name: string; title: string; description: string; version: string; built: boolean; url: string }
+  table?: string
+  animation?: Record<string, unknown>
+}
 
 /** A file uploaded to the bucket, named by the SHA-256 of its bytes. */
 export type Attachment = { id: string; name: string; size: number }

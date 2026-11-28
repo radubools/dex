@@ -31,7 +31,8 @@ any other dex task.
 | Served projects, tasks, steps | Firestore `projects/…` | local dex | users granted the project |
 | Queue | Pub/Sub `dex-tasks` | authorised users (IAM, synced by dex) | local dex |
 | Attachments | `dex-remote-files/projects/<p>/attachments/<uid>/<sha256>` | their sender | sender, local dex |
-| Results | `dex-remote-files/projects/<p>/tasks/<id>/files/…` | local dex | users granted the project |
+| Results | `dex-remote-files/projects/<p>/tasks/<id>/files/…` (+ `view/` tables) | local dex | users granted the project (download URLs in the task's file list) |
+| Widget bundles | `dex-remote-files/projects/<p>/widgets/<skill>/<version>/<widget>/<build>.js` | local dex | users granted the project (same) |
 
 Local dex uses one service account, `dex-local`, with full read/write on
 Firestore, the files bucket and Pub/Sub.
@@ -82,6 +83,20 @@ it downloaded before (`datasets/<p>/remote/attachments/<id>/`) or any file in
 the project's data with the same contents, and downloads only what it lacks,
 checking the bytes against the id. A file already in the bucket is not
 uploaded again.
+
+Files open in dex's own viewers: the same components as dex's Library
+(`web/src/components/Viewer.tsx` and what it uses), built into the page with
+their API pointed at the bucket (`web/src/app/viewers/`). So a package shows
+its widget slideshow, its files by kind and its explanation, and each file
+opens as in dex: project widgets (a pose, a score), video with its sections,
+tables, Markdown with diagrams, code, HTML pages. Local dex does ahead of time
+what its server does on request there: each file gets a download token, and
+the task's file list says which widget opens it (the bundle is uploaded once
+per build, under `projects/<p>/widgets/`), a data file's first 5,000 rows, and
+an animation's sections. What needs a server stays in dex: a GIF plays at its
+own speed, without stepping through sections; a widget cannot save; an HTML
+page's relative `import`s and CSS `url()`s are not rewritten (its `src`,
+`href` and `fetch` are).
 
 What the page sees of a task: its state, one line per step ("Reading
 utils.py", "Running tests", the agent's own short description of a shell

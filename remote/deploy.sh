@@ -22,6 +22,8 @@ if ! gcloud storage buckets describe "gs://${project}-tfstate" --project "$proje
   gcloud storage buckets update "gs://${project}-tfstate" --versioning
 fi
 
+# The page builds dex's own viewers from ../web, with the repository's packages.
+[ -d "$here/../node_modules/mermaid" ] || (cd "$here/.." && npm ci --no-audit --no-fund >/dev/null)
 (cd "$here/web" && npm ci --no-audit --no-fund >/dev/null && npm run build)
 
 cd "$here/terraform"

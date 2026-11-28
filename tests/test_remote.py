@@ -151,6 +151,13 @@ class FakeGoogle:
     async def upload(self, name, path):
         self.objects[name] = path.read_bytes()
 
+    async def upload_bytes(self, name, data, content_type="application/json"):
+        self.objects[name] = data
+
+    async def set_token(self, name, token):
+        assert name in self.objects
+        return f"https://dl/{name}?token={token}"
+
     async def delete_object(self, name):
         self.objects.pop(name, None)
 
@@ -296,8 +303,11 @@ async def test_mirror_sends_one_liners_and_files(bridge, db, config):
                                               "Fitted the model.", "Succeeded"]
     assert doc["state"] == "succeeded" and doc["summary"] == "Fitted the model."
     assert doc.get("question") is None
-    assert doc["files"] == [{"path": "plots/loss.png", "size": 3, "available": True,
-                             "object": f"projects/ml/tasks/{task_id}/files/plots/loss.png"}]
+    [entry] = doc["files"]
+    assert {k: v for k, v in entry.items() if k != "url"} == {
+        "path": "plots/loss.png", "size": 3, "available": True,
+        "object": f"projects/ml/tasks/{task_id}/files/plots/loss.png"}
+    assert entry["url"].startswith(f"https://dl/projects/ml/tasks/{task_id}/files/plots/loss.png?token=")
     assert google.objects[f"projects/ml/tasks/{task_id}/files/plots/loss.png"] == b"png"
     assert await db.pool.fetchval("SELECT done FROM remote_tasks") is True
 
@@ -305,6 +315,61 @@ async def test_mirror_sends_one_liners_and_files(bridge, db, config):
     before = len(google.commits)
     await made.mirror_all()
     assert len(google.commits) == before
+
+
+async def test_files_carry_what_the_viewers_need(bridge, db, config, monkeypatch):
+    from dex import widgets
+
+    made, google, manager, _ = bridge
+    _authorise(google, "op@x.com", "admin")
+    google.request("ml", "req-0013", token="op@x.com|u1", title="Pose", problem="Make a pose")
+    await made.poll("ml")
+    task_id = await db.pool.fetchval("SELECT task_id FROM remote_tasks")
+    task = await manager.tasks.get(task_id)
+    out = task.output_dir(config.assets_dir)
+    (out / "poses").mkdir(parents=True)
+    (out / "poses" / "warrior.json").write_text('{"landmarks": []}')
+    (out / "scores.csv").write_text("name,score\nwarrior,9\ntree,7\n")
+    (out / "notes.json").write_text('{"not": "a table"}')
+    old = time.time() - 60
+    for f in out.rglob("*"):
+        os.utime(f, (old, old))
+
+    bundle = config.workspace / "bundle.js"
+    bundle.write_text("export function mount() {}")
+    widget = widgets.Widget(name="pose-viewer", title="Pose", skill="yoga-pose", skill_version="abc123",
+                            version="17", built=True)
+    asked: list[list[str]] = []
+
+    def resolve_many(assets_dir, workspace, paths):
+        asked.append(paths)
+        return {p: widget for p in paths if p.endswith("/poses/warrior.json")}
+
+    monkeypatch.setattr(widgets, "resolve_many", resolve_many)
+    monkeypatch.setattr(widgets, "bundle_path", lambda *a: bundle)
+
+    await made.mirror_all()
+    files = {f["path"]: f for f in google.docs[f"projects/ml/tasks/{task_id}"]["files"]}
+    base = out.relative_to(config.assets_dir).as_posix()
+    assert sorted(asked[0]) == [f"{base}/notes.json", f"{base}/poses/warrior.json", f"{base}/scores.csv"]
+    bundle_object = "projects/ml/widgets/yoga-pose/abc123/pose-viewer/17.js"
+    assert files["poses/warrior.json"]["widget"]["name"] == "pose-viewer"
+    assert files["poses/warrior.json"]["widget"]["url"].startswith(f"https://dl/{bundle_object}?token=")
+    assert google.objects[bundle_object] == b"export function mount() {}"
+    table = json.loads(google.objects[f"projects/ml/tasks/{task_id}/view/scores.csv.table.json"])
+    assert table["pages"][""] == {"columns": ["name", "score"], "rows": [["warrior", "9"], ["tree", "7"]], "total": 2}
+    assert files["scores.csv"]["table"].startswith("https://dl/")
+    assert "table" not in files["notes.json"] and "widget" not in files["scores.csv"]
+
+    # A second package of the same project reuses the uploaded bundle.
+    uploads = len([o for o in google.objects if o.endswith(".js")])
+    (out / "poses" / "tree.json").write_text("{}")
+    os.utime(out / "poses" / "tree.json", (old, old))
+    monkeypatch.setattr(widgets, "resolve_many", lambda a, w, paths: {p: widget for p in paths})
+    await made.mirror_all()
+    files = {f["path"]: f for f in google.docs[f"projects/ml/tasks/{task_id}"]["files"]}
+    assert files["poses/tree.json"]["widget"]["url"] == files["poses/warrior.json"]["widget"]["url"]
+    assert len([o for o in google.objects if o.endswith(".js")]) == uploads
 
 
 async def test_the_token_not_the_body_says_who_sent_it(bridge, db):

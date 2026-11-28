@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Viewer, type ViewerTarget } from '../../../../web/src/components/Viewer'
+import { ROOT, setFiles } from './viewers/api'
 import type { User } from 'firebase/auth'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
@@ -341,6 +343,7 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
             <div className="prose" dangerouslySetInnerHTML={{ __html: summary }} />
           </div>
         )}
+        {task.files?.some((f) => f.available) && <PackageFiles task={task} />}
         {task.files?.length > 0 && <Files files={task.files} />}
         <div className="small muted label">Steps</div>
         <ol className="steps">
@@ -354,6 +357,33 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
         </ol>
       </div>
     </section>
+  )
+}
+
+/** The task's package as dex itself shows it: its widget slideshow, files by
+ *  kind, its explanation, and each file in dex's own viewer (imported from
+ *  web/src, answering from the bucket: see viewers/api.ts). */
+function PackageFiles({ task }: { task: Task }) {
+  const [ready, setReady] = useState(false)
+  const [stack, setStack] = useState<ViewerTarget[]>([])
+  useLayoutEffect(() => {
+    setFiles(task.files ?? [])
+    setReady(true)
+  }, [task.files])
+  useEffect(() => setStack([]), [task.id])
+  const available = (task.files ?? []).filter((f) => f.available).length
+  if (!ready) return null
+  const target: ViewerTarget = stack[stack.length - 1] ?? { kind: 'package', path: ROOT, title: 'Files' }
+  return (
+    <div className={`dex-viewer remote-viewer${stack.length ? ' opened' : ''}`}>
+      <Viewer
+        key={target.kind === 'package' ? `package:${available}` : JSON.stringify(target)}
+        target={target}
+        onClose={() => setStack([])}
+        onBack={() => setStack((s) => s.slice(0, -1))}
+        onOpen={(next) => setStack((s) => [...s, next])}
+      />
+    </div>
   )
 }
 

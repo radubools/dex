@@ -131,3 +131,11 @@ code, pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospa
 .answer-input { flex: 1; min-width: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
 
 .project-pick { display: flex; align-items: center; gap: 6px; min-width: 0; }
+
+/* dex's own viewer (web/src/components/Viewer.tsx), inline in a task rather
+   than the full-screen pane it is in dex. */
+.remote-viewer { flex: none; margin: 12px 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: clip; background: var(--panel); }
+.remote-viewer .viewer { position: static; inset: auto; height: auto; animation: none; z-index: auto; border: none; border-radius: 0; background: transparent; box-shadow: none; }
+.remote-viewer .viewer-body { padding: 12px; max-height: 85vh; }
+.remote-viewer:not(.opened) .viewer-bar { display: none; }
+.remote-viewer .package-title { font-size: 15px; margin: 0 0 8px; }
