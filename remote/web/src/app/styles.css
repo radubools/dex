@@ -58,13 +58,25 @@ code, pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospa
 .list { overflow-y: auto; min-height: 0; }
 .detail { overflow: hidden; min-height: 0; }
 .list { padding: 16px; max-width: 760px; width: 100%; margin: 0 auto; }
+.divider { display: none; }
 @media (min-width: 1000px) {
-  .columns.has-detail { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .columns.has-detail .list { margin: 0; max-width: none; border-right: 1px solid var(--line); }
+  /* --split is the list's share, set by dragging the divider. */
+  .columns.has-detail {
+    grid-template-columns: minmax(0, calc(var(--split, 0.5) * 100% - 4px)) 8px minmax(0, 1fr);
+  }
+  .columns.has-detail .list { margin: 0; max-width: none; }
+  .divider {
+    display: block; cursor: col-resize; touch-action: none; position: relative;
+    background: linear-gradient(var(--line), var(--line)) center / 1px 100% no-repeat;
+  }
+  .divider:hover, .divider:focus-visible { background-image: linear-gradient(var(--accent), var(--accent)); background-size: 2px 100%; outline: none; }
 }
 @media (max-width: 999px) {
   .columns.has-detail .list { display: none; }
 }
+/* While dragging: no text selection, and the resize cursor everywhere. */
+body.resizing { cursor: col-resize; user-select: none; }
+body.resizing iframe { pointer-events: none; }
 
 .served { display: flex; align-items: center; gap: 8px; color: var(--muted); margin-bottom: 8px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--line); flex: none; }

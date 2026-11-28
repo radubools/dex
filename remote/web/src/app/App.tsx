@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Viewer, type ViewerTarget } from '../../../../web/src/components/Viewer'
 import { ROOT, setFiles } from './viewers/api'
+import type React from 'react'
 import type { User } from 'firebase/auth'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
@@ -160,9 +161,11 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId }: {
   const machines = served(project)
   const task = tasks?.find((t) => t.id === taskId) ?? null
   const rejected = requests.filter((r) => r.status === 'rejected')
+  const columns = useRef<HTMLDivElement>(null)
+  const [split, setSplit] = useSplit()
 
   return (
-    <div className={`columns ${task ? 'has-detail' : ''}`}>
+    <div ref={columns} className={`columns ${task ? 'has-detail' : ''}`} style={{ '--split': split } as React.CSSProperties}>
       <section className="list">
         <div className="served small">
           <span className={`dot ${machines ? 'on' : ''}`} />
@@ -200,8 +203,77 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId }: {
           {tasks?.length === 0 && sent.length === 0 && <li className="muted small empty">No tasks yet. Describe one above.</li>}
         </ul>
       </section>
+      {task && <Divider split={split} onSplit={setSplit} columns={columns} />}
       {task && <TaskView key={task.id} task={task} pollSeconds={pollSeconds} onClose={() => setTaskId(null)} />}
     </div>
+  )
+}
+
+const SPLIT_KEY = 'dex-remote-split'
+const clampSplit = (x: number) => Math.min(0.8, Math.max(0.2, x))
+
+/** Where the list/task divider was left, remembered in this browser only. */
+function useSplit(): [number, (x: number) => void] {
+  const [split, set] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem(SPLIT_KEY))
+      return saved ? clampSplit(saved) : 0.5
+    } catch {
+      return 0.5
+    }
+  })
+  const update = useCallback((x: number) => {
+    const next = clampSplit(x)
+    set(next)
+    try { localStorage.setItem(SPLIT_KEY, String(next)) } catch { /* private window: just not remembered */ }
+  }, [])
+  return [split, update]
+}
+
+/** The line between the task list and the open task, on a wide screen: drag
+ *  it, or focus it and use the arrow keys; a double click puts it back in the
+ *  middle. Pointer capture keeps the drag going over a widget's frame. */
+function Divider({ split, onSplit, columns }: {
+  split: number; onSplit: (x: number) => void; columns: React.RefObject<HTMLDivElement | null>
+}) {
+  // The latest value, for key repeats that arrive before a re-render.
+  const current = useRef(split)
+  current.current = split
+  const nudge = (step: number) => {
+    current.current = clampSplit(current.current + step)
+    onSplit(current.current)
+  }
+  const move = (clientX: number) => {
+    const box = columns.current?.getBoundingClientRect()
+    if (box && box.width) onSplit((clientX - box.left) / box.width)
+  }
+  return (
+    <div
+      className="divider"
+      role="separator"
+      aria-orientation="vertical"
+      aria-valuemin={20}
+      aria-valuemax={80}
+      aria-valuenow={Math.round(split * 100)}
+      aria-label="Resize the task list"
+      tabIndex={0}
+      onPointerDown={(e) => {
+        e.preventDefault()
+        e.currentTarget.setPointerCapture(e.pointerId)
+        document.body.classList.add('resizing')
+      }}
+      onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) move(e.clientX) }}
+      onPointerUp={(e) => {
+        e.currentTarget.releasePointerCapture(e.pointerId)
+        document.body.classList.remove('resizing')
+      }}
+      onLostPointerCapture={() => document.body.classList.remove('resizing')}
+      onDoubleClick={() => onSplit(0.5)}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowLeft') { e.preventDefault(); nudge(-0.02) }
+        if (e.key === 'ArrowRight') { e.preventDefault(); nudge(0.02) }
+      }}
+    />
   )
 }
 
