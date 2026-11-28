@@ -293,7 +293,7 @@ function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false,
   /** One line that grows as it is typed into, icons for Attach and Send, and
    *  Enter sends (Shift+Enter, or Enter on a touch keyboard, is a new line). */
   chat?: boolean
-  /** More buttons beside Send, in a chat line. */
+  /** More buttons after Send, in a chat line. */
   extra?: React.ReactNode
   onSend: (text: string, attachments: Attachment[]) => Promise<void>
 }) {
@@ -392,7 +392,6 @@ function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false,
               if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
               if (e.metaKey || e.ctrlKey || (!e.shiftKey && !touch)) { e.preventDefault(); void send() }
             }} />
-          {extra}
           <button className="primary icon" onClick={() => void send()} disabled={!text.trim() || !!busy || pending}
             aria-label="Send" title={pending ? 'Waiting for uploads' : 'Send'}>
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
@@ -400,6 +399,7 @@ function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false,
               <path d="M12 19V5" /><path d="m5 12 7-7 7 7" />
             </svg>
           </button>
+          {extra}
         </div>
         {busy && <p className="muted small">{busy}…</p>}
         {error && <p className="error small">{error}</p>}
