@@ -16,6 +16,7 @@ import socket
 import time
 from collections.abc import Awaitable, Callable
 
+from . import opencode
 from .bus import EventBus
 from .config import DEFAULT_CONCURRENCY, MAX_WORKERS, Config
 from .db import Database
@@ -258,7 +259,7 @@ class TaskManager:
         task.resumed_from = resumed_from
         task.scope = scope
         task.options = dict(options or {})
-        task.model = await self.model_for(task)
+        task.model = await self.model_for(task, note=False)
         await self.tasks.create(task)
 
         self.bus.publish(
@@ -274,14 +275,28 @@ class TaskManager:
             self.todos.wake()
         return task
 
-    async def model_for(self, task: Task) -> str:
+    async def model_for(self, task: Task, note: bool = True) -> str:
         """The model `task` runs on as the settings stand now: its project's
         override, else the global setting, else the config; the planner's for
         todos and ideation. Read when it is made and again whenever a worker
-        claims it, new or resumed, so it runs on the model chosen since."""
+        claims it, new or resumed, so it runs on the model chosen since.
+
+        A local OpenCode model that is not loaded and has no room to load
+        gives way to the best local model loaded now (`opencode.best_local`):
+        the model router unloads nothing to make room. `note` tells the task."""
         if task.is_todos or task.is_ideation:
-            return self.config.planner_model
-        return await self.settings.model_for(task.project, self.config.model, skill=await self.skill_of(task))
+            chosen = self.config.planner_model
+        else:
+            chosen = await self.settings.model_for(task.project, self.config.model, skill=await self.skill_of(task))
+        if not opencode.is_local(chosen):
+            return chosen
+        model, why = await asyncio.to_thread(opencode.best_local, chosen)
+        if why:
+            log.info("task %s: %s", task.id, why)
+            if note:
+                self.bus.publish(Event(type="text", data={"text": why + "."}, task_id=task.id,
+                                       project=task.project))
+        return model
 
     async def skill_of(self, task: Task) -> str | None:
         """The skill whose thread the task runs in: a skill's work, and the

@@ -1,0 +1,291 @@
+"""scripts/model_router.py: one proxy for every local model, within a memory budget."""
+
+from __future__ import annotations
+
+import asyncio
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import httpx
+import pytest
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+spec = importlib.util.spec_from_file_location("model_router", SCRIPTS / "model_router.py")
+router_mod = importlib.util.module_from_spec(spec)
+sys.modules["model_router"] = router_mod   # dataclasses look their module up
+spec.loader.exec_module(router_mod)
+lmp = router_mod.lmp
+
+
+class FakeProc:
+    returncode = None
+    pid = -1
+
+
+@pytest.fixture
+def servers(monkeypatch):
+    """Copies that start and stop at once and answer from a fake server; what started and stopped."""
+    log = {"started": [], "stopped": [], "gate": None}
+
+    async def start(self):
+        self.proc = FakeProc()
+        log["started"].append(self.port)
+
+    async def stop(self):
+        if self.proc is not None:
+            log["stopped"].append(self.port)
+        self.proc, self.state = None, "stopped"
+
+    monkeypatch.setattr(lmp.Backend, "_start", start)
+    monkeypatch.setattr(lmp.Backend, "stop", stop)
+    return log
+
+
+def upstream(log, port):
+    async def chat(request: Request):
+        body = json.loads(await request.body() or b"{}")
+        if log["gate"] is not None:
+            await log["gate"].wait()
+        return JSONResponse({"choices": [{"message": {"content": "hi"}}], "port": port, "model": body.get("model")})
+
+    async def embed(request: Request):
+        inputs = json.loads(await request.body())["input"]
+        await asyncio.sleep(0.05)            # still in flight when the next part arrives
+        return JSONResponse({"object": "list", "model": "e", "usage": {"prompt_tokens": len(inputs)},
+                             "data": [{"index": i, "embedding": [port, t]} for i, t in enumerate(inputs)]})
+    return Starlette(routes=[Route("/v1/chat/completions", chat, methods=["POST"]),
+                             Route("/v1/embeddings", embed, methods=["POST"])])
+
+
+def make(servers, budget, models, evict=False):
+    specs = [router_mod.ModelSpec(serve="true", **m) for m in models]
+    router = router_mod.Router(router_mod.Config(budget_gb=budget, listen=8300, models=specs, evict=evict))
+    for m in router.models:
+        for c in m.copies:
+            c.url = "http://upstream"
+            c.http = httpx.AsyncClient(transport=httpx.ASGITransport(upstream(servers, c.port)), timeout=10)
+    return router, router_mod.app_for(router, power_every=0)
+
+
+BIG = dict(name="Big", port=8190, backend_port=8191, ram_gb=190)
+MID = dict(name="Mid", port=8200, backend_port=8201, ram_gb=95, copies=2, scale_at=1, aliases=["mid-alias"])
+SMALL = dict(name="Small", port=8220, backend_port=8221, ram_gb=60)
+
+
+async def chat(app, model, port=8300, wait=None):
+    headers = {"x-capacity-wait": str(wait)} if wait is not None else {}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=f"http://127.0.0.1:{port}") as c:
+        return await c.post("/v1/chat/completions", json={"model": model, "messages": []}, headers=headers)
+
+
+def test_models_that_fit_load_side_by_side(servers):
+    router, app = make(servers, 230, [BIG, MID, SMALL])
+
+    async def go():
+        assert (await chat(app, "Small")).json()["port"] == 8221
+        assert (await chat(app, "mid-alias")).json()["port"] == 8201   # by alias, any case
+        return router.in_use_gb()
+    assert asyncio.run(go()) == 155
+    assert servers["started"] == [8221, 8201] and servers["stopped"] == []
+
+
+def test_by_default_nothing_is_unloaded_and_the_list_says_what_can_load(servers):
+    router, app = make(servers, 230, [BIG, MID, SMALL])
+
+    async def go():
+        await chat(app, "Mid")               # 95
+        await chat(app, "Small")             # 155: both idle now
+        r = await chat(app, "Big")           # 190 would need them gone
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8300") as c:
+            listed = (await c.get("/v1/models")).json()
+        return r, listed
+    r, listed = asyncio.run(go())
+    assert r.status_code == 503 and servers["stopped"] == [] and router.in_use_gb() == 155
+    assert r.json()["error"]["can_load_now"] == []
+    by = {m["id"]: m for m in listed["data"]}
+    assert listed["free_gb"] == 75
+    assert (by["Big"]["loaded"], by["Big"]["can_load"]) == (False, False)
+    assert by["Mid"]["accepting"] and by["Mid"]["can_load"] and by["mid-alias"]["root"] == "Mid"
+    assert by["Small"]["ram_gb"] == 60 and by["Small"]["loaded"]
+
+
+def test_idle_models_are_unloaded_least_recent_first_to_make_room(servers):
+    router, app = make(servers, 230, [BIG, MID, SMALL], evict=True)
+
+    async def go():
+        await chat(app, "Mid")
+        await chat(app, "Small")
+        r = await chat(app, "Big")          # 190 GB: both idle ones have to go
+        return r.status_code, router.in_use_gb()
+    assert asyncio.run(go()) == (200, 190)
+    assert servers["stopped"] == [8201, 8221]  # Mid was used first, so it went first
+
+
+def test_only_as_much_as_needed_is_unloaded(servers):
+    router, app = make(servers, 230, [BIG, MID, SMALL, dict(name="Tiny", port=8210, backend_port=8211, ram_gb=20)],
+                       evict=True)
+
+    async def go():
+        await chat(app, "Mid")               # 95
+        await chat(app, "Small")             # 155
+        await chat(app, "Tiny")              # 175
+        await chat(app, "Mid", port=8200)    # Mid used again: now the most recent
+        r = await chat(app, "Small")         # still loaded: nothing changes
+        return r.status_code
+    assert asyncio.run(go()) == 200
+    assert servers["stopped"] == []
+
+
+def test_a_busy_model_is_never_unloaded_and_the_error_says_what_can_take_requests(servers):
+    router, app = make(servers, 230, [BIG, SMALL])
+    servers["gate"] = asyncio.Event()
+
+    async def go():
+        busy = asyncio.create_task(chat(app, "Small"))
+        while not router.models[1].active:
+            await asyncio.sleep(0.01)
+        r = await chat(app, "Big")
+        servers["gate"].set()
+        await busy
+        return r
+    r = asyncio.run(go())
+    assert r.status_code == 503 and r.headers["retry-after"] == "30"
+    err = r.json()["error"]
+    assert err["type"] == "capacity_exceeded" and err["needed_gb"] == 190 and err["in_use_gb"] == 60
+    assert [a["model"] for a in err["available_models"]] == ["Small"]
+    assert "Small (1 in flight, 60 GB)" in err["message"] and "Loaded and taking requests now: Small" in err["message"]
+    assert servers["stopped"] == []
+
+
+def test_a_request_may_wait_for_room(servers):
+    router, app = make(servers, 230, [BIG, SMALL], evict=True)
+    servers["gate"] = asyncio.Event()
+
+    async def go():
+        busy = asyncio.create_task(chat(app, "Small"))
+        while not router.models[1].active:
+            await asyncio.sleep(0.01)
+        waiting = asyncio.create_task(chat(app, "Big", wait=30))
+        await asyncio.sleep(0.2)
+        assert not waiting.done()           # Small is busy: Big waits rather than fails
+        servers["gate"].set()               # Small finishes, goes idle, is unloaded for Big
+        return await busy, await waiting
+    small, big = asyncio.run(go())
+    assert small.status_code == 200 and big.status_code == 200 and big.json()["port"] == 8191
+    assert servers["stopped"] == [8221]
+
+
+def test_traffic_loads_another_copy_and_without_room_shares_the_loaded_one(servers):
+    router, app = make(servers, 230, [MID, SMALL])
+    servers["gate"] = asyncio.Event()
+
+    async def two(budget):
+        router.budget = budget
+        first = asyncio.create_task(chat(app, "Mid"))
+        while not router.models[0].active:
+            await asyncio.sleep(0.01)
+        second = asyncio.create_task(chat(app, "Mid"))   # the first copy is full (scale_at 1)
+        await asyncio.sleep(0.1)
+        servers["gate"].set()
+        return [(await t).json()["port"] for t in (first, second)]
+
+    assert asyncio.run(two(230)) == [8201, 8202]       # room: a second copy
+    asyncio.run(router.stop_all())
+    servers["gate"] = asyncio.Event()
+    assert asyncio.run(two(150)) == [8201, 8201]       # no room for 95 more: both on the first
+
+
+def test_a_model_port_serves_its_model_and_the_main_port_routes_by_name(servers):
+    router, app = make(servers, 230, [BIG, SMALL])
+
+    async def go():
+        pinned = await chat(app, "anything", port=8220)
+        named = await chat(app, "nope")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8220") as c:
+            one = (await c.get("/v1/models")).json()["data"]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8300") as c:
+            every = (await c.get("/v1/models")).json()["data"]
+            status = (await c.get("/router/status")).json()
+        return pinned, named, one, every, status
+    pinned, named, one, every, status = asyncio.run(go())
+    assert pinned.json()["port"] == 8221
+    assert named.status_code == 404 and named.json()["error"]["type"] == "model_not_found"
+    assert [m["id"] for m in one] == ["Small"] and one[0]["loaded"] is True
+    assert [m["id"] for m in every] == ["Big", "Small"]
+    assert status["in_use_gb"] == 60 and status["budget_gb"] == 230
+    assert [c["state"] for c in status["models"][1]["copies"]] == ["awake"]
+
+
+def test_one_model_on_several_ports_answers_to_each_name_and_the_engine_gets_its_own(servers):
+    ink = dict(name="inkling-2-mini", port=8140, extra_ports=[8150], backend_port=8141, ram_gb=40,
+               aliases=["inkling-2-mini-mtplx"])
+    router, app = make(servers, 230, [ink, SMALL])
+
+    async def go():
+        old = await chat(app, "inkling-2-mini-mtplx", port=8150)
+        named = await chat(app, "inkling-2-mini-mtplx")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8150") as c:
+            listed = (await c.get("/v1/models")).json()["data"]
+        return old, named, listed
+    old, named, listed = asyncio.run(go())
+    assert old.json()["port"] == named.json()["port"] == 8141
+    assert old.json()["model"] == named.json()["model"] == "inkling-2-mini"
+    assert [m["id"] for m in listed] == ["inkling-2-mini", "inkling-2-mini-mtplx"]
+    assert servers["started"] == [8141] and router.in_use_gb() == 40
+
+
+def test_an_idle_copy_is_unloaded_after_its_time_and_a_splash_one_gets_its_budget(servers):
+    router, app = make(servers, 230, [dict(SMALL, stop_after=60, splash=True)])
+
+    async def go():
+        await chat(app, "Small")
+        copy = router.models[0].copies[0]
+        await router.sweep()
+        assert copy.loaded                   # used just now
+        copy.last -= 61
+        await router.sweep()
+        return copy
+    copy = asyncio.run(go())
+    assert not copy.loaded and router.in_use_gb() == 0 and servers["stopped"] == [8221]
+    assert copy.extra_env["MAXMEM"] == "60G"
+
+
+def test_an_embeddings_batch_spreads_over_copies_through_the_ledger(servers):
+    router, app = make(servers, 10, [dict(name="bge-m3", port=8210, backend_port=8211, ram_gb=2, copies=4,
+                                          scale_at=2, split_inputs=4)])
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8210") as c:
+            return await c.post("/v1/embeddings", json={"input": [f"t{i}" for i in range(20)]})
+    r = asyncio.run(go())
+    d = r.json()
+    assert [x["embedding"][1] for x in d["data"]] == [f"t{i}" for i in range(20)]
+    assert router.in_use_gb() <= 10 and len(servers["started"]) >= 2
+
+
+def test_the_config_must_give_every_model_its_own_ports_and_fit_the_budget(tmp_path):
+    p = tmp_path / "router.json"
+    p.write_text(json.dumps({"budget_gb": 230, "models": [
+        {"name": "A", "serve": "x", "port": 8190, "backend_port": 8191, "ram_gb": 10},
+        {"name": "B", "serve": "x", "port": 8190, "backend_port": 8201, "ram_gb": 10}]}))
+    with pytest.raises(ValueError, match="own port"):
+        router_mod.Config.load(str(p))
+    p.write_text(json.dumps({"budget_gb": 230, "models": [
+        {"name": "A", "serve": "x", "port": 8190, "backend_port": 8191, "ram_gb": 10},
+        {"name": "B", "serve": "x", "port": 8200, "extra_ports": [8190], "backend_port": 8201, "ram_gb": 10}]}))
+    with pytest.raises(ValueError, match="own port"):
+        router_mod.Config.load(str(p))
+    p.write_text(json.dumps({"budget_gb": 230, "models": [
+        {"name": "A", "serve": "x", "port": 8190, "backend_port": 8191, "ram_gb": 300}]}))
+    with pytest.raises(ValueError, match="more than"):
+        router_mod.Config.load(str(p))
+    p.write_text(json.dumps({"budget_gb": 230, "models": [
+        {"name": "A", "serve": "x", "port": 8190, "backend_port": 8191, "ram_gb": 10, "ramgb": 3}]}))
+    with pytest.raises(ValueError, match="unknown keys"):
+        router_mod.Config.load(str(p))

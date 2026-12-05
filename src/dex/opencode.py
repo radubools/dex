@@ -114,6 +114,10 @@ STARTUP_TIMEOUT_S = 150.0
 #: minutes for a 27B), and its first output waits for the whole prompt to be read
 #: on this Mac, with other tasks' prompts batched beside it.
 LOCAL_STARTUP_TIMEOUT_S = 900.0
+#: How long a local model's request waits in the model router for memory to load it, while
+#: other models are busy, before a capacity error: short enough that the load fits in
+#: LOCAL_STARTUP_TIMEOUT_S after it.
+LOCAL_CAPACITY_WAIT_S = 600.0
 
 #: OpenCode's code tool: a sandbox from which the model calls MCP tools
 #: (`tools.dex.ask_user(...)`). Each call it makes comes to the gate itself,
@@ -219,6 +223,79 @@ def local_up(entry: dict[str, Any]) -> bool:
         up = False
     _local_up[url + entry["id"]] = (time.time(), up)
     return up
+
+
+#: dex's model router (scripts/model_router.py): one server for every local model, whose
+#: `/v1/models` says which are loaded and which can load now.
+ROUTER_URL = os.environ.get("DEX_MODEL_ROUTER", "http://127.0.0.1:8300").rstrip("/")
+_ROUTER_TTL = 5.0
+_router_cache: tuple[float, dict[str, dict[str, Any]] | None] = (0.0, None)
+
+
+def router_models() -> dict[str, dict[str, Any]] | None:
+    """What the router serves, by every name it answers to: `root` (the model), `loaded`,
+    `accepting` (a copy takes a request now), `can_load` (served without waiting for room),
+    `ram_gb`. None when the router does not answer (read at most every 5 s)."""
+    global _router_cache
+    at, cached = _router_cache
+    if time.time() - at < _ROUTER_TTL:
+        return cached
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"{ROUTER_URL}/v1/models", timeout=2) as r:
+            data = json.loads(r.read()).get("data") or []
+        found: dict[str, dict[str, Any]] | None = {
+            str(m["id"]): m for m in data if isinstance(m, dict) and m.get("id")}
+    except (OSError, ValueError, AttributeError):
+        found = None
+    _router_cache = (time.time(), found)
+    return found
+
+
+def local_rank(entry: dict[str, Any], record: dict[str, Any] | None = None) -> tuple[Any, ...]:
+    """How good a local model is to switch to, best first when sorted: newer release month
+    (`released`, YYYY-MM-DD), then Qwen, then MoE (`moe`), then the bigger copy (a more precise
+    quantization of the same model)."""
+    month = str(entry.get("released") or "")[:7]
+    qwen = "qwen" in f"{entry.get('family', '')} {entry['id']} {entry.get('name', '')}".lower()
+    return (_desc(month), not qwen, not entry.get("moe", False), -float((record or {}).get("ram_gb") or 0))
+
+
+def _desc(text: str) -> tuple[int, ...]:
+    return tuple(-ord(c) for c in text) + (0,)
+
+
+def best_local(model: str) -> tuple[str, str | None]:
+    """The local model a task configured with `model` runs on now, and why it differs.
+
+    The router unloads nothing to make room, so a model that is neither taking requests nor
+    able to load would wait. Then the best model loaded and taking requests runs it instead
+    (`local_rank`). Anything else stays as configured: an OpenCode Go model, a local model
+    that takes requests or fits, or any model when the router does not answer or nothing else
+    is loaded."""
+    if not is_local(model):
+        return model, None
+    served = router_models()
+    entry = _local(model)
+    if not served or entry is None:
+        return model, None
+    mine = served.get(entry.get("served") or entry["id"])
+    if mine is None or mine.get("can_load"):
+        return model, None
+    seen: set[str] = set()
+    ready = []
+    for other in local_models():
+        record = served.get(other.get("served") or other["id"])
+        if not record or not record.get("accepting") or record.get("root") in seen:
+            continue
+        seen.add(record.get("root"))
+        ready.append((local_rank(other, record), other))
+    if not ready:
+        return model, None
+    best = min(ready, key=lambda r: r[0])[1]
+    why = (f"{entry.get('name') or entry['id']} is not loaded and there is no room to load it: "
+           f"running on {best.get('name') or best['id']}, which is loaded")
+    return PREFIX + LOCAL + best["id"], why
 
 
 def cli() -> Path | None:
@@ -365,11 +442,14 @@ def local_provider(entry: dict[str, Any]) -> dict[str, Any]:
     default applies. A model listed with `"images": true` (its server loads a
     vision projector) takes images: OpenCode then sends attached images to it.
     Its variants, one per effort, put the thinking budget and the reply cap in
-    every request's body (`local/<id>#<effort>`)."""
+    every request's body (`local/<id>#<effort>`). Every request asks the model
+    router (scripts/model_router.py) to wait up to LOCAL_CAPACITY_WAIT_S for room
+    to load the model, rather than fail at once while other models hold the memory."""
     images = bool(entry.get("images"))
     budgets = local_budgets(entry)
     return {"npm": "@ai-sdk/openai-compatible", "name": "Local",
-            "options": {"baseURL": str(entry["url"]).rstrip("/"), "apiKey": "local"},
+            "options": {"baseURL": str(entry["url"]).rstrip("/"), "apiKey": "local",
+                        "headers": {"X-Capacity-Wait": f"{LOCAL_CAPACITY_WAIT_S:g}"}},
             "models": {entry["id"]: {
                 "id": entry.get("served") or entry["id"], "name": entry.get("name") or entry["id"],
                 "tool_call": True, "reasoning": True, "temperature": False, "attachment": images,

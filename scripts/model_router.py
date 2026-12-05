@@ -1,0 +1,645 @@
+"""One proxy for every local model: loads what is asked for, as many copies as the traffic needs,
+within a memory budget, and says so when there is no room.
+
+It replaces one `local_model_proxy.py` per model, which each owned one server and unloaded the
+others through `--peer` before loading: they could only run one model at a time, and nothing
+added up what was loaded. Here one process owns every model's servers and keeps a ledger:
+
+- each model in the config (~/.dex/router.json) has `ram_gb` a copy, up to `copies` copies;
+  a copy holds its `ram_gb` from the moment it is chosen to load until it has stopped, and what
+  all copies hold stays within `budget_gb` (230 here). Splash servers get the same figure as
+  their Metal budget (`MAXMEM`, read by the serve scripts), so the ledger is what they may use;
+- a request for a model goes to its copy with room (`scale_at`, `per_replica`, as in
+  local_model_proxy's Pool); a copy that is not loaded loads if the budget has room. Nothing is
+  unloaded to make room unless the config says `"evict": true` (then idle copies of other
+  models go, least recently used first, if that makes room; a copy in use never does). Clients
+  read `/v1/models` (each model's `loaded`, `accepting`, `can_load`, `ram_gb`) and choose among
+  what is loaded: dex does, for its local OpenCode models;
+- with no room, a further copy is not loaded and the request goes to a copy already loaded; a
+  model with nothing loaded gets a 503 `capacity_exceeded` naming what holds the memory and the
+  models loaded now that take requests. A request may wait for room instead, up to
+  `X-Capacity-Wait` seconds (dex's own requests ask for 600);
+- a copy idle for its `stop_after` seconds is unloaded;
+- every model keeps its old port (8190, 8200, ...: dex, OpenCode configs and `tailscale serve`
+  point at them), plus `extra_ports` for a model that replaced several old servers (one Inkling
+  on 8140 and 8150), and `listen` (8300) takes any model, chosen by the request's `model`. A
+  request naming an alias reaches the engine with the model's own name.
+
+Endpoints: the model's API on every port (`/v1/...`), `GET /v1/models` (on a model's port that
+model; on the main port all of them), `GET /router/status` (the ledger, each copy, the Mac's
+memory), `POST /router/unload` (`{"model": ...}`, or every idle copy), and on a model's port the
+old `GET /proxy/status` and `POST /proxy/release`.
+
+    python model_router.py --config ~/.dex/router.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import json
+import logging
+import os
+import socket
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+import uvicorn
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import local_model_proxy as lmp  # noqa: E402
+
+log = logging.getLogger("model_router")
+
+#: The longest a request may ask to wait for room (`X-Capacity-Wait`).
+MAX_WAIT_S = 3600.0
+WAIT_HEADER = "x-capacity-wait"
+
+
+@dataclass
+class ModelSpec:
+    """One model as the config gives it."""
+
+    name: str
+    serve: str
+    port: int
+    backend_port: int
+    ram_gb: float
+    aliases: list[str] = field(default_factory=list)
+    #: More ports that serve this model, as `port` does (a model that replaced several old servers).
+    extra_ports: list[int] = field(default_factory=list)
+    copies: int = 1
+    scale_at: int = 0
+    per_replica: int = 0
+    split_inputs: int = 0
+    ready_path: str = "/health"
+    max_images: int = 0
+    stop_after: float = 3600.0
+    start_timeout: float = 900.0
+    env: dict[str, str] = field(default_factory=dict)
+    #: Splash: pass `ram_gb` as its Metal budget (MAXMEM), so it never takes more than the ledger says.
+    splash: bool = False
+
+    @classmethod
+    def from_json(cls, d: dict[str, Any]) -> "ModelSpec":
+        known = set(cls.__dataclass_fields__)
+        unknown = set(d) - known - {"comment"}
+        if unknown:
+            raise ValueError(f"{d.get('name')}: unknown keys {sorted(unknown)}")
+        return cls(**{k: v for k, v in d.items() if k in known})
+
+    @property
+    def ports(self) -> list[int]:
+        return [self.port, *self.extra_ports]
+
+
+@dataclass
+class Config:
+    budget_gb: float
+    listen: int
+    models: list[ModelSpec]
+    #: Unload idle copies of other models to make room. Off: a model loads only into free room, and
+    #: clients (dex) choose among what is loaded instead.
+    evict: bool = False
+
+    @classmethod
+    def load(cls, path: str) -> "Config":
+        d = json.loads(open(os.path.expanduser(path)).read())
+        models = [ModelSpec.from_json(m) for m in d["models"]]
+        ports = [p for m in models for p in m.ports] + [d.get("listen", 8300)]
+        backends = [m.backend_port + i for m in models for i in range(m.copies)]
+        if len(set(ports)) != len(ports) or set(ports) & set(backends) or len(set(backends)) != len(backends):
+            raise ValueError("every model needs its own port, and its copies their own backend ports")
+        for m in models:
+            if m.ram_gb > d["budget_gb"]:
+                raise ValueError(f"{m.name} needs {m.ram_gb} GB a copy, more than the {d['budget_gb']} GB budget")
+        return cls(budget_gb=float(d["budget_gb"]), listen=int(d.get("listen", 8300)), models=models,
+                   evict=bool(d.get("evict", False)))
+
+
+class Evicted(Exception):
+    """The copy a request was given was unloaded before the request reached it: place it again."""
+
+
+class CapacityError(Exception):
+    def __init__(self, report: dict[str, Any]) -> None:
+        super().__init__(report["message"])
+        self.report = report
+
+
+class Copy(lmp.Backend):
+    """One server of one model. It may load only while it holds memory in the ledger (`held`)."""
+
+    def __init__(self, router: "Router", spec: ModelSpec, port: int) -> None:
+        super().__init__(spec.serve, port, spec.name, sleep_after=0, stop_after=spec.stop_after,
+                         start_timeout=spec.start_timeout, ready_path=spec.ready_path)
+        self.router, self.spec = router, spec
+        self.extra_env = {**spec.env, **({"MAXMEM": f"{spec.ram_gb:g}G"} if spec.splash else {})}
+        #: In the ledger: chosen to load, loading, loaded, or still stopping.
+        self.held = False
+        self.stopping = False
+
+    @property
+    def loaded(self) -> bool:
+        return self.held and not self.stopping
+
+    async def ready(self) -> None:
+        if (self.proc is None or self.proc.returncode is not None) and not self.loaded:
+            raise Evicted()
+        try:
+            await super().ready()
+        except Exception:
+            await self.stop()
+            raise
+
+    async def stop(self) -> None:
+        # Out of the ledger only once it has stopped, so a load never overlaps the unload it waits on.
+        self.stopping = True
+        try:
+            await super().stop()
+        finally:
+            self.held = self.stopping = False
+            self.router.changed()
+
+
+class Model:
+    def __init__(self, router: "Router", spec: ModelSpec) -> None:
+        self.spec = spec
+        self.copies = [Copy(router, spec, spec.backend_port + i) for i in range(spec.copies)]
+        self.pool = lmp.Pool(self.copies, per_replica=spec.per_replica, scale_at=spec.scale_at)
+        self.rates = Rates(self.pool, lmp.model_gflop_per_token(spec.name))
+        self.latest: dict | None = None
+
+    @property
+    def names(self) -> list[str]:
+        return [self.spec.name, *self.spec.aliases]
+
+    def loaded(self) -> list[Copy]:
+        return [c for c in self.copies if c.loaded]
+
+    @property
+    def active(self) -> int:
+        return sum(c.active for c in self.copies)
+
+    def can_load(self, free_gb: float) -> bool:
+        """Whether a request would be served without waiting for room: a copy takes it now, or
+        another copy fits in the free budget."""
+        if self.accepting():
+            return True
+        return len(self.loaded()) < len(self.copies) and self.spec.ram_gb <= free_gb
+
+    def accepting(self) -> bool:
+        """Loaded, with a copy that takes a request now rather than queueing it."""
+        loaded = [c for c in self.loaded() if c.state == "awake"]
+        if not loaded:
+            return False
+        limit = self.spec.per_replica or self.spec.scale_at
+        return not limit or any(c.active + c.waiting < limit for c in loaded)
+
+
+class Rates(lmp.Machine):
+    """A model's token rates alone: the Mac's readings are taken once for every model (`Router.sample`)."""
+
+    def __init__(self, backend, gflop_per_token: float) -> None:  # noqa: D107 - no Machine.__init__ on purpose
+        self.backend, self.gflop_per_token = backend, gflop_per_token
+        self.counters = None
+        self.latest = None
+        self.clock = time.time
+
+
+class Finished:
+    """A request's Done that also tells waiting requests to look again: a copy it leaves idle
+    may be unloaded to make room for them."""
+
+    def __init__(self, done: lmp.Done, router: "Router") -> None:
+        self.done, self.router = done, router
+
+    @property
+    def ended(self) -> bool:
+        return self.done.ended
+
+    def __call__(self) -> None:
+        if not self.done.ended:
+            self.done()
+            self.router.changed()
+
+
+def system_memory() -> dict[str, float] | None:
+    """The Mac's memory in GiB: total, and in use (wired, active and compressed)."""
+    try:
+        out = subprocess.check_output(["vm_stat"], timeout=5).decode()
+        total = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"], timeout=5))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    page = int(out.split("page size of ")[1].split(" ")[0])
+    v = {ln.split(":")[0].strip(): int(ln.split(":")[1].strip().rstrip("."))
+         for ln in out.splitlines()[1:] if ":" in ln}
+    used = (v.get("Pages wired down", 0) + v.get("Pages active", 0) + v.get("Pages occupied by compressor", 0)) * page
+    return {"total_gb": round(total / 2**30, 1), "used_gb": round(used / 2**30, 1),
+            "wired_gb": round(v.get("Pages wired down", 0) * page / 2**30, 1)}
+
+
+class Router:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.budget = config.budget_gb
+        self.evict = config.evict
+        self.models = [Model(self, spec) for spec in config.models]
+        self.by_name = {n.lower(): m for m in self.models for n in m.names}
+        self.by_port = {p: m for m in self.models for p in m.spec.ports}
+        self.lock = asyncio.Lock()
+        self._changed = asyncio.Event()
+        self.machine: lmp.Machine | None = None
+
+    # ------------------------------------------------------------- the ledger
+
+    def in_use_gb(self) -> float:
+        return sum(m.spec.ram_gb for m in self.models for c in m.copies if c.held)
+
+    def changed(self) -> None:
+        """Something freed memory or finished: requests waiting for room look again."""
+        self._changed.set()
+        self._changed = asyncio.Event()
+
+    def resolve(self, name: str | None, port: int | None) -> Model | None:
+        if port in self.by_port:
+            return self.by_port[port]
+        return self.by_name.get((name or "").lower())
+
+    async def place(self, model: Model, wait_s: float = 0.0) -> Copy:
+        """The copy a request goes to, holding memory if it has to load. Raises CapacityError."""
+        deadline = time.time() + max(0.0, wait_s)
+        while True:
+            copy = model.pool.pick()
+            if copy.loaded:
+                return copy
+            async with self.lock:
+                if copy.loaded:
+                    return copy
+                if await self._make_room(model):
+                    copy.held = True
+                    log.info("loading %s on %d (%g GB; %g of %g GB held)", model.spec.name, copy.port,
+                             model.spec.ram_gb, self.in_use_gb(), self.budget)
+                    return copy
+                loaded = model.loaded()
+                if loaded:
+                    # No room for another copy: the busiest model still gets served, by what it has.
+                    return min(loaded, key=lambda c: (c.active + c.waiting, c.port))
+            left = deadline - time.time()
+            if left <= 0:
+                raise CapacityError(self.report(model))
+            changed = self._changed
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(changed.wait(), min(left, 5.0))
+
+    async def _make_room(self, model: Model) -> bool:
+        """Whether `model` fits, after unloading idle copies of other models (least recently used
+        first) if that is enough. Nothing is unloaded when it would not be."""
+        need = model.spec.ram_gb
+        free = self.budget - self.in_use_gb()
+        if free >= need or not self.evict:
+            return free >= need
+        idle = sorted(((m, c) for m in self.models if m is not model for c in m.copies
+                       if c.loaded and c.state == "awake" and not c.active and not c.waiting),
+                      key=lambda mc: mc[1].last)
+        if free + sum(m.spec.ram_gb for m, _ in idle) < need:
+            return False
+        for m, c in idle:
+            log.info("unloading idle %s on %d to make room for %s", m.spec.name, c.port, model.spec.name)
+            await c.stop()
+            free += m.spec.ram_gb
+            if free >= need:
+                return True
+        return free >= need
+
+    def report(self, model: Model) -> dict[str, Any]:
+        """What a capacity error says: what is needed, what holds the memory, what can take requests."""
+        in_use = self.in_use_gb()
+        holding = [{"model": m.spec.name, "copies": len(m.loaded()), "gb": len(m.loaded()) * m.spec.ram_gb,
+                    "active": m.active} for m in self.models if m.loaded()]
+        accepting = [self.describe(m) for m in self.models if m.accepting()]
+        free = self.budget - in_use
+        idle_gb = sum(m.spec.ram_gb for m in self.models for c in m.copies
+                      if c.loaded and not c.active and not c.waiting) if self.evict else 0
+        loadable = [m.spec.name for m in self.models if not m.loaded() and m.spec.ram_gb <= free + idle_gb]
+        busy = ", ".join(f"{h['model']} ({h['active']} in flight, {h['gb']:g} GB)" for h in holding) or "nothing"
+        names = ", ".join(a["model"] for a in accepting) or "none"
+        return {
+            "type": "capacity_exceeded", "code": "capacity_exceeded",
+            "message": (f"No room to load {model.spec.name}: it needs {model.spec.ram_gb:g} GB, and "
+                        f"{in_use:g} of the {self.budget:g} GB budget is held by: {busy}. "
+                        f"Loaded and taking requests now: {names}."),
+            "model": model.spec.name, "needed_gb": model.spec.ram_gb, "budget_gb": self.budget,
+            "in_use_gb": in_use, "holding": holding, "available_models": accepting, "can_load_now": loadable,
+        }
+
+    def describe(self, m: Model) -> dict[str, Any]:
+        return {"model": m.spec.name, "aliases": m.spec.aliases, "url": f"http://127.0.0.1:{m.spec.port}/v1",
+                "copies_loaded": len(m.loaded()), "active": m.active}
+
+    # ------------------------------------------------------------- upkeep
+
+    async def watch(self) -> None:
+        while True:
+            await asyncio.sleep(10)
+            await self.sweep()
+
+    async def sweep(self) -> None:
+        """Unload copies idle for their `stop_after`, and take a crashed one out of the ledger."""
+        for m in self.models:
+            for c in m.copies:
+                if not c.loaded or c.active or c.waiting:
+                    continue
+                crashed = c.proc is not None and c.proc.returncode is not None
+                if crashed or (c.state == "awake" and time.time() - c.last >= m.spec.stop_after):
+                    log.info("%s on %d %s: unloading", m.spec.name, c.port,
+                             "exited" if crashed else f"idle {time.time() - c.last:.0f} s")
+                    await c.stop()
+
+    async def sample(self, every: float) -> None:
+        """The Mac's readings once, and each loaded model's token rates, every `every` seconds."""
+        self.machine = lmp.Machine(lmp.Backend("true", 0, "-", 0, 0))  # its own backend never wakes
+        while True:
+            await asyncio.sleep(every)
+            try:
+                base = await self.machine.snapshot()
+                base.pop("tokens", None)
+                for m in self.models:
+                    if not m.loaded():
+                        m.latest, m.rates.counters = None, None
+                        continue
+                    m.latest = {**base, "tokens": await m.rates._rates()}
+                    if m.active:
+                        log.info("%s %s", m.spec.name, lmp.Machine.describe(m.latest, m.active))
+            except Exception:  # noqa: BLE001 - a reading must never take the router down
+                log.exception("machine snapshot failed")
+
+    async def stop_all(self) -> None:
+        await asyncio.gather(*(c.stop() for m in self.models for c in m.copies if c.held or c.proc))
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "budget_gb": self.budget, "in_use_gb": self.in_use_gb(), "memory": system_memory(),
+            "models": [{
+                "model": m.spec.name, "aliases": m.spec.aliases, "port": m.spec.port, "ram_gb": m.spec.ram_gb,
+                "max_copies": m.spec.copies, "accepting": m.accepting(),
+                "copies": [{"port": c.port, "state": c.state if c.loaded else ("stopping" if c.stopping else "stopped"),
+                            "active": c.active, "waiting": c.waiting, "idle_s": round(time.time() - c.last)}
+                           for c in m.copies],
+            } for m in self.models],
+        }
+
+
+def app_for(router: Router, power_every: float = 5.0) -> Starlette:
+    def port_of(request: Request) -> int | None:
+        server = request.scope.get("server")
+        return server[1] if server else None
+
+    def model_of(request: Request, content: bytes) -> Model | None:
+        port = port_of(request)
+        if port in router.by_port:
+            return router.by_port[port]
+        name = None
+        if content:
+            with contextlib.suppress(ValueError, AttributeError):
+                name = json.loads(content).get("model")
+        name = name or request.query_params.get("model")
+        return router.resolve(name, None)
+
+    def unknown(request: Request) -> Response:
+        return JSONResponse({"error": {"type": "model_not_found", "message": "name a model this router serves",
+                                       "models": [m.names for m in router.models]}}, status_code=404)
+
+    def capacity(e: CapacityError) -> Response:
+        return JSONResponse({"error": e.report}, status_code=503, headers={"Retry-After": "30"})
+
+    def unavailable(e: Exception) -> Response:
+        return JSONResponse({"error": {"message": f"local model server unavailable: {e}"}}, status_code=503)
+
+    def wait_of(request: Request) -> float:
+        try:
+            return min(MAX_WAIT_S, max(0.0, float(request.headers.get(WAIT_HEADER, "0"))))
+        except ValueError:
+            return 0.0
+
+    async def enter(server: Copy) -> lmp.Done:
+        server.waiting += 1
+        server.last = time.time()
+        slot = False
+        try:
+            if server.slots is not None:
+                await server.slots.acquire()
+                slot = True
+            await server.ready()
+            server.active += 1
+        except BaseException:
+            if slot:
+                server.slots.release()
+            raise
+        finally:
+            server.waiting -= 1
+        return lmp.Done(server)
+
+    async def admit(model: Model, wait_s: float) -> tuple[Copy, lmp.Done]:
+        for _ in range(5):
+            copy = await router.place(model, wait_s)
+            try:
+                return copy, await enter(copy)
+            except Evicted:
+                continue
+        raise RuntimeError("the copy kept being unloaded before the request reached it")
+
+    async def models(request: Request) -> Response:
+        port = port_of(request)
+        shown = [router.by_port[port]] if port in router.by_port else router.models
+        free = router.budget - router.in_use_gb()
+        return JSONResponse({"object": "list", "budget_gb": router.budget, "free_gb": free, "data": [
+            {"id": n, "object": "model", "owned_by": "local", "root": m.spec.name, "ram_gb": m.spec.ram_gb,
+             "loaded": bool(m.loaded()), "accepting": m.accepting(),
+             "can_load": m.can_load(free)} for m in shown for n in m.names]})
+
+    async def status(_: Request) -> Response:
+        return JSONResponse(router.status())
+
+    async def proxy_status(request: Request) -> Response:
+        m = router.by_port.get(port_of(request))
+        if m is None:
+            return JSONResponse(router.status())
+        return JSONResponse({"state": m.pool.state if m.loaded() else "stopped", "active": m.active,
+                             "waiting": sum(c.waiting for c in m.copies), "peers": [], "machine": m.latest,
+                             "replicas": router.status()["models"][router.models.index(m)]["copies"]})
+
+    async def unload(request: Request) -> Response:
+        body = {}
+        with contextlib.suppress(ValueError):
+            body = await request.json()
+        port = port_of(request)
+        target = router.by_port.get(port) or router.resolve((body or {}).get("model"), None)
+        chosen = [target] if target else router.models
+        busy = 0
+        for m in chosen:
+            for c in m.copies:
+                if c.loaded and (c.active or c.waiting):
+                    busy += 1
+                elif c.held or c.proc:
+                    await c.stop()
+        return JSONResponse({"stopped": busy == 0, "busy": busy})
+
+    async def embed_in_parts(request: Request, model: Model, parts: list[bytes], wait_s: float) -> Response:
+        headers = {k: v for k, v in request.headers.items() if k.lower() not in lmp.HOP}
+
+        async def one(body: bytes) -> httpx.Response:
+            server, done = await admit(model, wait_s)
+            try:
+                return await server.http.request(request.method, f"{server.url}{request.url.path}",
+                                                 params=request.query_params, headers=headers, content=body)
+            finally:
+                Finished(done, router)()
+
+        try:
+            replies = await asyncio.gather(*(one(p) for p in parts))
+        except CapacityError as e:
+            return capacity(e)
+        except httpx.HTTPError as e:
+            return JSONResponse({"error": {"message": f"local model server: {e}"}}, status_code=502)
+        except Exception as e:  # noqa: BLE001
+            return unavailable(e)
+        failed = next((r for r in replies if r.status_code >= 400), None)
+        if failed is not None:
+            return Response(failed.content, status_code=failed.status_code,
+                            media_type=failed.headers.get("content-type"))
+        try:
+            merged = lmp.merge_embeddings([r.json() for r in replies])
+        except (ValueError, KeyError, TypeError) as e:
+            return JSONResponse({"error": {"message": f"local model server: unreadable reply ({e})"}}, status_code=502)
+        return JSONResponse(merged)
+
+    async def forward(request: Request) -> Response:
+        content = await request.body()
+        model = model_of(request, content)
+        if model is None:
+            return unknown(request)
+        wait_s = wait_of(request)
+        path = request.url.path
+        if model.spec.split_inputs and request.method == "POST" and path.endswith("/embeddings"):
+            parts = lmp.split_embeddings(content, model.spec.split_inputs)
+            if parts:
+                return await embed_in_parts(request, model, parts, wait_s)
+        content = served_as(content, model.spec.name)
+        if model.spec.max_images and path.endswith("/chat/completions"):
+            content, dropped = lmp.trim_images(content, model.spec.max_images)
+            if dropped:
+                log.info("%s: left out the %d oldest images of a request", model.spec.name, dropped)
+        try:
+            server, done = await admit(model, wait_s)
+        except CapacityError as e:
+            log.info("capacity: %s", e)
+            return capacity(e)
+        except Exception as e:  # noqa: BLE001 - anything else (the client left) goes on up
+            return unavailable(e)
+        done = Finished(done, router)
+        try:
+            headers = {k: v for k, v in request.headers.items() if k.lower() not in lmp.HOP}
+            upstream = server.http.build_request(request.method, f"{server.url}{path}",
+                                                 params=request.query_params, headers=headers, content=content)
+            r = await server.http.send(upstream, stream=True)
+        except httpx.HTTPError as e:
+            done()
+            return JSONResponse({"error": {"message": f"local model server: {e}"}}, status_code=502)
+        except BaseException:
+            done()
+            raise
+        kind = r.headers.get("content-type", "")
+        tag = (path.endswith("/chat/completions") and not r.headers.get("content-encoding")
+               and ("text/event-stream" in kind or "application/json" in kind))
+        tagger = lmp.Tagger(lambda: model.latest, stream="text/event-stream" in kind) if tag else None
+
+        async def body():
+            try:
+                async for chunk in r.aiter_raw():
+                    yield tagger.feed(chunk) if tagger else chunk
+                if tagger and (rest := tagger.close()):
+                    yield rest
+            finally:
+                await r.aclose()
+                done()
+
+        return lmp.Forwarded(done, r, body(), status_code=r.status_code,
+                             headers={k: v for k, v in r.headers.items() if k.lower() not in lmp.HOP})
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: Starlette):
+        tasks = [asyncio.create_task(router.watch())]
+        if power_every > 0:
+            tasks.append(asyncio.create_task(router.sample(power_every)))
+        try:
+            yield
+        finally:
+            for t in tasks:
+                t.cancel()
+            await router.stop_all()
+
+    return Starlette(routes=[
+        Route("/v1/models", models, methods=["GET"]),
+        Route("/router/status", status, methods=["GET"]),
+        Route("/router/unload", unload, methods=["POST"]),
+        Route("/proxy/status", proxy_status, methods=["GET"]),
+        Route("/proxy/release", unload, methods=["POST"]),
+        Route("/{path:path}", forward, methods=["GET", "POST", "PUT", "DELETE", "PATCH"]),
+    ], lifespan=lifespan)
+
+
+def served_as(content: bytes, name: str) -> bytes:
+    """The request with its `model` set to the name the engine serves, when it gave an alias or another port's name."""
+    if not content or b'"model"' not in content:
+        return content
+    try:
+        body = json.loads(content)
+    except ValueError:
+        return content
+    if not isinstance(body, dict) or not isinstance(body.get("model"), str) or body["model"] == name:
+        return content
+    body["model"] = name
+    return json.dumps(body).encode()
+
+
+def sockets(ports: list[int]) -> list[socket.socket]:
+    out = []
+    for port in ports:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", port))
+        s.listen(2048)
+        s.setblocking(False)
+        out.append(s)
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", default="~/.dex/router.json")
+    ap.add_argument("--power-every", type=float, default=5.0,
+                    help="seconds between machine readings (power, bandwidth, token rates); 0 turns them off")
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    config = Config.load(a.config)
+    router = Router(config)
+    ports = [config.listen, *(p for m in config.models for p in m.ports)]
+    server = uvicorn.Server(uvicorn.Config(app_for(router, a.power_every), log_level="warning",
+                                           timeout_graceful_shutdown=60))
+    log.info("serving %d models on %s within %g GB", len(config.models), ports, config.budget_gb)
+    asyncio.run(server.serve(sockets=sockets(ports)))
+
+
+if __name__ == "__main__":
+    main()

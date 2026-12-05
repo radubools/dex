@@ -389,6 +389,8 @@ class Backend:
         self.last = time.time()
         self.lock = asyncio.Lock()
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10))
+        #: Added to the serve script's environment (model_router.py sets MAXMEM, a Splash budget).
+        self.extra_env: dict[str, str] = {}
 
     async def ready(self) -> None:
         """Wake or start the server, whichever it needs. Requests wait here."""
@@ -433,7 +435,7 @@ class Backend:
     async def _start(self) -> None:
         self.state = "starting"
         log.info("starting the server: %s", self.serve)
-        env = {**os.environ, "PORT": str(self.port), "VLLM_SERVER_DEV_MODE": "1"}
+        env = {**os.environ, **self.extra_env, "PORT": str(self.port), "VLLM_SERVER_DEV_MODE": "1"}
         self.proc = await asyncio.create_subprocess_exec(self.serve, env=env, start_new_session=True)
         t0 = time.time()
         while time.time() - t0 < self.start_timeout:

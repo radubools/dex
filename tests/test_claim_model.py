@@ -59,3 +59,20 @@ async def test_a_resumed_task_takes_the_model_chosen_since_it_stopped(manager, d
     claimed = await manager.tasks.claim("w", model_for=manager.model_for)
     assert claimed is not None and claimed.model == "oc:qwen3.8-flash"
     assert (await manager.tasks.get(task.id)).model == "oc:qwen3.8-flash"
+
+
+async def test_a_local_model_with_no_room_gives_way_to_the_best_loaded_one_when_claimed(manager, db, monkeypatch):
+    from dex import opencode
+    settings = SettingsStore(db)
+    await settings.set(SettingsStore.MODEL, "oc:local/qwen4")
+    seen = []
+    monkeypatch.setattr(opencode, "best_local", lambda m: ("oc:local/glm", "Qwen4 is not loaded") if m == "oc:local/qwen4"
+                        else (m, None))
+    manager.bus.publish = lambda event: seen.append(event)
+    task = Task(problem="p", title="local", slug="local", project=manager.config.default_project)
+    task.model = await manager.model_for(task, note=False)
+    await manager.tasks.create(task)
+    assert seen == []
+    claimed = await manager.tasks.claim("w", model_for=manager.model_for)
+    assert claimed is not None and claimed.model == "oc:local/glm"
+    assert [e.data["text"] for e in seen if e.type == "text"] == ["Qwen4 is not loaded."]

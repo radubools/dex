@@ -338,6 +338,8 @@ def test_a_local_model_runs_on_the_local_provider_at_its_efforts_variant(local) 
     import json as _json
     provider = _json.loads(client._config())["provider"]["local"]
     assert provider["options"]["baseURL"] == "http://127.0.0.1:8100/v1"
+    # The model router waits for room rather than failing at once while other models are busy.
+    assert provider["options"]["headers"] == {"X-Capacity-Wait": "600"}
     model = provider["models"]["qwen3.8-27b"]
     assert model["tool_call"] and model["temperature"] is False and model["limit"]["context"] == 65536
     # Effort is a thinking budget and a reply cap, sent in every request's body.
@@ -475,3 +477,66 @@ def test_dex_instructions_say_dex_tools_stay_even_when_the_first_catalog_lacks_t
     assert "start_power_task" in client.system and "`read` tool" in client.system
     bare = OpencodeClient(SimpleNamespace(**{**vars(options), "mcp_servers": {}}))
     assert bare.system == "Be dex."
+
+
+# ------------------------------------------------------------- the model router
+
+ROUTED = [
+    {"id": "qwen4", "name": "Qwen4", "url": "http://127.0.0.1:8300/v1", "served": "Qwen4", "released": "2026-12-03", "moe": True},
+    {"id": "flash-q8", "name": "Qwen Flash Q8", "url": "http://127.0.0.1:8300/v1", "served": "Flash-Q8", "released": "2026-08-24", "moe": True},
+    {"id": "flash-q4", "name": "Qwen Flash Q4", "url": "http://127.0.0.1:8300/v1", "served": "Flash-Q4", "released": "2026-08-24", "moe": True},
+    {"id": "qwen27", "name": "Qwen 27B", "url": "http://127.0.0.1:8300/v1", "served": "Qwen27", "released": "2026-08-05"},
+    {"id": "glm", "name": "GLM Flash", "url": "http://127.0.0.1:8300/v1", "served": "glm", "released": "2026-08-25", "moe": True},
+    {"id": "inkling", "name": "Inkling", "url": "http://127.0.0.1:8300/v1", "served": "inkling", "released": "2026-11-17", "moe": True},
+    {"id": "inkling-old", "name": "Inkling (old id)", "url": "http://127.0.0.1:8300/v1", "served": "inkling-old", "released": "2026-11-17", "moe": True},
+]
+
+
+@pytest.fixture
+def routed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import json as _json
+    f = tmp_path / "local-models.json"
+    f.write_text(_json.dumps(ROUTED))
+    monkeypatch.setattr(opencode, "LOCAL_FILE", f)
+    state: dict[str, dict] = {}
+
+    def served():
+        out = {}
+        for name, root in [("Qwen4", "Qwen4"), ("Flash-Q8", "Flash-Q8"), ("Flash-Q4", "Flash-Q4"), ("Qwen27", "Qwen27"),
+                           ("glm", "glm"), ("inkling", "inkling"), ("inkling-old", "inkling")]:
+            s = state.get(root, {})
+            out[name] = {"id": name, "root": root, "ram_gb": {"Flash-Q8": 190, "Flash-Q4": 150}.get(root, 50),
+                         "loaded": s.get("accepting", False), "accepting": s.get("accepting", False),
+                         "can_load": s.get("accepting", False) or s.get("fits", False)}
+        return out
+    monkeypatch.setattr(opencode, "router_models", served)
+    return state
+
+
+def test_a_local_model_that_takes_requests_or_fits_is_kept(routed) -> None:
+    routed["glm"] = {"accepting": True}
+    routed["Qwen4"] = {"fits": True}
+    assert opencode.best_local("oc:local/qwen4") == ("oc:local/qwen4", None)
+    assert opencode.best_local("oc:local/glm") == ("oc:local/glm", None)
+
+
+def test_without_room_the_best_loaded_model_runs_it_newer_then_qwen_then_moe(routed) -> None:
+    for root in ("glm", "Flash-Q4", "Flash-Q8", "Qwen27"):
+        routed[root] = {"accepting": True}
+    model, why = opencode.best_local("oc:local/qwen4")
+    # August 2026 for all four: Qwen over GLM, MoE over the dense 27B, the 8-bit over the 4-bit.
+    assert model == "oc:local/flash-q8" and "Qwen4 is not loaded" in why and "Flash Q8" in why
+    routed["inkling"] = {"accepting": True}          # November: newer than all of them
+    assert opencode.best_local("oc:local/qwen4")[0] == "oc:local/inkling"
+    routed["inkling"] = {}
+    routed["Flash-Q8"] = {}                          # loaded but full: not taking requests
+    assert opencode.best_local("oc:local/qwen4")[0] == "oc:local/flash-q4"
+
+
+def test_nothing_changes_without_the_router_or_anything_loaded_or_for_a_go_model(routed, monkeypatch) -> None:
+    assert opencode.best_local("oc:local/qwen4") == ("oc:local/qwen4", None)      # nothing loaded
+    routed["glm"] = {"accepting": True}
+    assert opencode.best_local("oc:qwen3.8-flash") == ("oc:qwen3.8-flash", None)  # OpenCode Go
+    assert opencode.best_local("claude-opus-5-5") == ("claude-opus-5-5", None)
+    monkeypatch.setattr(opencode, "router_models", lambda: None)
+    assert opencode.best_local("oc:local/qwen4") == ("oc:local/qwen4", None)

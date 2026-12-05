@@ -36,6 +36,12 @@ def _no_routing(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_model_router(monkeypatch):
+    """No test reads the operator's model router (8300): it answers nothing unless a test says so."""
+    monkeypatch.setattr("dex.opencode.router_models", lambda: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_transcripts(monkeypatch, tmp_path):
     """The startup backfill reads no real Claude sessions (`dex.transcripts`)."""
     monkeypatch.setattr("dex.transcripts.projects_dir", lambda: tmp_path / "no-claude-projects")
