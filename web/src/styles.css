@@ -2047,6 +2047,8 @@ td.clipped:hover { color: var(--accent); }
 /* The task panel's Subtasks tab: the task's family, drawn as the task graph draws a group. */
 .subtask-family { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
 .subtask-family > p { margin: 0; }
+.subtree-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.subtree-controls button:disabled { opacity: 0.45; cursor: default; }
 .family-graph .task-graph-group.alone > p { display: none; }
 .graph-node small { font-size: 11px; opacity: 0.8; }
 .graph-node:hover { filter: brightness(1.25); }

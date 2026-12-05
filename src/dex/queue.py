@@ -26,6 +26,11 @@ from .store import SettingsStore, TaskMessageStore, TaskStore
 
 log = logging.getLogger("dex.queue")
 
+#: What a pause of a task's subtree stops: running, or about to (queued, or waiting on the
+#: operator's answer). A queued member is stopped too, or it would start the moment its
+#: running siblings were paused.
+SUBTREE_ACTIVE = frozenset({"running", "awaiting_input", "queued"})
+
 #: How often a running task refreshes its claim, and how long after the last
 #: refresh another process may declare it orphaned.
 HEARTBEAT_S = 20
@@ -578,6 +583,29 @@ class TaskManager:
                   data={"state": TaskState.PAUSED.value, "activity": None})
         )
         return await self.tasks.get(task_id)
+
+    async def act_on_subtree(self, members: list[tuple[str, str]], action: str) -> list[str]:
+        """Pause or resume the members of a subtree (`TaskStore.subtree`: parents first).
+
+        A pause stops every member that is running or about to (`SUBTREE_ACTIVE`),
+        deepest first, so no parent hands work to a child in between; each is held,
+        as the per-task pause holds it. A resume queues every paused member again as
+        itself (`resume_in_place`), parents first. A failed or cancelled member is
+        left alone: a resume of the tree is for what was paused. Returns the ids
+        that changed; capacity is rebalanced once they have.
+        """
+        if action == "pause":
+            todo = [m for m, state in reversed(members) if state in SUBTREE_ACTIVE]
+            run = self.pause_task
+        elif action == "resume":
+            todo = [m for m, state in members if state == TaskState.PAUSED.value]
+            run = self.resume_in_place
+        else:
+            raise ValueError(f"no such subtree action: {action}")
+        changed = [m for m in todo if await run(m) is not None]
+        if changed:
+            await self.rebalance()
+        return changed
 
     async def restart(self, task_id: str) -> Task | None:
         """Run the same brief again, from nothing.

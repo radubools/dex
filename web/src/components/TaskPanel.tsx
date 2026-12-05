@@ -1,8 +1,9 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  answerQuestion, cancelTask, decideTodo, getFamily, getTask, getTaskMessages, prioritizeTask, readAsset,
+  actOnSubtree, answerQuestion, cancelTask, decideTodo, getFamily, getTask, getTaskMessages, prioritizeTask, readAsset,
   rerunTask, resolveApproval, resumeTask, sendTaskMessage,
 } from '../api'
+import type { SubtreeCounts } from '../api'
 import { formatContextTokens } from '../contextTokens'
 import { WINDOW_S, formatRate, windowRates } from '../throughput'
 import { progressOf, type FeedItem, type TaskView } from '../store'
@@ -75,21 +76,41 @@ export function TaskPanel({
   // What this task started: read when it opens, and again whenever the tab is
   // shown and every so often while it is (its children's states move on).
   const taskId = view.task.id
-  const [loadedFamily, setFamily] = useState<{ for: string; graph: TaskGraph } | null>(null)
+  const [loadedFamily, setFamily] = useState<{ for: string; graph: TaskGraph; subtree: SubtreeCounts | null } | null>(null)
   const [subtasksError, setSubtasksError] = useState<string | null>(null)
   const family = loadedFamily?.for === taskId ? loadedFamily.graph : null
+  // The task and everything under it: whether pausing or resuming all of it applies.
+  const subtree = loadedFamily?.for === taskId ? loadedFamily.subtree : null
+  const [subtreeBusy, setSubtreeBusy] = useState(false)
+  const loadFamily = useCallback(() => getFamily(taskId)
+    .then((g) => setFamily({ for: taskId, graph: { project: '', nodes: g.nodes, edges: g.edges }, subtree: g.subtree })),
+  [taskId])
   // The tasks this one started itself, for the tab's count.
   const started = family?.edges.filter((e) => e.from === taskId && e.kind === 'started').length ?? 0
   useEffect(() => {
     if (embedded) return
     let live = true
     const load = () => getFamily(taskId)
-      .then((g) => live && (setFamily({ for: taskId, graph: { project: '', nodes: g.nodes, edges: g.edges } }), setSubtasksError(null)))
+      .then((g) => live && (setFamily({ for: taskId, graph: { project: '', nodes: g.nodes, edges: g.edges }, subtree: g.subtree }), setSubtasksError(null)))
       .catch((e: Error) => live && setSubtasksError(e.message))
     void load()
     const timer = tab === 'subtasks' ? setInterval(load, 15_000) : undefined
     return () => { live = false; if (timer) clearInterval(timer) }
-  }, [taskId, tab, embedded])
+    // The task's own state is in the counts too: read them again when it moves.
+  }, [taskId, tab, embedded, view.task.state])
+  const onSubtree = async (action: 'pause' | 'resume') => {
+    setSubtreeBusy(true)
+    try {
+      const r = await actOnSubtree(taskId, action)
+      setFamily((f) => (f && f.for === taskId ? { ...f, subtree: r.subtree } : f))
+      setSubtasksError(null)
+      await loadFamily()
+    } catch (e) {
+      setSubtasksError((e as Error).message)
+    } finally {
+      setSubtreeBusy(false)
+    }
+  }
   const [busy, setBusy] = useState(false)
   const body = useRef<HTMLDivElement>(null)
   const feedBox = useRef<HTMLDivElement>(null)
@@ -307,6 +328,29 @@ export function TaskPanel({
       <div className={`panel-body${tab === 'activity' && scrollable ? ' with-jumps' : ''}`} ref={body} onScroll={tab === 'activity' ? onScroll : undefined}>
         {tab === 'subtasks' ? (
           <div className="subtask-family">
+            {subtree && (
+              <div className="subtree-controls">
+                <button
+                  disabled={subtreeBusy || !subtree.canPause}
+                  title={subtree.canPause
+                    ? `Pause the ${subtree.active} running or queued task${subtree.active === 1 ? '' : 's'} in this task and its subtasks`
+                    : 'Nothing here or under it is running'}
+                  onClick={() => void onSubtree('pause')}
+                >
+                  Pause{subtree.canPause && subtree.tasks > 1 ? ` all (${subtree.active})` : ''}
+                </button>
+                <button
+                  disabled={subtreeBusy || !subtree.canResume}
+                  title={subtree.canResume
+                    ? `Resume the ${subtree.paused} paused task${subtree.paused === 1 ? '' : 's'} in this task and its subtasks`
+                    : 'Nothing here or under it is paused'}
+                  onClick={() => void onSubtree('resume')}
+                >
+                  Resume{subtree.canResume && subtree.tasks > 1 ? ` all (${subtree.paused})` : ''}
+                </button>
+                <span className="muted small">This task and everything it started, at any depth.</span>
+              </div>
+            )}
             {subtasksError && <p className="error-note">{subtasksError}</p>}
             {family === null && !subtasksError && <p className="muted small">Loading…</p>}
             {family && family.nodes.length <= 1 && (

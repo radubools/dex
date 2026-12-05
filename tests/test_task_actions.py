@@ -389,3 +389,18 @@ async def test_archived_offers_rerun_but_not_restart(db, config):
     assert shown["canRestart"] is False, "restart would resurrect it in place"
     assert shown["canArchive"] is False
     assert shown["state"] == "archived"
+
+
+# ----------------------------------------------------- a task and its subtree
+
+def test_the_subtree_endpoint_answers_its_counts_and_only_acts_where_it_applies(client):
+    made = client.post("/api/tasks", json={"problem": "Two Sum"}).json()["task"]
+    wait_for_terminal(client, made["id"])
+
+    counts = client.get(f"/api/tasks/{made['id']}/family").json()["subtree"]
+    assert counts == {"tasks": 1, "active": 0, "paused": 0, "canPause": False, "canResume": False}
+    for action in ("pause", "resume"):           # finished: nothing to pause, nothing paused
+        body = client.post(f"/api/tasks/{made['id']}/subtree", json={"action": action}).json()
+        assert body == {"action": action, "changed": [], "subtree": counts}
+    assert client.post(f"/api/tasks/{made['id']}/subtree", json={"action": "restart"}).status_code == 422
+    assert client.post("/api/tasks/nope/subtree", json={"action": "pause"}).status_code == 404

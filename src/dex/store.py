@@ -1067,6 +1067,29 @@ class DepStore:
         } for r in sorted(rows, key=lambda r: r["created_at"] or 0)]
         return {"nodes": nodes, "edges": edges}
 
+    async def subtree(self, task_id: str) -> list[tuple[str, str]]:
+        """The task and everything under it, at any depth, as (id, state), parents before children.
+
+        Under it means what it started (a `started` dependency) and its later
+        attempts (`parent_id`), and theirs in turn: the part of its family a
+        pause or a resume of the task carries to. What started it, and that
+        task's other children, are not under it. Archived rows are left out.
+        """
+        rows = await self.db.pool.fetch(
+            """WITH RECURSIVE links AS (
+                    SELECT parent_id AS a, id AS b FROM tasks WHERE parent_id IS NOT NULL
+                    UNION ALL SELECT task_id, depends_on FROM task_deps WHERE kind = 'started'),
+                down AS (SELECT $1::text AS id, 0 AS depth
+                         UNION SELECT l.b, d.depth + 1 FROM links l JOIN down d ON l.a = d.id WHERE d.depth < 64)
+                SELECT t.id, t.state
+                  FROM down d JOIN tasks t ON t.id = d.id
+                 WHERE t.state <> 'archived'
+                 GROUP BY t.id, t.state, t.created_at
+                 ORDER BY min(d.depth), t.created_at""",
+            task_id,
+        )
+        return [(r["id"], r["state"]) for r in rows]
+
     async def _requests(self, project: str | None, root_of: dict[str, str], started: set[str]) -> list[dict[str, Any]]:
         """The operator's requests that started tasks, each with the chains its plan started.
 

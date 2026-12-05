@@ -468,9 +468,24 @@ export async function getTaskEvents(id: string): Promise<DexEvent[]> {
  * and each attempt as its own node (`attempt` edges run from an attempt to the next).
  */
 export const getFamily = (id: string) =>
-  request<{ taskId: string; nodes?: TaskGraph['nodes']; edges?: TaskGraph['edges'] }>(`/api/tasks/${id}/family`)
+  request<{ taskId: string; nodes?: TaskGraph['nodes']; edges?: TaskGraph['edges']; subtree?: SubtreeCounts }>(`/api/tasks/${id}/family`)
     // A server from before this endpoint answers something else: an empty family, not a broken panel.
-    .then((r) => ({ nodes: Array.isArray(r.nodes) ? r.nodes : [], edges: Array.isArray(r.edges) ? r.edges : [] }))
+    .then((r) => ({
+      nodes: Array.isArray(r.nodes) ? r.nodes : [],
+      edges: Array.isArray(r.edges) ? r.edges : [],
+      subtree: r.subtree ?? null,
+    }))
+
+/**
+ * A task and everything under it (what it started and its later attempts, at
+ * any depth): how many are running or about to, how many are paused, and so
+ * whether a pause or a resume of the whole subtree applies.
+ */
+export type SubtreeCounts = { tasks: number; active: number; paused: number; canPause: boolean; canResume: boolean }
+
+/** Pause, or resume, a task and everything under it. */
+export const actOnSubtree = (id: string, action: 'pause' | 'resume') =>
+  post<{ action: string; changed: string[]; subtree: SubtreeCounts }>(`/api/tasks/${id}/subtree`, { action })
 
 /** One page of a data file, as `dex/tables.py` cuts it. */
 export type TablePage = {

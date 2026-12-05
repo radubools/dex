@@ -59,7 +59,7 @@ from .router import Route, route_message
 from .projects import ProjectStore
 from .models import Event, TaskState
 from .planner import Plan, plan_from_message
-from .queue import TaskManager
+from .queue import SUBTREE_ACTIVE, TaskManager
 from .store import (
     CostStore, PackageTagStore, SettingsStore, TaskMessageStore, TaskStore, ThreadStore,
     read_manifest_tags,
@@ -280,6 +280,21 @@ class TaskActionRequest(BaseModel):
 
     ids: list[str] = Field(min_length=1, max_length=1000)
     action: Literal["pause", "resume", "restart", "archive"]
+
+
+class SubtreeActionRequest(BaseModel):
+    """Pause or resume a task and everything under it (`TaskStore.subtree`)."""
+
+    action: Literal["pause", "resume"]
+
+
+def subtree_counts(members: list[tuple[str, str]]) -> dict[str, Any]:
+    """What a pause or a resume of a subtree would touch: how many in it are active, how
+    many paused, and so whether each button applies."""
+    active = sum(1 for _, state in members if state in SUBTREE_ACTIVE)
+    paused = sum(1 for _, state in members if state == "paused")
+    return {"tasks": len(members), "active": active, "paused": paused,
+            "canPause": active > 0, "canResume": paused > 0}
 
 
 class ReviewRequest(BaseModel):
@@ -1349,7 +1364,29 @@ def create_app(config: Config = CONFIG) -> FastAPI:
         """The graph of every task joined to this one: what started it, what it started, every attempt."""
         if not await tasks.tasks.get(task_id):
             raise HTTPException(404, "no such task")
-        return {"taskId": task_id, **await tasks.graph.store.family(task_id)}
+        return {"taskId": task_id, **await tasks.graph.store.family(task_id),
+                "subtree": subtree_counts(await tasks.graph.store.subtree(task_id))}
+
+    @app.post("/api/tasks/{task_id}/subtree", dependencies=task_run_guard)
+    async def act_on_subtree(
+        task_id: str, body: SubtreeActionRequest, access: Access = Depends(access_dep)
+    ) -> dict[str, Any]:
+        """Pause or resume a task and everything under it, at any depth.
+
+        `TaskManager.act_on_subtree` does it; a member in a project the caller
+        may not act in is left alone. Answers what changed and the counts after.
+        """
+        if not await tasks.tasks.get(task_id):
+            raise HTTPException(404, "no such task")
+        members = await tasks.graph.store.subtree(task_id)
+        if not access.is_admin and members:
+            rows = await db.pool.fetch(
+                "SELECT id, project FROM tasks WHERE id = ANY($1::text[])", [m for m, _ in members])
+            allowed = {row["id"] for row in rows if access.may_see(row["project"])}
+            members = [(m, s) for m, s in members if m in allowed]
+        changed = await tasks.act_on_subtree(members, body.action)
+        return {"action": body.action, "changed": changed,
+                "subtree": subtree_counts(await tasks.graph.store.subtree(task_id))}
 
     @app.post("/api/tasks/{task_id}/resume", dependencies=task_run_guard)
     async def resume_task(

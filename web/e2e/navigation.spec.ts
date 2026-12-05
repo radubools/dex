@@ -426,6 +426,39 @@ test('the Subtasks tab draws the whole family; a box opens that task on its Subt
   await expect(tab).toHaveText('Subtasks (1)')
 })
 
+test('the Subtasks tab pauses the task and its subtasks only while something runs, and resumes only what is paused', async ({ page }) => {
+  await open(page)
+  const counts = (active: number, paused: number) => ({ tasks: 4, active, paused, canPause: active > 0, canResume: paused > 0 })
+  let subtree = counts(1, 0)
+  const asked: string[] = []
+  await page.route(/\/api\/tasks\/task-a\/(family|subtree)$/, async (route) => {
+    const req = route.request()
+    if (req.url().endsWith('/subtree')) {
+      const action = (req.postDataJSON() as { action: 'pause' | 'resume' }).action
+      asked.push(action)
+      subtree = action === 'pause' ? counts(0, 1) : counts(1, 0)
+      return route.fulfill({ json: { action, changed: ['task-b2'], subtree } })
+    }
+    return route.fulfill({ json: { taskId: 'task-a', ...family, subtree } })
+  })
+  await page.locator('.task-chip', { hasText: 'Build the widget' }).first().click()
+  await page.locator('.task-panel .tabs button', { hasText: 'Subtasks' }).click()
+  const pause = page.locator('.subtree-controls button', { hasText: 'Pause' })
+  const resume = page.locator('.subtree-controls button', { hasText: 'Resume' })
+  // One subtask is running: it can be paused, and nothing is paused to resume.
+  await expect(pause).toBeEnabled()
+  await expect(pause).toHaveText('Pause all (1)')
+  await expect(resume).toBeDisabled()
+  await pause.click()
+  await expect(resume).toBeEnabled()
+  await expect(resume).toHaveText('Resume all (1)')
+  await expect(pause).toBeDisabled()
+  await resume.click()
+  await expect(pause).toBeEnabled()
+  await expect(resume).toBeDisabled()
+  expect(asked).toEqual(['pause', 'resume'])
+})
+
 test('the ✕ beside the bell closes every side pane at once, as one step', async ({ page }) => {
   await open(page)
   await expect(page.locator('.close-sides')).toHaveCount(0)
