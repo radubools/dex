@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Model router · cost</title>
+<title>Model router</title>
 <style>
 /* dex's palette and controls (web/src/styles.css), so the two read as one. */
 :root {
@@ -70,12 +70,51 @@ svg text { fill: var(--muted); font-size: 10px; }
 .tip b { display: block; margin-bottom: 4px; font-weight: 600; }
 .tip div { display: flex; justify-content: space-between; gap: 14px; }
 .tip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
+/* Models tab */
+/* The cards are a carousel: one row that scrolls sideways inside the page, a card snapping to
+   each stop, as many showing as fit (--max by width, never more than are chosen, --n). */
+.carousel-bar { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.carousel-bar .range { min-width: 0; text-align: left; flex: 1; }
+.cards { --max: 1; --k: min(var(--max), var(--n, 1)); display: flex; gap: 12px; overflow-x: auto;
+  scroll-snap-type: x mandatory; overscroll-behavior-x: contain; scrollbar-width: none; padding-bottom: 2px; }
+.cards::-webkit-scrollbar { display: none; }
+@media (min-width: 760px) { .cards { --max: 2; } }
+@media (min-width: 1120px) { .cards { --max: 3; } }
+.cards > .mcard { flex: 0 0 calc((100% - (var(--k) - 1) * 12px) / var(--k)); scroll-snap-align: start; }
+.mcard { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px;
+  display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.mcard h2 { font-size: 15px; margin: 0; overflow-wrap: anywhere; }
+.mcard .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.mcard-head { display: flex; align-items: flex-start; gap: 10px; }
+.mcard-head > div { flex: 1; min-width: 0; }
+.pill { font-size: 11px; border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; color: var(--muted); white-space: nowrap; }
+.pill.on { color: var(--text); border-color: color-mix(in srgb, var(--add) 55%, var(--line)); }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; font-size: 12px; margin: 0; }
+.facts dt { color: var(--muted); }
+.facts dd { margin: 0; overflow-wrap: anywhere; }
+.mcard h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 6px; font-weight: 600; }
+.bench { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.bench th { text-align: right; font-weight: 500; color: var(--muted); padding: 3px 6px; border-bottom: 1px solid var(--line); }
+.bench td { text-align: right; padding: 3px 6px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.bench th:first-child, .bench td:first-child { text-align: left; }
+.bench tr.best td { color: var(--add); }
+.mcard h3.phase { margin-top: 10px; }
+.stats3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.stats3 .cell { padding: 6px 8px; }
+.stats3 .value { font-size: 14px; }
+.compare { margin-bottom: 12px; min-width: 0; }
+.compare .scroll { overflow-x: auto; }
+.compare .bench th { white-space: normal; overflow-wrap: anywhere; vertical-align: bottom; }
+.compare .bench td:first-child { white-space: nowrap; }
+.compare .bench td.win { color: var(--add); font-weight: 600; }
+.compare .legend i { border-radius: 3px; }
 @media (max-width: 640px) { .charts { grid-template-columns: 1fr; } .range { min-width: 0; } }
 </style>
 </head>
 <body>
 <header>
-  <h1>Model router · cost</h1>
+  <h1>Model router</h1>
+  <div class="segmented" id="tabs"><button data-tab="metrics">Metrics</button><button data-tab="models">Models</button></div>
   <span class="muted" id="status"></span>
   <span class="spacer"></span>
   <span class="live" id="live" title="Live updates from the router">offline</span>
@@ -83,6 +122,7 @@ svg text { fill: var(--muted); font-size: 10px; }
   <button class="icon-btn" id="refresh" aria-label="Refresh" title="Refresh">↻</button>
 </header>
 <main>
+ <section id="metrics-view">
   <div class="controls">
     <div class="row">
       <div class="segmented" id="levels"></div>
@@ -97,6 +137,18 @@ svg text { fill: var(--muted); font-size: 10px; }
   <p class="error" id="error" hidden></p>
   <div class="grid" id="kpis"></div>
   <div class="charts" id="charts"></div>
+ </section>
+ <section id="models-view" hidden>
+  <div class="controls"><div class="row"><div class="chips" id="card-chips"></div></div></div>
+  <p class="muted small" id="cards-note"></p>
+  <div id="compare"></div>
+  <div class="carousel-bar">
+    <button class="icon-btn" id="cards-prev" aria-label="Previous cards">‹</button>
+    <button class="icon-btn" id="cards-next" aria-label="Next cards">›</button>
+    <span class="range muted small" id="cards-range"></span>
+  </div>
+  <div class="cards" id="cards"></div>
+ </section>
 </main>
 <div class="tip" id="tip" hidden></div>
 <script>
@@ -105,8 +157,8 @@ const LEVELS = [
   { id: 'minute', count: 60 }, { id: 'hour', count: 24 }, { id: 'day', count: 30 }, { id: 'week', count: 12 },
   { id: 'month', count: 12 }, { id: 'year', count: 5 },
 ]
-const COLORS = ['#7dd3fc', '#4ade80', '#fbbf24', '#f87171', '#c4b5fd', '#fb923c', '#f9a8d4', '#a3e635']
-const state = Object.assign({ level: 'day', offset: 0, models: [] }, readHash())
+const COLORS = ['#7dd3fc', '#4ade80', '#fbbf24', '#f87171', '#c4b5fd', '#fb923c', '#f9a8d4', '#a3e635', '#67e8f9', '#e879f9']
+const state = Object.assign({ tab: 'metrics', level: 'day', offset: 0, models: [], cards: [] }, readHash())
 let catalog = { models: [], loaded: [] }
 let last = null
 
@@ -121,6 +173,8 @@ const fixed = (unit, d = 1) => (n) => n == null ? '–' : `${Number(n).toFixed(d
 function readHash() {
   const q = new URLSearchParams(location.hash.slice(1))
   const out = {}
+  if (q.get('tab') === 'models') out.tab = 'models'
+  if (q.get('cards')) out.cards = q.get('cards').split(',').filter(Boolean)
   if (LEVELS.some((l) => l.id === q.get('level'))) out.level = q.get('level')
   if (q.get('offset')) out.offset = Math.max(0, parseInt(q.get('offset'), 10) || 0)
   if (q.get('models')) out.models = q.get('models').split(',').filter(Boolean)
@@ -129,6 +183,8 @@ function readHash() {
 function writeHash() {
   const q = new URLSearchParams({ level: state.level, offset: String(state.offset) })
   if (state.models.length) q.set('models', state.models.join(','))
+  if (state.tab === 'models') q.set('tab', 'models')
+  if (state.cards.length) q.set('cards', state.cards.join(','))
   history.replaceState(null, '', '#' + q)
 }
 
@@ -179,7 +235,7 @@ $('refresh').onclick = async () => {
   const b = $('refresh')
   b.classList.add('spinning')
   b.disabled = true
-  try { await loadCatalog(); await load() } finally { b.classList.remove('spinning'); b.disabled = false }
+  try { await loadCatalog(); await (state.tab === 'models' ? loadCards() : load()) } finally { b.classList.remove('spinning'); b.disabled = false }
 }
 $('older').onclick = () => { state.offset += 1; load() }
 $('newer').onclick = () => { if (state.offset > 0) { state.offset -= 1; load() } }
@@ -420,6 +476,336 @@ async function redraw() {
     if (again) { again = false; redraw() }
   }
 }
+// ------------------------------------------------------------------- models tab
+
+// Which tab shows: Metrics (the charts) or Models (a card per model, with its benchmark).
+function show() {
+  for (const b of $('tabs').querySelectorAll('button')) {
+    b.className = b.dataset.tab === state.tab ? 'on' : ''
+    b.onclick = () => { state.tab = b.dataset.tab; show() }
+  }
+  $('metrics-view').hidden = state.tab !== 'metrics'
+  $('models-view').hidden = state.tab !== 'models'
+  if (state.tab === 'models') { writeHash(); loadCards() } else load()
+}
+
+// Pushes come in bursts while requests run: one reload a few seconds after the first.
+let cardsTimer = null
+function loadCardsSoon() {
+  if (cardsTimer) return
+  cardsTimer = setTimeout(() => { cardsTimer = null; loadCards() }, 3000)
+}
+
+async function loadCards() {
+  try {
+    const data = await getJson('api/cards')
+    $('error').hidden = true
+    renderCards(data)
+    $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+  } catch (e) {
+    $('cards-note').textContent = String(e.message || e)
+  }
+}
+
+const tps = (n) => n == null ? '–' : `${Math.round(n)}`
+const perM = (n) => n == null ? '–' : `$${Number(n.toPrecision(3))}`
+const gb = (n) => n == null ? '–' : `${Number(n.toFixed(1))} GB`
+const when = (iso) => iso ? new Date(iso).toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '–'
+const dur = (s) => s == null ? '–' : s >= 3600 ? `${Number((s / 3600).toFixed(1))} h` : s >= 60 ? `${Number((s / 60).toFixed(1))} min` : `${Number(s.toFixed(1))} s`
+
+let lastCards = null
+function renderCards(data) {
+  lastCards = data
+  const names = data.models.map((m) => m.name)
+  // A model the router no longer serves stops being chosen.
+  state.cards = state.cards.filter((n) => names.includes(n))
+  const box = $('card-chips')
+  box.innerHTML = ''
+  box.append(chip('All models', state.cards.length === 0, () => { state.cards = []; writeHash(); renderCards(lastCards) }))
+  for (const m of data.models) {
+    const on = state.cards.includes(m.name)
+    box.append(chip(m.name, on, () => {
+      state.cards = on ? state.cards.filter((x) => x !== m.name) : [...state.cards, m.name]
+      writeHash()
+      renderCards(lastCards)
+    }, m.loaded > 0))
+  }
+  // The chosen models in the order they were picked, side by side; none chosen: every model.
+  const chosen = state.cards.length ? state.cards.map((n) => data.models.find((m) => m.name === n)) : data.models
+  const benched = data.models.filter((m) => m.benchmark).length
+  $('cards-note').textContent = state.cards.length
+    ? `${chosen.length} of ${data.models.length} models, in the order picked. All models brings back every card.`
+    : `${data.models.length} models · ${benched} benchmarked. Pick models to compare only those. ` +
+      'Chat benchmarks: twice as many 512-token answers as requests at once, from a cold start. Run scripts/bench_router.py to benchmark again.'
+  $('compare').innerHTML = chosen.length > 1 ? compare(chosen) : ''
+  const row = $('cards')
+  const at = row.scrollLeft
+  row.style.setProperty('--n', String(chosen.length))
+  row.innerHTML = chosen.map(modelCard).join('')
+  row.scrollLeft = at          // a push re-renders the cards: stay where the reader was
+  carousel()
+}
+
+// Where the carousel is: which cards show, and whether there is more either way.
+function carousel() {
+  const row = $('cards')
+  const cards = row.children
+  if (!cards.length) { $('cards-range').textContent = ''; return }
+  const step = cards.length > 1 ? cards[1].offsetLeft - cards[0].offsetLeft : row.clientWidth
+  const first = Math.round(row.scrollLeft / step)
+  const shown = Math.max(1, Math.round((row.clientWidth + 12) / step))
+  const last = Math.min(cards.length, first + shown)
+  $('cards-range').textContent = cards.length <= shown ? `${cards.length} of ${cards.length}`
+    : last === first + 1 ? `${last} of ${cards.length}` : `${first + 1}–${last} of ${cards.length}`
+  $('cards-prev').disabled = first <= 0
+  $('cards-next').disabled = last >= cards.length
+  $('cards-prev').hidden = $('cards-next').hidden = cards.length <= shown
+}
+// Pages from where the last click was heading, not from mid-animation, so quick clicks add up.
+let heading = null
+function page(dir) {
+  const row = $('cards')
+  const cards = row.children
+  const step = cards.length > 1 ? cards[1].offsetLeft - cards[0].offsetLeft : row.clientWidth
+  const shown = Math.max(1, Math.round((row.clientWidth + 12) / step))
+  const from = heading ?? Math.round(row.scrollLeft / step)
+  heading = Math.max(0, Math.min(cards.length - shown, from + dir * shown))
+  row.scrollTo({ left: heading * step, behavior: 'smooth' })
+}
+$('cards').addEventListener('scrollend', () => { heading = null })
+$('cards-prev').onclick = () => page(-1)
+$('cards-next').onclick = () => page(1)
+$('cards').addEventListener('scroll', () => requestAnimationFrame(carousel), { passive: true })
+window.addEventListener('resize', () => requestAnimationFrame(carousel))
+
+// Many models: a line each across the concurrency levels, with a hover readout, rather than
+// bars too thin to read. The legend names each line in its color.
+function compareLines(chat, levels, color) {
+  const w = 760, h = 200, l = 44, r = 36, t = 10, b = 22
+  const top = niceTop(Math.max(...chat.flatMap((x) => x.rows.map((q) => q.agg_out_tps || 0))))
+  const X = (i) => l + (levels.length > 1 ? (i / (levels.length - 1)) * (w - l - r) : (w - l - r) / 2)
+  const Y = (v) => t + (1 - v / top) * (h - t - b)
+  let svg = ''
+  for (let k = 0; k <= 4; k++) {
+    const v = (top * k) / 4
+    svg += `<line x1="${l}" x2="${w - r}" y1="${Y(v)}" y2="${Y(v)}" stroke="#232838"/><text x="${l - 6}" y="${Y(v) + 3}" text-anchor="end">${tps(v)}</text>`
+  }
+  levels.forEach((c, i) => { svg += `<text x="${X(i)}" y="${h - 6}" text-anchor="middle">${c} at once</text>` })
+  for (const x of chat) {
+    const pts = levels.map((c, i) => [i, x.rows.find((q) => q.concurrency === c)?.agg_out_tps]).filter(([, v]) => v != null)
+    svg += `<path d="${pts.map(([i, v], j) => `${j ? 'L' : 'M'}${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(' ')}" fill="none" stroke="${color(x.i)}" stroke-width="2" stroke-linejoin="round"/>`
+    svg += pts.map(([i, v]) => `<circle cx="${X(i)}" cy="${Y(v)}" r="3" fill="${color(x.i)}"><title>${escapeHtml(x.m.name)}: ${tps(v)} t/s at ${levels[i]}</title></circle>`).join('')
+  }
+  const legend = `<div class="legend">${chat.map((x) => `<span><i style="background:${color(x.i)}"></i>${escapeHtml(x.m.name)}</span>`).join('')}</div>`
+  return legend + `<svg viewBox="0 0 ${w} ${h}" role="img" aria-label="Total tokens a second by requests at once, per model">${svg}</svg>`
+}
+// The smallest top above v whose quarters are round (100, 200, 250, 500 and their tens).
+const niceTop = (v) => {
+  if (!v) return 1
+  const raw = v / 4, p = 10 ** Math.floor(Math.log10(raw))
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * p).find((x) => x >= raw)
+  return step * 4
+}
+
+// The chosen models against each other: total tokens a second at each concurrency, grouped,
+// and a table of the figures that tell them apart, the best of each row in green.
+function compare(models) {
+  const color = (i) => COLORS[i % COLORS.length]
+  const chat = models.map((m, i) => ({ m, i, rows: m.benchmark?.chat || [] })).filter((x) => x.rows.length)
+  const at = (x, c) => x.rows.find((r) => r.concurrency === c)
+  const levels = [...new Set(chat.flatMap((x) => x.rows.map((r) => r.concurrency)))].sort((a, b) => a - b)
+  let chart = ''
+  if (chat.length > 4) chart = compareLines(chat, levels, color)
+  else if (chat.length) {
+    const w = 760, h = 170, pad = 18, top = Math.max(...chat.flatMap((x) => x.rows.map((r) => r.agg_out_tps || 0))) || 1
+    const gw = (w - 10) / levels.length, bw = Math.min(26, (gw * 0.8) / chat.length)
+    chart = `<svg viewBox="0 0 ${w} ${h + pad}" role="img" aria-label="Total tokens a second by requests at once, per model">` +
+      levels.map((c, li) => {
+        const x0 = 5 + li * gw + (gw - bw * chat.length) / 2
+        return chat.map((x, k) => {
+          const v = at(x, c)?.agg_out_tps
+          if (v == null) return ''
+          const bh = Math.max(1, (v / top) * (h - 14))
+          return `<rect x="${x0 + k * bw}" y="${h - bh}" width="${bw - 3}" height="${bh}" rx="2" fill="${color(x.i)}"><title>${escapeHtml(x.m.name)}: ${tps(v)} t/s at ${c}</title></rect>` +
+            (chat.length <= 4 ? `<text x="${x0 + k * bw + (bw - 3) / 2}" y="${h - bh - 3}" text-anchor="middle">${tps(v)}</text>` : '')
+        }).join('') + `<text x="${5 + li * gw + gw / 2}" y="${h + 13}" text-anchor="middle">${c} at once</text>`
+      }).join('') + '</svg>'
+  }
+  // [label, value of a model, formatter, which is better ('high' | 'low' | null)]
+  const peak = (m) => { const r = m.benchmark?.chat || []; return r.length ? r.reduce((a, b) => ((b.agg_out_tps || 0) > (a.agg_out_tps || 0) ? b : a)) : null }
+  const c1 = (m) => (m.benchmark?.chat || []).find((r) => r.concurrency === 1)
+  const c16 = (m) => (m.benchmark?.chat || []).find((r) => r.concurrency === 16)
+  const job = (m, bucket, at) => (m.benchmark?.jobs || []).find((r) => r.job === bucket && r.concurrency === at && r.ok)
+  const pf = (m, size, at) => (m.benchmark?.prefill || []).find((r) => r.prefill === size && r.concurrency === at)
+  const best = (m) => { const e = m.benchmark?.embed || []; return e.length ? Math.max(...e.map((r) => r.tok_per_s || 0)) : null }
+  const rows = [
+    ['Released', (m) => m.catalog?.released || null, (v) => v || '–', 'high'],
+    ['Active parameters', (m) => m.catalog?.active_params_b ?? null, (v) => (v == null ? '–' : `${v}B`), null],
+    ['Model load', (m) => m.benchmark?.load?.load_s ?? m.benchmark?.load_s ?? null, dur, 'low'],
+    ['Prefill t/s, 8k prompt', (m) => pf(m, 8000, 1)?.prefill_tps ?? null, tps, 'high'],
+    ['Prefill t/s, 32k prompt', (m) => pf(m, 32000, 1)?.prefill_tps ?? null, tps, 'high'],
+    ['Prefill total t/s, 8k × 4', (m) => pf(m, 8000, 4)?.agg_prefill_tps ?? null, tps, 'high'],
+    ['QA 1k in, one at a time', (m) => job(m, 'small', 1)?.total_s ?? null, dur, 'low'],
+    ['Report 10k in, one at a time', (m) => job(m, 'medium', 1)?.total_s ?? null, dur, 'low'],
+    ['Book 100k in, one at a time', (m) => job(m, 'large', 1)?.total_s ?? null, dur, 'low'],
+    ['Book 100k, prefill t/s', (m) => job(m, 'large', 1)?.prefill_tps ?? null, tps, 'high'],
+    ['Report 10k, total out t/s × 16', (m) => job(m, 'medium', 16)?.agg_out_tps ?? null, tps, 'high'],
+    ['Decode t/s, one request', (m) => c1(m)?.decode_tps ?? c1(m)?.per_req_tps ?? null, tps, 'high'],
+    ['Peak total, t/s', (m) => peak(m)?.agg_out_tps ?? null, (v, m) => (v == null ? '–' : `${tps(v)} <span class="muted">at ${peak(m).concurrency}</span>`), 'high'],
+    ['16 at once, each t/s', (m) => c16(m)?.decode_tps ?? c16(m)?.per_req_tps ?? null, tps, 'high'],
+    ['16 at once, first token', (m) => c16(m)?.ttft_s ?? null, (v) => (v == null ? '–' : v < 1 ? `${Math.round(v * 1000)} ms` : `${v} s`), 'low'],
+    ['Embeddings, t/s', best, (v) => (v == null ? '–' : count(v)), 'high'],
+    ['Watts, decode at peak', (m) => peak(m)?.sys?.watts ?? null, (v) => (v == null ? '–' : `${Math.round(v)} W`), 'low'],
+    ['Tokens/J, decode at peak', (m) => (peak(m)?.sys?.watts ? peak(m).agg_out_tps / peak(m).sys.watts : null), (v) => (v == null ? '–' : v.toFixed(2)), 'high'],
+    ['GPU busy, decode at peak', (m) => peak(m)?.sys?.gpu_util ?? null, (v) => (v == null ? '–' : `${Math.round(v)}%`), null],
+    ['RAM used, at most', (m) => Math.max(0, ...[m.benchmark?.load, ...(m.benchmark?.prefill || []), ...(m.benchmark?.chat || []), ...(m.benchmark?.jobs || [])].map((r) => r?.sys?.ram_gb || 0)) || null, gb, 'low'],
+    ['Memory a copy', (m) => m.ram_gb, gb, 'low'],
+    ['Context', (m) => m.catalog?.context ?? null, (v) => (v == null ? '–' : count(v)), 'high'],
+    ['Output price per M', (m) => m.price?.output ?? null, perM, 'low'],
+    ['Requests served', (m) => m.totals?.requests ?? null, count, null],
+  ].filter(([, get]) => models.some((m) => get(m) != null))
+  const table = `<div class="scroll"><table class="bench"><thead><tr><th></th>${models.map((m, i) =>
+    `<th><span class="legend"><span><i style="background:${color(i)}"></i>${escapeHtml(m.name)}</span></span></th>`).join('')}</tr></thead><tbody>` +
+    rows.map(([label, get, fmt, better]) => {
+      const vals = models.map(get)
+      const nums = vals.filter((v) => v != null)
+      const win = better && nums.length > 1 ? (better === 'high' ? nums.reduce((a, b) => (b > a ? b : a)) : nums.reduce((a, b) => (b < a ? b : a))) : undefined
+      return `<tr><td>${label}</td>${vals.map((v, i) => `<td class="${v != null && v === win ? 'win' : ''}">${fmt(v, models[i])}</td>`).join('')}</tr>`
+    }).join('') + '</tbody></table></div>'
+  return `<section class="card compare"><h2>Compare${models.length > 4 ? ` · ${models.length} models` : ''}</h2>
+    <div class="note">Total output tokens a second by requests at once, from each model's latest benchmark; the best of each row in green.</div>
+    ${chart}${table}</section>`
+}
+
+function modelCard(m) {
+  const c = m.catalog || {}
+  const facts = [
+    ['Engine', `${m.engine} · ${escapeHtml(m.serve)}`],
+    c.moe != null || c.active_params_b ? ['Kind', `${c.moe ? 'Mixture of experts' : 'Dense'}${c.active_params_b ? `, ${c.active_params_b}B active` : ''}`] : null,
+    c.released ? ['Released', escapeHtml(c.released)] : null,
+    c.context ? ['Context', `${count(c.context)} in · ${count(c.output)} out${c.images ? ' · images' : ''}`] : null,
+    ['Memory', `${gb(m.ram_gb)} a copy · up to ${m.copies} ${m.copies === 1 ? 'copy' : 'copies'}${m.scale_at ? `, another at ${m.scale_at} in flight` : ''}`],
+    m.split_inputs ? ['Batches', `split into ${m.split_inputs} inputs a request`] : null,
+    ['Ports', m.ports.join(', ') + ' · or 8300 by name'],
+    m.aliases.length ? ['Aliases', m.aliases.map(escapeHtml).join(', ')] : null,
+    ['Unloads', `after ${dur(m.stop_after)} idle`],
+    m.price ? ['List price', `${perM(m.price.input)} in · ${perM(m.price.cache_read)} cached · ${perM(m.price.output)} out per M tokens <span class="muted">(${escapeHtml(m.price.source || '')})</span>`] : null,
+  ].filter(Boolean)
+  const t = m.totals
+  const usage = t ? `<div><h3>Served so far</h3><div class="stats3">
+      ${cell('Requests', count(t.requests), t.errors ? `${count(t.errors)} errors` : `${count(t.loads)} loads`)}
+      ${m.embeddings ? cell('Tokens in', count(t.tokens_in), t.bytes_in ? bytes(t.bytes_in) + ' sent' : '') : cell('Tokens out', count(t.tokens_out), `${count(t.tokens_in)} in`)}
+      ${cell('Cost', money(t.cost_total), m.embeddings ? `${tps(t.in_tps)} t/s in` : `${tps(t.out_tps)} t/s out`)}
+      ${cell('Power', t.avg_watts == null ? '–' : `${Math.round(t.avg_watts)} W`, 'average, whole Mac')}
+      ${cell('GPU', t.avg_gpu_util == null ? '–' : `${Math.round(t.avg_gpu_util)}%`, t.avg_dram_gbs == null ? '' : `${Math.round(t.avg_dram_gbs)} GB/s DRAM`)}
+      ${cell('RAM', gb(t.avg_ram_gb), `peak ${gb(t.max_ram_gb)}`)}
+    </div></div>` : ''
+  return `<article class="mcard">
+    <div class="mcard-head"><div><h2>${escapeHtml(m.name)}</h2>
+      <div class="sub">${escapeHtml(c.name || (m.embeddings ? 'Embeddings' : ''))}</div></div>
+      <span class="pill${m.loaded ? ' on' : ''}">${m.loaded ? `loaded${m.loaded > 1 ? ` ×${m.loaded}` : ''}${m.ram_now ? ` · ${gb(m.ram_now)}` : ''}` : 'not loaded'}</span>
+    </div>
+    <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
+    ${usage}
+    ${benchmark(m)}
+  </article>`
+}
+
+// The Mac's readings during each phase of a benchmark, as the router logged them per request.
+function systemTable(b) {
+  const rows = []
+  if (b.load?.sys) rows.push(['Load', b.load.sys])
+  for (const r of b.prefill || []) if (r.sys) rows.push([`Prefill ${count(r.prompt_tokens)}${r.concurrency > 1 ? ` × ${r.concurrency}` : ''}`, r.sys])
+  for (const r of b.chat || []) if (r.sys) rows.push([`Decode × ${r.concurrency}`, r.sys, r.agg_out_tps])
+  for (const r of b.jobs || []) if (r.sys) rows.push([`Job ${r.label || r.job}${r.concurrency > 1 ? ` × ${r.concurrency}` : ''}`, r.sys, r.agg_out_tps])
+  for (const r of b.embed || []) if (r.sys && r.rep === 0) rows.push([`Embed ${r.inputs}`, r.sys])
+  if (!rows.length) return ''
+  const v = (x, d = 0, u = '') => (x == null ? '–' : `${Number(x).toFixed(d)}${u}`)
+  return `<h3 class="phase">System · whole Mac during each phase</h3>
+    <table class="bench"><thead><tr><th>Phase</th><th>Watts</th><th>GPU</th><th>DRAM GB/s</th><th>TFLOPS</th><th>RAM</th><th>Tokens/J</th></tr></thead><tbody>${
+      rows.map(([name, s, out]) => `<tr><td>${name}</td><td>${v(s.watts)}</td><td>${v(s.gpu_util, 0, '%')}</td><td>${v(s.dram_gbs)}</td>
+        <td>${v(s.tflops, 1)}</td><td>${gb(s.ram_gb)}</td><td>${out && s.watts ? (out / s.watts).toFixed(2) : '–'}</td></tr>`).join('')}</tbody></table>
+    <p class="muted small">Tokens/J: decode output tokens a second for each watt the Mac drew.</p>`
+}
+
+function cell(label, value, sub) {
+  return `<div class="cell"><span class="label">${label}</span><span class="value">${value}</span><span class="sub">${sub}</span></div>`
+}
+
+function benchmark(m) {
+  const b = m.benchmark
+  if (!b) return `<div><h3>Benchmark</h3><p class="muted small">Not benchmarked yet: <code>scripts/bench_router.py --models ${escapeHtml(m.name)}</code></p></div>`
+  const load = b.load?.load_s != null
+    ? `Model load: ${dur(b.load.load_s)} · first reply after it: ${dur(b.load.first_reply_s)}`
+    : `Load and first reply: ${dur(b.load_s)}`
+  const head = `<h3>Benchmark · ${when(b.at)}${b.runs > 1 ? ` · latest of ${b.runs} runs` : ''}</h3>
+    <p class="muted small">${load}${b.errors.length ? ` · <span class="error">${b.errors.map(escapeHtml).join('; ')}</span>` : ''}</p>`
+  if (b.embed.length) {
+    const by = new Map()
+    for (const r of b.embed) by.set(r.inputs, [...(by.get(r.inputs) || []), r])
+    const rows = [...by.entries()].map(([n, rs]) => {
+      const ok = rs.filter((r) => r.status === 200)
+      const best = ok.reduce((a, r) => (r.tok_per_s > (a?.tok_per_s ?? -1) ? r : a), null)
+      return `<tr><td>${n}</td><td>${ok.length}/${rs.length}</td><td>${rs.map((r) => `${r.wall_s}s`).join(' · ')}</td>
+        <td>${best ? count(best.tok_per_s) : '–'}</td><td>${best ? best.inputs_per_s : '–'}</td></tr>`
+    }).join('')
+    return `<div>${head}<table class="bench"><thead><tr><th>Inputs</th><th>OK</th><th>Each run</th><th>Tokens/s</th><th>Inputs/s</th></tr></thead>
+      <tbody>${rows}</tbody></table><p class="muted small">Three requests of each size; best of the three.</p>${systemTable(b)}</div>`
+  }
+  const peak = Math.max(...b.chat.map((r) => r.agg_out_tps || 0))
+  const rows = b.chat.map((r) => `<tr class="${r.agg_out_tps === peak ? 'best' : ''}"><td>${r.concurrency}</td><td>${r.ok}/${r.requests}</td>
+    <td>${tps(r.agg_out_tps)}</td><td>${tps(r.decode_tps ?? r.per_req_tps)}</td><td>${secs(r.ttft_s)}</td><td>${r.wall_s} s</td></tr>`).join('')
+  const prefill = b.prefill?.length ? `<h3 class="phase">Prefill · prompt tokens a second</h3>
+    <table class="bench"><thead><tr><th>Prompt</th><th>At once</th><th>OK</th><th>Each t/s</th><th>Total t/s</th><th>First token</th></tr></thead><tbody>${
+      b.prefill.map((r) => `<tr><td>${count(r.prompt_tokens)}</td><td>${r.concurrency}</td><td>${r.ok}/${r.requests}</td>
+        <td>${tps(r.prefill_tps)}</td><td>${tps(r.agg_prefill_tps)}</td><td>${secs(r.ttft_s)}</td></tr>`).join('')}</tbody></table>` : ''
+  const jobs = b.jobs?.length ? jobsTable(b.jobs) : ''
+  return `<div>${head}${prefill}${jobs}<h3 class="phase">Decode · output tokens a second</h3>${sparkBars(b.chat)}<table class="bench"><thead><tr><th>At once</th><th>OK</th><th>Total t/s</th><th>Each t/s</th><th>First token</th><th>Took</th></tr></thead>
+    <tbody>${rows}</tbody></table>${b.chat.some((r) => r.decode_tps != null) ? '<p class="muted small">Each: from the engine\'s decode time, per request.</p>' : ''}${systemTable(b)}</div>`
+}
+const secs = (v) => (v == null ? '–' : v < 1 ? `${Math.round(v * 1000)} ms` : `${v} s`)
+
+const JOB_NAMES = { small: 'Questions (HotpotQA)', medium: 'Reports (LongBench gov_report)', large: 'Books (InfiniteBench)' }
+
+// The jobs phase: real prompts from public datasets, the same ones for every model, each bucket
+// sent 1, 2, 8 and 16 at once. Older runs had one forced-length job of each size.
+function jobsTable(jobs) {
+  if (!jobs.some((r) => r.concurrency)) {
+    return `<h3 class="phase">Long jobs · one at a time, output to full length</h3>
+    <table class="bench"><thead><tr><th>Job</th><th>In</th><th>Out</th><th>Prefill t/s</th><th>Decode t/s</th><th>First token</th><th>Took</th></tr></thead><tbody>${
+      jobs.map((r) => `<tr><td>${escapeHtml(r.job)}</td><td>${count(r.prompt_tokens)}</td><td>${count(r.out_tokens)}</td>
+        <td>${tps(r.prefill_tps)}</td><td>${tps(r.decode_tps)}</td><td>${secs(r.ttft_s)}</td><td>${r.status === 200 ? dur(r.total_s) : `<span class="error">${r.status}</span>`}</td></tr>`).join('')}</tbody></table>`
+  }
+  const by = new Map()
+  for (const r of jobs) by.set(r.job, [...(by.get(r.job) || []), r])
+  return [...by.entries()].map(([bucket, rs]) => {
+    const r0 = rs[0]
+    const peak = Math.max(...rs.map((r) => r.agg_out_tps || 0))
+    return `<h3 class="phase">${escapeHtml(JOB_NAMES[bucket] || bucket)} · ${escapeHtml(r0.label || '')} · ${r0.requests} prompts · ${r0.effort === 'none' ? 'no reasoning' : `reasoning ${escapeHtml(r0.effort || '–')}`}${r0.effort_sent === false ? ' <span class="muted" title="the engine refused the reasoning fields, so they were left out">(not taken)</span>' : ''}</h3>
+    <table class="bench"><thead><tr><th>At once</th><th>OK</th><th>In</th><th>Out</th><th>Prefill t/s</th><th>Decode t/s</th><th>First token</th><th>Each took</th><th>Total out t/s</th><th>All took</th></tr></thead><tbody>${
+      rs.map((r) => `<tr class="${r.agg_out_tps === peak ? 'best' : ''}"><td>${r.concurrency}</td>
+        <td>${r.ok}/${r.requests}${r.statuses?.length ? ` <span class="error">${r.statuses.join(', ')}</span>` : ''}</td>
+        <td>${count(r.prompt_tokens)}</td>
+        <td title="${r.reasoning_tokens != null ? `of which thinking ${count(r.reasoning_tokens)}; ` : ''}longest ${count(r.out_max)}${r.capped ? `; ${r.capped} hit the cap` : ''}">${count(r.out_tokens)}${r.capped ? ' <span class="muted">*</span>' : ''}</td>
+        <td>${tps(r.prefill_tps)}</td><td>${tps(r.decode_tps)}</td><td>${secs(r.ttft_s)}</td><td>${dur(r.total_s)}</td>
+        <td>${tps(r.agg_out_tps)}</td><td>${dur(r.wall_s)}</td></tr>`).join('')}</tbody></table>`
+  }).join('') + `<p class="muted small">The same prompts at each level and for every model; In and Out are a request's average tokens. * some replies reached the cap.</p>`
+}
+
+// Total output tokens a second at each concurrency, as small bars over the table.
+function sparkBars(rows) {
+  if (!rows.length) return ''
+  const w = 360, h = 70, pad = 14, top = Math.max(...rows.map((r) => r.agg_out_tps || 0)) || 1
+  const bw = (w - 8) / rows.length
+  return `<svg viewBox="0 0 ${w} ${h + pad}" role="img" aria-label="Total tokens a second by requests at once">${rows.map((r, i) => {
+    const bh = Math.max(1, ((r.agg_out_tps || 0) / top) * (h - 12))
+    const x = 4 + i * bw + bw * 0.2
+    return `<rect x="${x}" y="${h - bh}" width="${bw * 0.6}" height="${bh}" rx="3" fill="${r.agg_out_tps === top ? '#4ade80' : '#7dd3fc'}"/>
+      <text x="${x + bw * 0.3}" y="${h - bh - 3}" text-anchor="middle">${tps(r.agg_out_tps)}</text>
+      <text x="${x + bw * 0.3}" y="${h + 11}" text-anchor="middle">×${r.concurrency}</text>`
+  }).join('')}</svg>`
+}
+
 let events = null
 function follow() {
   events = new EventSource('api/events')
@@ -431,22 +817,26 @@ function follow() {
     $('live').textContent = events.readyState === EventSource.CLOSED ? 'polling' : 'reconnecting'
     $('live').classList.remove('on')
   }
-  events.addEventListener('stats', () => { if (state.offset === 0) redraw() })
+  events.addEventListener('stats', () => {
+    if (state.tab === 'models') loadCardsSoon()
+    else if (state.offset === 0) redraw()
+  })
   events.addEventListener('models', (e) => {
     const loaded = JSON.parse(e.data).loaded || []
     catalog.loaded = loaded
     $('status').textContent = loaded.length ? `loaded: ${loaded.join(', ')}` : 'nothing loaded'
-    renderControls()
+    if (state.tab === 'models') loadCardsSoon()
+    else renderControls()
   })
 }
 follow()
 
-window.addEventListener('hashchange', () => { Object.assign(state, { level: 'day', offset: 0, models: [] }, readHash()); load() })
-loadCatalog().then(load)
+window.addEventListener('hashchange', () => { Object.assign(state, { tab: 'metrics', level: 'day', offset: 0, models: [], cards: [] }, readHash()); show() })
+loadCatalog().then(show)
 // Only while the stream is down: the router's push is otherwise what keeps the page current.
 setInterval(() => {
   if (state.offset === 0 && !document.hidden && events.readyState !== EventSource.OPEN) {
-    loadCatalog().then(() => { renderControls(); load() })
+    loadCatalog().then(() => state.tab === 'models' ? loadCards() : (renderControls(), load()))
   }
   if (events.readyState === EventSource.CLOSED) follow()
 }, 30000)

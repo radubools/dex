@@ -297,7 +297,7 @@ def test_the_cost_page_has_a_port_of_its_own(monkeypatch) -> None:
             on_main = (await c.get("/router/series", params={"level": "hour"})).json()
         return page, series, listed, on_main
     page, series, listed, on_main = asyncio.run(go())
-    assert page.status_code == 200 and "Model router · cost" in page.text
+    assert page.status_code == 200 and "<title>Model router</title>" in page.text and "Metrics" in page.text
     assert series["models"] == ["Small"] and series["rows"][-1]["requests"] == 1 and len(series["rows"]) == 3
     assert listed["models"] == ["Small"] and listed["loaded"] == ["Small"]
     assert on_main["rows"][-1]["requests"] == 1
@@ -347,3 +347,98 @@ def test_the_macs_network_speed_counts_ethernet_and_wifi_once(monkeypatch) -> No
         return first, router.network_mbs
     first, then = asyncio.run(go())
     assert first is None and then == (2.0, 0.5)
+
+
+BENCH = [
+    {"model": "Q", "step": "load+first", "seconds": 64.0, "status": 200},
+    {"model": "Q", "concurrency": 2, "requests": 4, "ok": 4, "wall_s": 9.0, "agg_out_tps": 460.0, "per_req_tps": 247.0,
+     "ttft_s": 0.01, "out_tokens": 4096},
+    {"model": "Q", "concurrency": 1, "requests": 2, "ok": 2, "wall_s": 3.3, "agg_out_tps": 309.0, "per_req_tps": 311.0,
+     "ttft_s": 0.0, "out_tokens": 1024},
+    {"model": "E", "inputs": 128, "rep": 0, "status": 200, "vectors": 128, "wall_s": 0.6, "tokens": 24192,
+     "tok_per_s": 40501, "inputs_per_s": 214},
+    {"model": "F", "error": "ConnectError()"},
+    {"done": True},
+]
+
+
+def test_a_benchmark_run_is_saved_once_and_the_latest_run_is_each_models_card(stats_db) -> None:
+    async def go():
+        s = rs.Stats(stats_db, read_prices=dict)
+        await s.start()
+        async with s.pool.acquire() as c:
+            first = await rs.save_benchmark(c, "old", [dict(BENCH[2], agg_out_tps=100.0)], at=1_700_000_000)
+            saved = await rs.save_benchmark(c, "new", BENCH, at=1_760_000_000)
+            again = await rs.save_benchmark(c, "new", BENCH, at=1_760_000_000)     # an import run twice
+        got = await s.benchmarks()
+        s.finish(trace(model="Q"))
+        await s.flush()
+        totals = await s.totals()
+        await s.stop()
+        return first, saved, again, got, totals
+    first, saved, again, got, totals = asyncio.run(go())
+    assert (first, saved, again) == (1, 5, 5)                  # the end marker is not a result
+    q = got["Q"]
+    assert q["run"] == "new" and q["runs"] == 2 and q["load_s"] == 64.0
+    assert [r["concurrency"] for r in q["chat"]] == [1, 2] and q["chat"][0]["agg_out_tps"] == 309.0
+    assert got["E"]["embed"][0]["tok_per_s"] == 40501 and got["F"]["errors"] == ["ConnectError()"]
+    assert totals["Q"]["requests"] == 1 and totals["Q"]["tokens_out"] == 200
+
+
+def test_each_model_has_a_card_with_its_catalog_entry(monkeypatch, tmp_path) -> None:
+    import test_model_router as tm
+    servers = {"started": [], "stopped": [], "gate": None}
+    monkeypatch.setattr(tm.lmp.Backend, "_start", lambda self: _started(self, servers))
+    monkeypatch.setattr(tm.lmp.Backend, "stop", lambda self: _stopped(self))
+    router, app = tm.make(servers, 230, [tm.SMALL, tm.BIG])
+    catalog = tmp_path / "local-models.json"
+    catalog.write_text(json.dumps([{"id": "small-q8", "served": "Small", "name": "Local Small", "context": 200000,
+                                    "output": 16384, "released": "2026-11-17", "moe": True}]))
+    router.config.catalog = str(catalog)
+
+    async def bench():
+        return {"Small": {"run": "r", "at": "2026-12-05T14:00:00-08:00", "runs": 1, "load_s": 2.0,
+                          "chat": [{"concurrency": 1}], "embed": [], "errors": []}}
+    monkeypatch.setattr(router.stats, "benchmarks", bench)
+
+    async def go():
+        await tm.chat(app, "Small")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8310") as c:
+            return (await c.get("/api/cards")).json()
+    cards = {m["name"]: m for m in asyncio.run(go())["models"]}
+    small, big = cards["Small"], cards["Big"]
+    assert small["catalog"]["released"] == "2026-11-17" and small["loaded"] == 1 and small["totals"]["requests"] == 1
+    assert small["benchmark"]["load_s"] == 2.0 and small["engine"] == "llama.cpp"
+    assert big["catalog"] is None and big["benchmark"] is None and big["loaded"] == 0
+
+
+def test_prefill_lines_are_their_own_phase() -> None:
+    at = datetime(2026, 12, 6, 9).astimezone()
+    rows = [{"model": "Q", "run": "r", "at": at, "kind": rs.bench_kind(d), "data": d} for d in (
+        {"step": "load+first", "seconds": 70.0, "load_s": 64.2, "first_reply_s": 5.8},
+        {"prefill": 32000, "concurrency": 1, "prefill_tps": 2100.0},
+        {"prefill": 8000, "concurrency": 4, "agg_prefill_tps": 5000.0},
+        {"prefill": 8000, "concurrency": 1, "prefill_tps": 2600.0},
+        {"concurrency": 1, "agg_out_tps": 300.0, "decode_tps": 310.0},
+    )]
+    q = rs.bench_runs(rows)["Q"]
+    assert [(r["prefill"], r["concurrency"]) for r in q["prefill"]] == [(8000, 1), (8000, 4), (32000, 1)]
+    assert q["load"]["load_s"] == 64.2 and q["load_s"] == 70.0 and q["chat"][0]["decode_tps"] == 310.0
+
+
+def test_long_jobs_are_their_own_phase() -> None:
+    at = datetime(2026, 12, 6, 9).astimezone()
+    lines = [{"job": "100k in, 10k out", "prompt_target": 100000, "total_s": 300.0},
+             {"job": "1k in, 1k out", "prompt_target": 1000, "total_s": 9.0}]
+    q = rs.bench_runs([{"model": "Q", "run": "r", "at": at, "kind": rs.bench_kind(d), "data": d} for d in lines])["Q"]
+    assert [j["prompt_target"] for j in q["jobs"]] == [1000, 100000] and q["errors"] == []
+
+
+def test_dataset_jobs_sort_by_bucket_then_concurrency() -> None:
+    at = datetime(2026, 12, 6, 9).astimezone()
+    lines = [{"job": b, "concurrency": n, "dataset": "d", "effort": "low"}
+             for b in ("large", "small", "medium") for n in (16, 1, 8, 2)]
+    q = rs.bench_runs([{"model": "Q", "run": "r", "at": at, "kind": rs.bench_kind(d), "data": d} for d in lines])["Q"]
+    assert [(j["job"], j["concurrency"]) for j in q["jobs"]] == [
+        (b, n) for b in ("small", "medium", "large") for n in (1, 2, 8, 16)]
+    assert q["chat"] == []

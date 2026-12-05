@@ -129,6 +129,15 @@ ALTER TABLE rollups ADD COLUMN IF NOT EXISTS bytes_out bigint NOT NULL DEFAULT 0
 ALTER TABLE rollups ADD COLUMN IF NOT EXISTS net_in_sum double precision NOT NULL DEFAULT 0;
 ALTER TABLE rollups ADD COLUMN IF NOT EXISTS net_out_sum double precision NOT NULL DEFAULT 0;
 ALTER TABLE rollups ADD COLUMN IF NOT EXISTS net_n bigint NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS benchmarks (
+    id bigserial PRIMARY KEY,
+    run text NOT NULL,
+    at timestamptz NOT NULL,
+    model text NOT NULL,
+    kind text NOT NULL,
+    data jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS benchmarks_model_at ON benchmarks (model, at);
 """
 
 COLUMNS = (
@@ -738,8 +747,111 @@ class Stats:
                         "used_pct": round(100 * used / b["usd"], 4) if b["usd"] else None})
         return out
 
+    async def totals(self) -> dict[str, dict[str, Any]]:
+        """Each model's all-time sums (its year rollups together), derived like any rollup."""
+        if self.pool is None:
+            rows = [v for (lvl, _, m), v in rollup(self.buffer).items() if lvl == "year" and m != ALL]
+        else:
+            rows = [dict(r) for r in await self.pool.fetch(
+                f"SELECT model, {', '.join(f'sum({k})::double precision AS {k}' for k in SUMS)}, "
+                "max(max_concurrent) AS max_concurrent, max(max_ram_gb) AS max_ram_gb "
+                "FROM rollups WHERE level = 'year' AND model <> '*' GROUP BY model")]
+        out = {}
+        for r in rows:
+            d = derive({**r, "level": "all", "bucket": None}, None)
+            out[r["model"]] = {k: d.get(k) for k in (
+                "requests", "errors", "loads", "tokens_in", "tokens_out", "cost_total", "in_tps", "out_tps",
+                "avg_total_ms", "avg_watts", "max_ram_gb", "max_concurrent", "bytes_in", "bytes_out",
+                "avg_gpu_util", "avg_dram_gbs", "avg_tflops", "avg_ram_gb")}
+        return out
+
+    async def benchmarks(self) -> dict[str, dict[str, Any]]:
+        """Each model's latest benchmark run: when, how long its model took to load, each chat
+        concurrency level and each embedding batch size; and how many runs it has had."""
+        if self.pool is None:
+            return {}
+        rows = await self.pool.fetch(
+            """WITH latest AS (SELECT DISTINCT ON (model) model, run FROM benchmarks ORDER BY model, at DESC)
+               SELECT b.model, b.run, b.at, b.kind, b.data,
+                      (SELECT count(DISTINCT run) FROM benchmarks c WHERE c.model = b.model) AS runs
+               FROM benchmarks b JOIN latest l ON l.model = b.model AND l.run = b.run ORDER BY b.model, b.at""")
+        return bench_runs([dict(r) for r in rows])
+
     def price_status(self) -> dict[str, Any]:
         return {m: {"id": pid, **p} for m, (pid, p) in self.prices.items()}
+
+
+# ---------------------------------------------------------------- benchmarks
+
+
+def bench_kind(row: dict[str, Any]) -> str | None:
+    """What a benchmark line is (scripts/bench_router.py): the model's load and first reply, a chat
+    concurrency level, an embedding batch, or an error. None: not a result (the end marker)."""
+    if "job" in row:
+        return "job"
+    if "prefill" in row:
+        return "prefill"
+    if "concurrency" in row:
+        return "chat"
+    if "inputs" in row:
+        return "embed"
+    if row.get("step"):
+        return "load"
+    if row.get("error"):
+        return "error"
+    return None
+
+
+async def save_benchmark(c: Any, run: str, rows: list[dict[str, Any]], at: float | None = None) -> int:
+    """A benchmark run's lines into `benchmarks`, replacing any earlier copy of the same run, so
+    importing a file twice is harmless. A line's own `at` (epoch seconds) wins over `at`."""
+    keep = [(r, k) for r in rows if r.get("model") and (k := bench_kind(r))]
+    async with c.transaction():
+        await c.execute("DELETE FROM benchmarks WHERE run = $1", run)
+        await c.executemany(
+            "INSERT INTO benchmarks (run, at, model, kind, data) VALUES ($1, $2, $3, $4, $5::jsonb)",
+            [(run, datetime.fromtimestamp(r.get("at") or at or time.time()).astimezone(), r["model"], k,
+              json.dumps({x: v for x, v in r.items() if x not in ("model", "at")})) for r, k in keep])
+    return len(keep)
+
+
+def bench_runs(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Benchmark rows of one run per model, as each model's card shows them."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        data = r["data"] if isinstance(r["data"], dict) else json.loads(r["data"])
+        b = out.setdefault(r["model"], {"run": r["run"], "at": r["at"], "runs": r.get("runs", 1),
+                                        "load_s": None, "load": None, "prefill": [], "chat": [], "embed": [], "jobs": [],
+                                        "errors": []})
+        b["at"] = min(b["at"], r["at"])
+        if r["kind"] == "load":
+            b["load_s"] = data.get("seconds")
+            b["load"] = data
+        elif r["kind"] in ("chat", "embed", "prefill"):
+            b[r["kind"]].append(data)
+        elif r["kind"] == "job":
+            b["jobs"].append(data)
+        else:
+            b["errors"].append(data.get("error"))
+    for b in out.values():
+        b["at"] = b["at"].astimezone().isoformat() if isinstance(b["at"], datetime) else b["at"]
+        b["chat"].sort(key=lambda d: d.get("concurrency", 0))
+        b["prefill"].sort(key=lambda d: (d.get("prefill", 0), d.get("concurrency", 0)))
+        b["jobs"].sort(key=job_order)
+        b["embed"].sort(key=lambda d: (d.get("inputs", 0), d.get("rep", 0)))
+    return out
+
+
+#: The jobs phase's buckets, smallest first (scripts/bench_datasets.py).
+JOB_BUCKETS = ("small", "medium", "large")
+
+
+def job_order(d: dict[str, Any]) -> tuple:
+    """Jobs by size, then how many ran at once: a bucket of the dataset jobs by its place, an
+    older single job (its `prompt_target`) by its prompt."""
+    job = d.get("job")
+    size = JOB_BUCKETS.index(job) if job in JOB_BUCKETS else d.get("prompt_target", 0)
+    return (size, d.get("concurrency", 1))
 
 
 def rollup(rows: list[dict[str, Any]]) -> dict[tuple, dict[str, Any]]:

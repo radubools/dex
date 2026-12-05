@@ -72,10 +72,11 @@ log = logging.getLogger("model_router")
 
 #: The longest a request may ask to wait for room (`X-Capacity-Wait`).
 MAX_WAIT_S = 3600.0
-#: The cost page's port (the config's `stats.ui_port`; 0: none).
+#: The metrics page's port (the config's `stats.ui_port`; 0: none).
 UI_PORT = 8310
 UI_PAGE = Path(__file__).with_name("router_ui.html")
-#: The cost page's event stream: how often it may say there is something new.
+CATALOG = "~/.dex/local-models.json"
+#: The metrics page's event stream: how often it may say there is something new.
 EVENTS_EVERY_S = 2.0
 WAIT_HEADER = "x-capacity-wait"
 
@@ -131,6 +132,9 @@ class Config:
     #: router_stats: `dsn` (its own database), `flush_s`, `prices_every_s`, `budgets`
     #: ([{name, usd, model?}], soft, per month). No `dsn`: counted in memory only.
     stats: dict[str, Any] = field(default_factory=dict)
+    #: dex's list of local models (~/.dex/local-models.json), for each model card's label, context,
+    #: release and kind; matched on its `served` name. Optional.
+    catalog: str = CATALOG
 
     @classmethod
     def load(cls, path: str) -> "Config":
@@ -145,7 +149,8 @@ class Config:
             if m.ram_gb > d["budget_gb"]:
                 raise ValueError(f"{m.name} needs {m.ram_gb} GB a copy, more than the {d['budget_gb']} GB budget")
         return cls(budget_gb=float(d["budget_gb"]), listen=int(d.get("listen", 8300)), models=models,
-                   evict=bool(d.get("evict", False)), stats=dict(d.get("stats") or {}))
+                   evict=bool(d.get("evict", False)), stats=dict(d.get("stats") or {}),
+                   catalog=str(d.get("catalog", CATALOG)))
 
 
 class Evicted(Exception):
@@ -674,8 +679,28 @@ def app_for(router: Router, power_every: float = 5.0):
         return JSONResponse({"models": names, "loaded": [m.spec.name for m in router.models if m.loaded()],
                              "budgets": router.stats.budget_status(), "prices": router.stats.price_status()})
 
+    async def cards(_: Request) -> Response:
+        """A card per model for the page's Models tab: what it is (dex's catalog), how the router
+        serves it, its list price, what it has served so far, and its latest benchmark run."""
+        catalog = read_catalog(router.config.catalog)
+        totals, bench = await router.stats.totals(), await router.stats.benchmarks()
+        prices = router.stats.price_status()
+        out = []
+        for m in router.models:
+            s = m.spec
+            out.append({
+                "name": s.name, "aliases": s.aliases, "engine": "Splash" if s.splash else "llama.cpp",
+                "serve": Path(s.serve).name, "ports": s.ports, "ram_gb": s.ram_gb, "copies": s.copies,
+                "scale_at": s.scale_at, "split_inputs": s.split_inputs, "stop_after": s.stop_after,
+                "embeddings": bool(s.split_inputs),
+                "loaded": len(m.loaded()), "ram_now": m.ram_now,
+                "catalog": catalog.get(s.name.lower()), "price": prices.get(s.name),
+                "totals": totals.get(s.name), "benchmark": bench.get(s.name),
+            })
+        return JSONResponse({"models": out, "others": sorted(set(bench) - {m.spec.name for m in router.models})})
+
     async def events(request: Request) -> Response:
-        """Server-sent events for the cost page: `stats` when requests have been recorded (at
+        """Server-sent events for the metrics page: `stats` when requests have been recorded (at
         most every EVENTS_EVERY_S), `models` when what is loaded changes, a comment to keep the
         connection open otherwise."""
         def loaded() -> list[list[Any]]:
@@ -895,6 +920,7 @@ def app_for(router: Router, power_every: float = 5.0):
         Route("/api/series", series, methods=["GET"]),
         Route("/api/events", events, methods=["GET"]),
         Route("/api/models", model_list, methods=["GET"]),
+        Route("/api/cards", cards, methods=["GET"]),
         Route("/api/requests", requests_, methods=["GET"]),
         Route("/api/budgets", budgets, methods=["GET"]),
         Route("/api/prices", prices, methods=["GET"]),
@@ -915,7 +941,7 @@ def app_for(router: Router, power_every: float = 5.0):
     ui_port = router.ui_port
 
     async def app(scope, receive, send) -> None:
-        # The cost page has a port of its own; everything else (and the lifespan) is the router's.
+        # The metrics page has a port of its own; everything else (and the lifespan) is the router's.
         if scope["type"] == "http" and ui_port and (scope.get("server") or (None, None))[1] == ui_port:
             await ui(scope, receive, send)
         else:
@@ -935,6 +961,21 @@ def served_as(content: bytes, name: str) -> bytes:
         return content
     body["model"] = name
     return json.dumps(body).encode()
+
+
+def read_catalog(path: str) -> dict[str, dict[str, Any]]:
+    """dex's local models by served name (lower case), the first entry for each; {} without one."""
+    try:
+        entries = json.loads(Path(path).expanduser().read_text())
+    except (OSError, ValueError):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for e in entries if isinstance(entries, list) else []:
+        name = str(e.get("served") or e.get("id") or "").lower()
+        if name and name not in out:
+            out[name] = {k: e.get(k) for k in ("id", "name", "context", "output", "released", "moe",
+                                                "active_params_b", "images", "priced_as")}
+    return out
 
 
 def network_bytes() -> tuple[int, int]:
