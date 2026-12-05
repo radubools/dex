@@ -1,5 +1,21 @@
 # Working in this repository
 
+## Log every change to dex in CHANGELOG.md first
+
+Before you change dex itself (a new feature or a change to an existing one),
+add an entry to `CHANGELOG.md` in the repo root:
+
+- Put it under today's date heading (`## YYYY-MM-DD`, newest first). Add the
+  heading if it isn't there yet.
+- Write one line that says what changed. Under it, list the files modified on a
+  `Files:` line. Give only paths: no line numbers, no code.
+- If the files change while you work, update the entry before you commit.
+
+The list is used to port the same changes to destiny, another dex instance on a
+different computer. An entry needs enough detail that someone can redo the
+change from it alone. This applies to power tasks too. It does not apply to the
+content a task generates (`assets/`, `skills/*/<id>/`).
+
 ## Do not touch the user's running servers
 
 The user runs dex themselves, persistently:
