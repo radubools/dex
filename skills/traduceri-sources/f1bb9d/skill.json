@@ -1,0 +1,10 @@
+{
+  "name": "traduceri-sources",
+  "description": "Getting readable text out of a source: cutting extracted document text into CJK-aware paragraph chunks, and pulling the article out of a MediaWiki page as ordered blocks.",
+  "version": "f1bb9d",
+  "updated": 1795934084.7887082,
+  "requires": [
+    "bs4",
+    "httpx"
+  ]
+}

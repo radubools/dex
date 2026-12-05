@@ -554,3 +554,92 @@ def test_mtplx_finished_requests_read_as_counters():
                                                      "tokens_predicted_seconds_total": 24.0})
     assert proxy.parse_counters(json.dumps({"recent": []})) == {}
     assert proxy.parse_counters("{not json") == {}
+
+
+def test_a_pool_sends_each_request_to_the_least_busy_replica():
+    a, b, c = (proxy.Backend("true", port, "m", sleep_after=0, stop_after=3600) for port in (9001, 9002, 9003))
+    pool = proxy.Pool([a, b, c])
+    assert pool.pick() is a                      # idle: the first copy
+    a.active = 1
+    assert pool.pick() is b                      # the first is busy: the next one
+    b.waiting = 1
+    assert pool.pick() is c
+    c.active, a.active = 2, 0
+    assert pool.pick() is a
+    assert (pool.active, pool.waiting) == (2, 1)
+
+
+def test_a_pool_reads_as_one_backend():
+    a, b = (proxy.Backend("true", port, "m", sleep_after=0, stop_after=3600) for port in (9001, 9002))
+    pool = proxy.Pool([a, b])
+    assert pool.state == "stopped"
+    b.state = "starting"
+    assert pool.state == "starting"
+    a.state = "awake"
+    assert pool.state == "awake" and pool.awake() == [a]
+    pool.last = 123.0
+    assert (a.last, b.last, pool.last) == (123.0, 123.0, 123.0)
+    assert pool.url == a.url and pool.model == "m"
+
+
+def test_a_pool_releases_only_when_no_replica_is_busy():
+    a, b = (proxy.Backend("true", port, "m", sleep_after=0, stop_after=3600) for port in (9001, 9002))
+    pool = proxy.Pool([a, b])
+    b.active = 1
+    assert asyncio.run(pool.release()) == {"stopped": False, "busy": 1}
+    b.active = 0
+    assert asyncio.run(pool.release()) == {"stopped": True}
+
+
+def test_concurrent_requests_go_to_different_replicas():
+    seen = []
+
+    def upstream(name):
+        async def chat(request):
+            await request.body()
+            seen.append(name)
+            await asyncio.sleep(0.2)                 # still in flight when the next one arrives
+            return JSONResponse({"choices": [], "served_by": name})
+        return Starlette(routes=[Route("/v1/chat/completions", chat, methods=["POST"])])
+
+    replicas = []
+    for i, name in enumerate(("r0", "r1")):
+        b = make_backend(upstream(name))
+        b.port = 9000 + i
+        replicas.append(b)
+    app = proxy.app_for(proxy.Pool(replicas), power_every=0)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://proxy") as c:
+            replies = await asyncio.gather(*(c.post("/v1/chat/completions", json={"messages": []}) for _ in range(2)))
+            return [r.json()["served_by"] for r in replies]
+    assert sorted(asyncio.run(go())) == ["r0", "r1"]
+    assert all(b.active == 0 for b in replicas)   # each request's count ended on its own replica
+
+
+def test_per_replica_caps_requests_on_each_copy_and_queues_the_rest():
+    in_flight, peak = {"r0": 0, "r1": 0}, {"r0": 0, "r1": 0}
+
+    def upstream(name):
+        async def chat(request):
+            await request.body()
+            in_flight[name] += 1
+            peak[name] = max(peak[name], in_flight[name])
+            await asyncio.sleep(0.1)
+            in_flight[name] -= 1
+            return JSONResponse({"choices": []})
+        return Starlette(routes=[Route("/v1/chat/completions", chat, methods=["POST"])])
+
+    replicas = []
+    for i, name in enumerate(("r0", "r1")):
+        b = make_backend(upstream(name))
+        b.port = 9000 + i
+        replicas.append(b)
+    app = proxy.app_for(proxy.Pool(replicas, per_replica=2), power_every=0)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://proxy") as c:
+            return await asyncio.gather(*(c.post("/v1/chat/completions", json={"messages": []}) for _ in range(9)))
+    assert all(r.status_code == 200 for r in asyncio.run(go()))
+    assert peak == {"r0": 2, "r1": 2}            # never more than 2 on a copy; the other 5 waited
+    assert all(b.active == 0 and b.slots._value == 2 for b in replicas)   # every slot given back

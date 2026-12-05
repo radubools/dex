@@ -76,6 +76,28 @@ def test_effort_picks_the_nearest_variant() -> None:
     assert opencode.variant("oc:mimo-v2.5", "high") is None
 
 
+def test_the_plans_models_come_from_the_service_else_a_private_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    import json as _json
+    go = {"id": "qwen4-max", "providerID": opencode.PROVIDER, "cost": [{"input": 1.5, "output": 4.5}]}
+    other = {"id": "Qwen/Qwen4-35B-A3B", "providerID": "huggingface"}
+    calls: list[list[str]] = []
+    answers = {False: [go, other], True: []}
+
+    def run(args, **_kw):
+        calls.append(args)
+        return SimpleNamespace(stdout=_json.dumps({"data": answers["--standalone" in args]}))
+
+    monkeypatch.setattr(opencode, "cli", lambda: Path("/opt/homebrew/bin/opencode"))
+    monkeypatch.setattr(opencode.subprocess, "run", run)
+    assert opencode._read_models() == [go]
+    assert "--standalone" not in calls[0] and len(calls) == 1
+    # No background service (or it lists no Go models): a private server.
+    answers.update({False: [], True: [go]})
+    calls.clear()
+    assert opencode._read_models() == [go]
+    assert "--standalone" in calls[1]
+
+
 def test_tokens_are_priced_at_the_plans_rates() -> None:
     usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000,
              "cache_read_input_tokens": 1_000_000, "cache_creation_input_tokens": 1_000_000}
@@ -160,6 +182,9 @@ def test_the_gate_gets_the_policys_answer_and_shows_the_call() -> None:
     assert rewritten["input"] == {"command": "sandbox make", "timeout": 5}
     # Not task work: refused without asking anybody.
     assert run(client._gate({"tool": "subagent", "id": "t4", "input": {}}))["decision"] == "deny"
+    # Web search is refused with a reason the agent can act on, never put to the operator.
+    refused = run(client._gate({"tool": "websearch", "id": "t4b", "input": {"query": "roman roads"}}))
+    assert refused == {"decision": "deny", "reason": opencode.WEB_SEARCH_REFUSED}
     assert run(client._gate({"tool": "patch", "id": "t5", "input": {}}))["decision"] == "deny"
     # The code tool runs unasked: each tool it calls comes to the gate.
     assert run(client._gate({"tool": "execute", "id": "t6", "input": {"code": "..."}}))["decision"] == "allow"
@@ -362,6 +387,16 @@ def test_a_local_models_run_caps_tool_output_and_keeps_a_tail_through_compaction
 
 def test_a_local_model_is_priced_at_its_go_models_rates(local) -> None:
     assert opencode.rates("oc:local/qwen3.8-27b") == opencode.rates("oc:qwen3.8-flash")
+
+
+def test_a_local_model_with_its_own_cost_is_priced_at_it(local) -> None:
+    import json as _json
+    opencode.LOCAL_FILE.write_text(_json.dumps([{**LOCAL_27B, "cost": {"input": 0.06, "output": 0.36}}]))
+    # Cached input costs as input unless the entry says otherwise.
+    assert opencode.rates("oc:local/qwen3.8-27b") == (0.06, 0.36, 0.06, 0.06)
+    opencode.LOCAL_FILE.write_text(_json.dumps([{**LOCAL_27B, "cost": {"input": 0.06, "output": 0.36,
+                                                                       "cache_read": 0}}]))
+    assert opencode.rates("oc:local/qwen3.8-27b") == (0.06, 0.36, 0.0, 0.06)
 
 
 def test_a_go_quota_never_holds_a_local_model() -> None:

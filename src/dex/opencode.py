@@ -104,6 +104,9 @@ API_KEY_PATTERN = re.compile(r"(_API_KEY|_AUTH_TOKEN|^HF_TOKEN)$")
 #: subagents, its browser) and that the policy has no way to judge: refused at
 #: the gate with no question to the operator.
 REFUSED = re.compile(r"^(question|subagent|skill|browser.*|opencode_.*)$")
+#: OpenCode's web search, refused at the gate with this reason rather than asked about.
+WEB_SEARCH_REFUSED = ("web search is not available to dex tasks: carry on with what you know, and give a "
+                      "cautious range or a 'roughly' where a figure is uncertain")
 
 #: How long a run may print nothing at all before it counts as stalled.
 STARTUP_TIMEOUT_S = 150.0
@@ -124,7 +127,9 @@ EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 #: through the same OpenCode harness as the Go models and offered beside them:
 #: `oc:local/<id>`. Each is listed in LOCAL_FILE as {id, name, url (the
 #: server's /v1), served (its model name there), context, output, priced_as
-#: (the Go model whose list rates price its tokens), images (true when its
+#: (the Go model whose list rates price its tokens; or `cost`, its own rates in dollars per
+#: million tokens, {"input", "output"} and optionally "cache_read" and "cache_write",
+#: which otherwise cost as input), images (true when its
 #: server takes images), and optionally thinking and answer_tokens (see
 #: LOCAL_THINKING), effort_fields, and working, tool_output and compaction (see LOCAL_WORKING)}. dex's effort picks the run's variant, which carries its
 #: thinking budget and reply cap to the server. An entry with `"effort_fields": true`
@@ -242,14 +247,21 @@ def _read_models() -> list[dict[str, Any]]:
     binary = cli()
     if binary is None:
         return []
-    try:
-        out = subprocess.run([str(binary), "api", "--standalone", "GET", "/api/model"], capture_output=True,
-                             text=True, timeout=60, env={**_env(), "PWD": str(Path.home())}, cwd=str(Path.home())).stdout
-        data = json.loads(out).get("data") or []
-    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
-        return []
-    return [m for m in data if isinstance(m, dict) and m.get("providerID") == PROVIDER
-            and m.get("status", "active") == "active" and (m.get("capabilities") or {}).get("tools", True)]
+    # OpenCode's background service first: a private server (`--standalone`) answers a one-off
+    # request before its providers have loaded, so since OpenCode 2.4 it listed no models at all,
+    # and dex then offered only FALLBACK_MODELS and counted the Go plan as signed out.
+    for mode in ([], ["--standalone"]):
+        try:
+            out = subprocess.run([str(binary), "api", *mode, "GET", "/api/model"], capture_output=True, text=True,
+                                 timeout=60, env={**_env(), "PWD": str(Path.home())}, cwd=str(Path.home())).stdout
+            data = json.loads(out).get("data") or []
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+            continue
+        found = [m for m in data if isinstance(m, dict) and m.get("providerID") == PROVIDER
+                 and m.get("status", "active") == "active" and (m.get("capabilities") or {}).get("tools", True)]
+        if found:
+            return found
+    return []
 
 
 def models() -> list[dict[str, Any]]:
@@ -296,8 +308,13 @@ def choices() -> list[dict[str, Any]]:
 
 def _model(model_id: str) -> dict[str, Any] | None:
     if is_local(model_id):
-        # Priced as the Go model it names; it has no variants of its own.
+        # Priced at its own `cost`, else as the Go model it names; it has no variants of its own.
         entry = _local(model_id) or {}
+        own = entry.get("cost")
+        if isinstance(own, dict) and "input" in own and "output" in own:
+            cache = {"read": own.get("cache_read", own["input"]), "write": own.get("cache_write", own["input"])}
+            return {"id": entry["id"], "variants": [],
+                    "cost": [{"input": own["input"], "output": own["output"], "cache": cache}]}
         priced = next((m for m in models() if m["id"] == entry.get("priced_as")), None)
         return {**priced, "variants": []} if priced else None
     bare = model_id[len(PREFIX):] if is_oc(model_id) else model_id
@@ -724,6 +741,10 @@ class OpencodeClient:
             tool_id = f"{tool_id}.{self._calls[tool_id]}"
         if REFUSED.match(tool):
             return {"decision": "deny", "reason": f"dex tasks do not use {tool}"}
+        if tool == "websearch":
+            # Its policy answer is to ask the operator, and a run with nobody to ask ended
+            # instead (three Romans stories, 2026-11-27): refused here, the agent carries on.
+            return {"decision": "deny", "reason": WEB_SEARCH_REFUSED}
         if tool == "patch":
             # One call for many files, which the policy judges one at a time.
             return {"decision": "deny", "reason": "use the edit or write tool instead of patch"}

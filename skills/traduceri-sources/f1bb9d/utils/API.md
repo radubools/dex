@@ -1,0 +1,60 @@
+## `chunking`
+
+Cut extracted document text into paragraph chunks, CJK-aware.
+
+- `SENTENCE_END` — constant
+- `TRAILING` — constant
+- `DEFAULT_LIMIT` — constant
+- `indented_lines(text: str) -> list[tuple[int, str]]` — Return (indent, stripped text) per line, with blank lines as (-1, '').
+- `join_lines(parts: list[str]) -> str` — Rejoin one paragraph's wrapped lines, joining CJK directly and spacing only Latin-to-Latin.
+- `blocks_by_indent(text: str) -> list[str]` — Split a laid-out column into joined paragraphs on first-line indent (or a blank line).
+- `blocks_by_blank_line(text: str) -> list[str]` — Split text into joined paragraphs on blank lines, for sources with no indent signal.
+- `split_at_sentences(text: str, limit: int=DEFAULT_LIMIT) -> list[str]` — Split a paragraph longer than `limit` at sentence ends only, never mid-sentence.
+
+## `fetching`
+
+Fetch a page from a URL into a cache file beside the sources, once.
+
+- `USER_AGENT` — constant
+- `cached_page(url: str, dest: Path, refetch: bool=False, timeout: float=60.0, user_agent: str=USER_AGENT) -> bytes` — Return a page's bytes: from `dest` when it is cached there, else fetched and written to `dest`.
+
+## `hetushu`
+
+Pull a novel chapter out of a hetushu.com reading page as numbered segments.
+
+- `WATERMARK_TAGS` — constant
+- `DEFAULT_LIMIT` — constant
+- `chapter_body(html: str, origin: str, chunk_limit: int=DEFAULT_LIMIT, watermark_tags: tuple[str, ...]=WATERMARK_TAGS) -> list[dict]` — Return hetushu chapter segments (numbered, empty targets) in served order.
+- `page_title(html: str) -> str` — Return the page's `<title>` text, for the bitext title.
+
+## `latin_sentences`
+
+Split Latin-script prose into sentences and paragraph chunks at those boundaries.
+
+- `SENT_END` — constant
+- `NEXT_BEGINS` — constant
+- `ABBREVIATION` — constant
+- `NEEDS_GUARD` — constant
+- `DEFAULT_LIMIT` — constant
+- `DEFAULT_MIN_TAIL` — constant
+- `sentences(text: str) -> list[str]` — Split Latin prose into sentences, keeping every byte of it.
+- `split_at_sentences_latin(text: str, limit: int=DEFAULT_LIMIT, min_tail: int=DEFAULT_MIN_TAIL) -> list[str]` — Cut a paragraph longer than `limit` at sentence ends, never mid-sentence.
+
+## `mediawiki`
+
+Pull the readable article out of a MediaWiki page as ordered blocks.
+
+- `DROP_SELECTORS` — constant
+- `class ExtractionFailed` — Raised when a page does not look like a MediaWiki article at all.
+- `clean_text(element) -> str` — Return an element's visible text with non-breaking and zero-width spaces normalised.
+- `heading_level(div, default: int=2) -> int` — Read the heading level off a `mw-heading<N>` wrapper, falling back to `default`.
+- `article_blocks(html: str, drop: tuple[str, ...]=DROP_SELECTORS) -> list[dict]` — Return the article's title, headings, paragraphs, captions and references, in order.
+
+## `page_encoding`
+
+Decode the bytes of a fetched page into text, in the charset the page declares.
+
+- `DECLARED` — constant
+- `FALLBACK` — constant
+- `declared_charset(raw: bytes, head: int=2048) -> str | None` — Return the charset named in the first `head` bytes of a page, or None.
+- `decode_page(raw: bytes) -> str` — Return a page's bytes as text, trusting its declaration before any sniffing.

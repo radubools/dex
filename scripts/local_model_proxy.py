@@ -28,6 +28,9 @@ vLLM never unloads by itself, so this proxy sits on the address dex knows
   While requests are in flight each snapshot is logged as a `machine:` line.
 - `--max-images N` leaves the oldest images out of a chat request that carries more than N
   (Splash refuses more than 64), half of N at a time so the prompt's start stays cached;
+- `--replicas N` runs N copies of the server (backend port, +1, ...) and sends each request to the
+  least busy, for a server that serves one request at a time; `--per-replica M` sends at most M
+  to one copy at once, and the rest wait in the proxy;
 - every chat completion it forwards carries the latest snapshot as an extra `dex_machine`
   field: in a stream, on the first `data:` chunk, on any chunk once a newer snapshot exists,
   and on the closing one (a finish reason or usage); in a JSON reply, at its top level.
@@ -273,18 +276,38 @@ class Machine:
         self.latest: dict | None = None
         self.clock = time.time
 
+    async def _read(self, server) -> tuple[dict[str, float], dict[str, float]]:
+        """One server's finished counters, and what its running requests add to them."""
+        r = await server.http.get(f"{server.url}/metrics", timeout=3)
+        done = parse_counters(r.text) if r.status_code == 200 else {}
+        running = {}
+        if done and not is_splash(r.text):
+            with contextlib.suppress(httpx.HTTPError, ValueError):
+                sr = await server.http.get(f"{server.url}/slots", timeout=3)
+                running = in_progress(sr.json()) if sr.status_code == 200 else {}
+        return done, running
+
     async def _rates(self) -> dict | None:
         if self.backend.state != "awake":
             self.counters = None
             return None
+        servers = self.backend.awake() if hasattr(self.backend, "awake") else [self.backend]
         try:
-            r = await self.backend.http.get(f"{self.backend.url}/metrics", timeout=3)
-            done = parse_counters(r.text) if r.status_code == 200 else {}
-            running = {}
-            if done and not is_splash(r.text):
-                sr = await self.backend.http.get(f"{self.backend.url}/slots", timeout=3)
-                running = in_progress(sr.json()) if sr.status_code == 200 else {}
+            done: dict[str, float] = {}
+            running: dict[str, float] = {}
+            for server in servers:  # a pool's counters are the sum of its replicas'
+                d, rn = await self._read(server)
+                for k, v in d.items():
+                    done[k] = done.get(k, 0.0) + v
+                for k, v in rn.items():
+                    running[k] = running.get(k, 0.0) + v
             now = (self.clock(), {k: v + running.get(k, 0.0) for k, v in done.items()}, done) if done else None
+            if hasattr(self.backend, "awake"):
+                # The set of replicas can change between readings; a sum that falls is not a rate.
+                key = tuple(b.port for b in servers)
+                if getattr(self, "_servers", key) != key:
+                    self.counters = None
+                self._servers = key
         except (httpx.HTTPError, ValueError):
             now = None
         if not now or not now[1]:
@@ -354,6 +377,9 @@ class Backend:
         self.active = 0
         #: Requests waiting for the server to start or wake (not yet in flight).
         self.waiting = 0
+        #: At most this many requests in flight on the server at once (a Pool's `--per-replica`);
+        #: the rest wait in the proxy. None: no limit.
+        self.slots: asyncio.Semaphore | None = None
         self.last = time.time()
         self.lock = asyncio.Lock()
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10))
@@ -443,6 +469,10 @@ class Backend:
             await proc.wait()
         log.info("stopped the server (memory freed)")
 
+    def pick(self) -> "Backend":
+        """The server a request goes to: this one (a Pool picks among its replicas)."""
+        return self
+
     async def watch(self) -> None:
         """Sleep, then stop, the server once nothing has used it for a while."""
         while True:
@@ -459,6 +489,72 @@ class Backend:
                 await self.sleep()
 
 
+class Pool:
+    """Several copies of one server behind one proxy (`--replicas N`): replica i listens on the
+    backend port + i. A request goes to the replica with the fewest requests in flight or waiting,
+    the lowest port on a tie, so one request at a time stays on the first copy and only concurrent
+    ones start the others. For a server that serves one request at a time (MTPLX's default
+    scheduler: Inkling 2 Mini's total throughput stayed at ~67 t/s from 2 to 16 requests, and its
+    batched schedulers fail for that model, 2026-11-27), N copies serve N at once. `per_replica`
+    caps the requests sent to one copy at once; the rest wait in the proxy for a free one (8 copies
+    of Inkling with 16 requests ran out of memory: MTPLX refused 4 prompts). Releasing, for a
+    peer, stops them all; idle copies stop on their own. Everything else reads like one Backend."""
+
+    def __init__(self, replicas: list[Backend], per_replica: int = 0) -> None:
+        if not replicas:
+            raise ValueError("a pool needs at least one replica")
+        self.replicas = replicas
+        if per_replica > 0:
+            for b in replicas:
+                b.slots = asyncio.Semaphore(per_replica)
+        first = replicas[0]
+        self.model, self.peers = first.model, first.peers
+        self.sleep_after, self.stop_after = first.sleep_after, first.stop_after
+        self.http, self.url = first.http, first.url
+
+    def pick(self) -> Backend:
+        return min(self.replicas, key=lambda b: (b.active + b.waiting, b.port))
+
+    @property
+    def state(self) -> str:
+        states = {b.state for b in self.replicas}
+        return next((s for s in ("awake", "starting", "asleep") if s in states), "stopped")
+
+    @property
+    def active(self) -> int:
+        return sum(b.active for b in self.replicas)
+
+    @property
+    def waiting(self) -> int:
+        return sum(b.waiting for b in self.replicas)
+
+    @property
+    def last(self) -> float:
+        return max(b.last for b in self.replicas)
+
+    @last.setter
+    def last(self, value: float) -> None:
+        for b in self.replicas:
+            b.last = value
+
+    def awake(self) -> list[Backend]:
+        return [b for b in self.replicas if b.state == "awake"]
+
+    async def release(self) -> dict:
+        busy = self.active
+        if busy:
+            return {"stopped": False, "busy": busy}
+        results = [await b.release() for b in self.replicas]
+        return {"stopped": all(r.get("stopped") for r in results)}
+
+    async def stop(self) -> None:
+        for b in self.replicas:
+            await b.stop()
+
+    async def watch(self) -> None:
+        await asyncio.gather(*(b.watch() for b in self.replicas))
+
+
 class Done:
     """Ends one request's time in flight, once, whichever way the request ends. A count left
     behind keeps the server loaded for good and makes every peer wait on it (2026-11-21: a
@@ -472,6 +568,8 @@ class Done:
             self.ended = True
             self.backend.active -= 1
             self.backend.last = time.time()
+            if self.backend.slots is not None:
+                self.backend.slots.release()
 
 
 #: The field a chat completion carries the machine snapshot in; OpenAI-compatible clients
@@ -621,26 +719,36 @@ def app_for(backend: Backend, power_every: float = 5, gflop_per_token: float = 0
         # The body is read before the wait for the server: a start takes a minute or more, and a
         # client that left meanwhile must not be found out only once the request counts as in flight.
         content = await request.body()
+        # A Pool's replica with the fewest requests on it; a single Backend is itself.
+        server = backend.pick()
         if max_images and request.url.path.endswith("/chat/completions"):
             content, dropped = trim_images(content, max_images)
             if dropped:
                 log.info("left out the %d oldest images of a request (at most %d a request)", dropped, max_images)
-        backend.waiting += 1
-        backend.last = time.time()
+        server.waiting += 1
+        server.last = time.time()
+        slot = False  # a slot on the replica (`--per-replica`), held until Done
         try:
-            await backend.ready()
+            if server.slots is not None:
+                await server.slots.acquire()
+                slot = True
+            await server.ready()
             # In flight from here: counted before the lock is free for a peer's release.
-            backend.active += 1
-        except Exception as e:  # noqa: BLE001 - reported to the caller as a 503
+            server.active += 1
+        except BaseException as e:
+            if slot:
+                server.slots.release()
+            if not isinstance(e, Exception):
+                raise  # the client left
             return JSONResponse({"error": {"message": f"local model server unavailable: {e}"}}, status_code=503)
         finally:
-            backend.waiting -= 1
-        done = Done(backend)
+            server.waiting -= 1
+        done = Done(server)
         try:
             headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP}
-            upstream = backend.http.build_request(request.method, f"{backend.url}{request.url.path}",
+            upstream = server.http.build_request(request.method, f"{server.url}{request.url.path}",
                                                   params=request.query_params, headers=headers, content=content)
-            r = await backend.http.send(upstream, stream=True)
+            r = await server.http.send(upstream, stream=True)
         except httpx.HTTPError as e:
             done()
             return JSONResponse({"error": {"message": f"local model server: {e}"}}, status_code=502)
@@ -717,10 +825,20 @@ def main() -> None:
     ap.add_argument("--max-images", type=int, default=0,
                     help="images a chat request may carry; the oldest beyond it are left out, half the limit at a "
                          "time (Splash takes at most 64); default 0 leaves requests alone")
+    ap.add_argument("--replicas", type=int, default=1,
+                    help="copies of the server to run, on --backend-port, +1, ...; each request goes to the one "
+                         "with the fewest requests on it, so a server that serves one request at a time serves "
+                         "N at once (default 1)")
+    ap.add_argument("--per-replica", type=int, default=0,
+                    help="with --replicas: requests one copy serves at once; the rest wait in the proxy for a "
+                         "free copy (default 0, no limit)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    backend = Backend(a.serve, a.backend_port, a.model, a.sleep_after, a.stop_after, start_timeout=a.start_timeout,
-                      peers=a.peer, stop_grace=a.stop_grace, ready_path=a.ready_path)
+    def one(port: int) -> Backend:
+        return Backend(a.serve, port, a.model, a.sleep_after, a.stop_after, start_timeout=a.start_timeout,
+                       peers=a.peer, stop_grace=a.stop_grace, ready_path=a.ready_path)
+    backend = one(a.backend_port) if a.replicas <= 1 else Pool([one(a.backend_port + i) for i in range(a.replicas)],
+                                                                   per_replica=a.per_replica)
     uvicorn.run(app_for(backend, a.power_every, model_gflop_per_token(a.model), a.max_images), host="127.0.0.1", port=a.port, log_level="warning",
                 timeout_graceful_shutdown=max(40, a.stop_grace + 10))
 

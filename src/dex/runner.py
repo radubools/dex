@@ -236,6 +236,11 @@ FRESH_AFTER_LOST_SESSION = (
     "it first and continue from there rather than starting over.\n\n"
 )
 
+#: dex's answer to a utility question that offers nothing to choose from.
+NOTHING_TO_PROPOSE = ("Nothing to propose: skip the shared-utilities step (it is optional; to skip it, "
+                      "just do not call ask_user) and finish the task.")
+
+
 class TaskRunner:
     """Owns one task's agent session and translates it into bus events."""
 
@@ -412,12 +417,17 @@ class TaskRunner:
     async def _auto_answer(self, kind: str, options: list[str]) -> str | None:
         """The answer dex gives on the operator's behalf, or None to ask them.
 
-        Only the shared-utility question, and only while the setting is on. The
-        first option is the affirmative one — the project guides fix that order,
-        and an empty list means the agent offered nothing to pick.
+        Only the shared-utility question. The first option is the affirmative
+        one — the project guides fix that order — and is given while the setting
+        is on. A utility question with no options offers nothing to promote: a
+        model asked to skip the step sometimes calls the tool anyway, with
+        "skip" or "noop" (2026-11-27, local Qwen on the Romans stories, parked
+        twice for nobody), so that is answered here, whatever the setting.
         """
-        if kind.strip().lower() != "utility" or not options:
+        if kind.strip().lower() != "utility":
             return None
+        if not options:
+            return NOTHING_TO_PROPOSE
         # Read now rather than at task start, so turning sharing off stops the
         # next question in a run already going.
         if not await self.settings.utility_proposals():

@@ -731,7 +731,8 @@ outside your directory, and it is narrow:{no_skills_note}
   shared here yet.
 - **Writing happens only at the very end, and only for a helper you already
   have.** You build and prove the helper inside your own directory, as part of
-  the work. With no such helper there is no step (see "Finish"). Once your checks are green, you call
+  the work. With no such helper there is no step (see "Finish"): skipping it
+  means calling nothing, not asking `ask_user` "skip". Once your checks are green, you call
   `mcp__dex__utility_proposals_enabled`. If it answers `disabled`, the operator
   has switched sharing off: change nothing outside your directory and say in one
   line of your summary what you would have shared. If it answers `enabled`, you

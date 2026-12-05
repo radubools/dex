@@ -409,8 +409,20 @@ async def test_only_the_utility_question_answers_itself(runner):
     options = ["Two pointers", "Hash map"]
     assert await run._auto_answer("", options) is None
     assert await run._auto_answer("clarify", options) is None
-    # A tagged question with nothing to choose from is not answerable either.
-    assert await run._auto_answer("utility", []) is None
+    # A tagged question with nothing to choose from offers nothing to promote:
+    # dex says so and the task finishes, rather than parking on "skip".
+    from dex.runner import NOTHING_TO_PROPOSE
+    assert await run._auto_answer("utility", []) == NOTHING_TO_PROPOSE
+
+
+async def test_an_empty_utility_question_is_answered_even_with_sharing_off(runner, db):
+    """With nothing offered there is no decision to put to the operator."""
+    from dex.runner import NOTHING_TO_PROPOSE
+    from dex.store import SettingsStore
+
+    run, _ = runner
+    await SettingsStore(db).set(SettingsStore.UTILITY_PROPOSALS, False)
+    assert await run._auto_answer("utility", []) == NOTHING_TO_PROPOSE
 
 
 async def test_the_tag_is_read_loosely(runner):
