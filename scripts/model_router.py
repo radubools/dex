@@ -30,6 +30,12 @@ model; on the main port all of them), `GET /router/status` (the ledger, each cop
 memory), `POST /router/unload` (`{"model": ...}`, or every idle copy), and on a model's port the
 old `GET /proxy/status` and `POST /proxy/release`.
 
+Every request is logged without its content (router_stats.py, the config's `stats`): tokens,
+times, speeds, concurrency, list-price cost and soft-budget use, the Mac's readings.
+`GET /router/stats?level=hour|day|week|month|year&model=…&limit=…&since=…` gives the
+rollups, `GET /router/requests?limit=…&model=…` the latest rows, `GET /router/budgets` and
+`GET /router/prices` what they stand at.
+
     python model_router.py --config ~/.dex/router.json
 """
 
@@ -37,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import collections
 import contextlib
 import json
 import logging
@@ -46,6 +53,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import httpx
@@ -57,6 +65,7 @@ from starlette.routing import Route
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import local_model_proxy as lmp  # noqa: E402
+import router_stats as rs  # noqa: E402
 
 log = logging.getLogger("model_router")
 
@@ -88,6 +97,9 @@ class ModelSpec:
     env: dict[str, str] = field(default_factory=dict)
     #: Splash: pass `ram_gb` as its Metal budget (MAXMEM), so it never takes more than the ledger says.
     splash: bool = False
+    #: Where its list price comes from, first found wins: `provider/model` in OpenCode's model list
+    #: (the standard API first, `opencode-go/...` last). None: no cost is counted.
+    prices: list[str] = field(default_factory=list)
 
     @classmethod
     def from_json(cls, d: dict[str, Any]) -> "ModelSpec":
@@ -110,6 +122,9 @@ class Config:
     #: Unload idle copies of other models to make room. Off: a model loads only into free room, and
     #: clients (dex) choose among what is loaded instead.
     evict: bool = False
+    #: router_stats: `dsn` (its own database), `flush_s`, `prices_every_s`, `budgets`
+    #: ([{name, usd, model?}], soft, per month). No `dsn`: counted in memory only.
+    stats: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: str) -> "Config":
@@ -123,7 +138,7 @@ class Config:
             if m.ram_gb > d["budget_gb"]:
                 raise ValueError(f"{m.name} needs {m.ram_gb} GB a copy, more than the {d['budget_gb']} GB budget")
         return cls(budget_gb=float(d["budget_gb"]), listen=int(d.get("listen", 8300)), models=models,
-                   evict=bool(d.get("evict", False)))
+                   evict=bool(d.get("evict", False)), stats=dict(d.get("stats") or {}))
 
 
 class Evicted(Exception):
@@ -177,6 +192,8 @@ class Model:
         self.copies = [Copy(router, spec, spec.backend_port + i) for i in range(spec.copies)]
         self.pool = lmp.Pool(self.copies, per_replica=spec.per_replica, scale_at=spec.scale_at)
         self.rates = Rates(self.pool, lmp.model_gflop_per_token(spec.name))
+        #: (time, {in_tps, out_tps, tflops}) once a second while loaded: the engine's own counters.
+        self.history: collections.deque[tuple[float, dict[str, Any]]] = collections.deque(maxlen=900)
         self.latest: dict | None = None
 
     @property
@@ -189,6 +206,16 @@ class Model:
     @property
     def active(self) -> int:
         return sum(c.active for c in self.copies)
+
+    def rates_between(self, start: float, end: float) -> dict[str, float] | None:
+        """The model's average token rates (all its requests together) over [start, end]: the
+        readings taken then, else the latest one if it is fresh."""
+        inside = [r for at, r in self.history if start < at <= end + 1.0]
+        if not inside and self.history and end - self.history[-1][0] < 2.0:
+            inside = [self.history[-1][1]]
+        if not inside:
+            return None
+        return {k: sum(float(r.get(k) or 0) for r in inside) / len(inside) for k in ("in_tps", "out_tps", "tflops")}
 
     def can_load(self, free_gb: float) -> bool:
         """Whether a request would be served without waiting for room: a copy takes it now, or
@@ -253,6 +280,12 @@ class Router:
         self.config = config
         self.budget = config.budget_gb
         self.evict = config.evict
+        s = config.stats
+        self.stats = rs.Stats(rs.config_dsn(s), prices={m.name: m.prices for m in config.models if m.prices},
+                              budgets=s.get("budgets"), flush_s=float(s.get("flush_s", 10)),
+                              prices_every_s=float(s.get("prices_every_s", 3600)))
+        self.machine_latest: dict[str, Any] | None = None
+        self.memory_gb: float | None = None
         self.models = [Model(self, spec) for spec in config.models]
         self.by_name = {n.lower(): m for m in self.models for n in m.names}
         self.by_port = {p: m for m in self.models for p in m.spec.ports}
@@ -373,15 +406,35 @@ class Router:
             try:
                 base = await self.machine.snapshot()
                 base.pop("tokens", None)
+                self.machine_latest = base
+                with contextlib.suppress(Exception):
+                    self.memory_gb = (await asyncio.to_thread(system_memory)).get("used_gb")
                 for m in self.models:
                     if not m.loaded():
-                        m.latest, m.rates.counters = None, None
+                        m.latest = None
                         continue
-                    m.latest = {**base, "tokens": await m.rates._rates()}
+                    fresh = m.history and time.time() - m.history[-1][0] < every + 1
+                    m.latest = {**base, "tokens": m.history[-1][1] if fresh else None}
                     if m.active:
                         log.info("%s %s", m.spec.name, lmp.Machine.describe(m.latest, m.active))
             except Exception:  # noqa: BLE001 - a reading must never take the router down
                 log.exception("machine snapshot failed")
+
+    async def rate_loop(self, every: float = 1.0) -> None:
+        """Each loaded model's token rates, from its engines' counters, every `every` seconds."""
+        while True:
+            await asyncio.sleep(every)
+            for m in self.models:
+                if not m.loaded():
+                    m.rates.counters = None
+                    m.history.clear()
+                    continue
+                try:
+                    r = await m.rates._rates()
+                except Exception:  # noqa: BLE001 - a reading must never take the router down
+                    r = None
+                if r:
+                    m.history.append((time.time(), r))
 
     async def stop_all(self) -> None:
         await asyncio.gather(*(c.stop() for m in self.models for c in m.copies if c.held or c.proc))
@@ -449,14 +502,47 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
             server.waiting -= 1
         return lmp.Done(server)
 
-    async def admit(model: Model, wait_s: float) -> tuple[Copy, lmp.Done]:
+    async def admit(model: Model, wait_s: float, trace: rs.Trace | None = None) -> tuple[Copy, lmp.Done]:
+        """A copy for the request, and its time in flight. The trace gets the time spent waiting
+        (for room, or for a slot) and loading the model, when it was not loaded."""
+        start = time.perf_counter()
         for _ in range(5):
             copy = await router.place(model, wait_s)
+            placed = time.perf_counter()
+            fresh = copy.state != "awake"
             try:
-                return copy, await enter(copy)
+                done = await enter(copy)
             except Evicted:
                 continue
+            if trace is not None:
+                entered = time.perf_counter() - placed
+                trace.loaded_fresh = trace.loaded_fresh or fresh
+                trace.load_s = max(trace.load_s, entered if fresh else 0.0)
+                trace.wait_s = max(trace.wait_s, (placed - start) + (0.0 if fresh else entered))
+                trace.copy_port = copy.port
+                trace.model_concurrent = model.active
+                trace.other_concurrent = sum(m.active for m in router.models if m is not model)
+            return copy, done
         raise RuntimeError("the copy kept being unloaded before the request reached it")
+
+    def record(trace: rs.Trace | None, model: Model, status: int, error: str | None = None) -> None:
+        """The request's row, with what its model, all models and the Mac were doing as it ended."""
+        if trace is None:
+            return
+        trace.status, trace.error = status, error
+        trace.t_end = trace.t_end or time.perf_counter()
+        start, end = trace.at, time.time()
+        each = [r for m in router.models if (r := m.rates_between(start, end))]
+        trace.model_tokens = model.rates_between(start, end)
+        trace.global_tokens = (sum(r["in_tps"] for r in each), sum(r["out_tps"] for r in each)) if each else None
+        if each:
+            trace.model_tokens = {**(trace.model_tokens or {}), "global_tflops": sum(r["tflops"] for r in each)}
+        trace.machine = router.machine_latest
+        trace.mem_used_gb = router.memory_gb
+        try:
+            router.stats.finish(trace)
+        except Exception:  # noqa: BLE001 - counting must never fail a request
+            log.exception("could not record a request")
 
     async def models(request: Request) -> Response:
         port = port_of(request)
@@ -469,6 +555,28 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
 
     async def status(_: Request) -> Response:
         return JSONResponse(router.status())
+
+    async def stats(request: Request) -> Response:
+        q = request.query_params
+        try:
+            since = datetime.fromisoformat(q["since"]) if q.get("since") else None
+            rows = await router.stats.aggregates(q.get("level", "day"), q.get("model", rs.ALL),
+                                                 int(q.get("limit", 48)), since)
+        except ValueError as e:
+            return JSONResponse({"error": {"message": str(e)}}, status_code=400)
+        return JSONResponse({"level": q.get("level", "day"), "model": q.get("model", rs.ALL), "rows": rows,
+                             "budgets": router.stats.budget_status()})
+
+    async def requests_(request: Request) -> Response:
+        q = request.query_params
+        return JSONResponse({"requests": await router.stats.recent(min(1000, int(q.get("limit", 50))),
+                                                                     q.get("model"))})
+
+    async def budgets(_: Request) -> Response:
+        return JSONResponse({"budgets": router.stats.budget_status()})
+
+    async def prices(_: Request) -> Response:
+        return JSONResponse({"prices": router.stats.price_status()})
 
     async def proxy_status(request: Request) -> Response:
         m = router.by_port.get(port_of(request))
@@ -494,11 +602,17 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
                     await c.stop()
         return JSONResponse({"stopped": busy == 0, "busy": busy})
 
-    async def embed_in_parts(request: Request, model: Model, parts: list[bytes], wait_s: float) -> Response:
+    async def embed_in_parts(request: Request, model: Model, parts: list[bytes], wait_s: float,
+                             trace: rs.Trace | None = None) -> Response:
         headers = {k: v for k, v in request.headers.items() if k.lower() not in lmp.HOP}
+        peak = {"model": 0, "other": 0}
 
         async def one(body: bytes) -> httpx.Response:
-            server, done = await admit(model, wait_s)
+            server, done = await admit(model, wait_s, trace)
+            if trace is not None:
+                peak["model"] = max(peak["model"], trace.model_concurrent)
+                peak["other"] = max(peak["other"], trace.other_concurrent)
+                trace.t_sent = trace.t_sent or time.perf_counter()
             try:
                 return await server.http.request(request.method, f"{server.url}{request.url.path}",
                                                  params=request.query_params, headers=headers, content=body)
@@ -508,52 +622,74 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
         try:
             replies = await asyncio.gather(*(one(p) for p in parts))
         except CapacityError as e:
+            record(trace, model, 503, "capacity_exceeded")
             return capacity(e)
         except httpx.HTTPError as e:
+            record(trace, model, 502, str(e)[:500])
             return JSONResponse({"error": {"message": f"local model server: {e}"}}, status_code=502)
         except Exception as e:  # noqa: BLE001
+            record(trace, model, 503, str(e)[:500])
             return unavailable(e)
+        if trace is not None:
+            trace.t_done = time.perf_counter()
+            trace.model_concurrent, trace.other_concurrent = peak["model"], peak["other"]
         failed = next((r for r in replies if r.status_code >= 400), None)
         if failed is not None:
+            record(trace, model, failed.status_code, failed.text[:500])
             return Response(failed.content, status_code=failed.status_code,
                             media_type=failed.headers.get("content-type"))
         try:
             merged = lmp.merge_embeddings([r.json() for r in replies])
         except (ValueError, KeyError, TypeError) as e:
+            record(trace, model, 502, f"unreadable reply ({e})")
             return JSONResponse({"error": {"message": f"local model server: unreadable reply ({e})"}}, status_code=502)
-        return JSONResponse(merged)
+        if trace is not None:
+            trace.usage = merged.get("usage")
+        reply = JSONResponse(merged)
+        record(trace, model, 200)
+        return reply
 
     async def forward(request: Request) -> Response:
+        t0 = time.perf_counter()
         content = await request.body()
         model = model_of(request, content)
         if model is None:
             return unknown(request)
         wait_s = wait_of(request)
         path = request.url.path
+        trace = (rs.Trace(model=model.spec.name, endpoint=path, t0=t0)
+                 if request.method == "POST" and path.startswith("/v1/") else None)
         if model.spec.split_inputs and request.method == "POST" and path.endswith("/embeddings"):
             parts = lmp.split_embeddings(content, model.spec.split_inputs)
             if parts:
-                return await embed_in_parts(request, model, parts, wait_s)
+                return await embed_in_parts(request, model, parts, wait_s, trace)
         content = served_as(content, model.spec.name)
+        if trace is not None:
+            content, trace.stream = with_usage(content)
         if model.spec.max_images and path.endswith("/chat/completions"):
             content, dropped = lmp.trim_images(content, model.spec.max_images)
             if dropped:
                 log.info("%s: left out the %d oldest images of a request", model.spec.name, dropped)
         try:
-            server, done = await admit(model, wait_s)
+            server, done = await admit(model, wait_s, trace)
         except CapacityError as e:
             log.info("capacity: %s", e)
+            record(trace, model, 503, "capacity_exceeded")
             return capacity(e)
         except Exception as e:  # noqa: BLE001 - anything else (the client left) goes on up
+            record(trace, model, 503, str(e)[:500])
             return unavailable(e)
         done = Finished(done, router)
         try:
             headers = {k: v for k, v in request.headers.items() if k.lower() not in lmp.HOP}
             upstream = server.http.build_request(request.method, f"{server.url}{path}",
                                                  params=request.query_params, headers=headers, content=content)
+            if trace is not None:
+                trace.t_sent = time.perf_counter()
             r = await server.http.send(upstream, stream=True)
         except httpx.HTTPError as e:
             done()
+            record(trace, model, 502, str(e)[:500])
             return JSONResponse({"error": {"message": f"local model server: {e}"}}, status_code=502)
         except BaseException:
             done()
@@ -563,35 +699,59 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
                and ("text/event-stream" in kind or "application/json" in kind))
         tagger = lmp.Tagger(lambda: model.latest, stream="text/event-stream" in kind) if tag else None
 
+        capture = rs.Capture(trace, "text/event-stream" in kind) if trace is not None else None
+        if trace is not None:
+            trace.stream = "text/event-stream" in kind
+
         async def body():
+            error = None
             try:
                 async for chunk in r.aiter_raw():
+                    if capture is not None:
+                        capture.feed(chunk)
                     yield tagger.feed(chunk) if tagger else chunk
+                if trace is not None:
+                    trace.t_done = time.perf_counter()
                 if tagger and (rest := tagger.close()):
                     yield rest
+            except BaseException as e:
+                error = f"{type(e).__name__}: {e}"[:500]
+                raise
             finally:
                 await r.aclose()
                 done()
+                if capture is not None:
+                    capture.close()
+                    if trace.t_done is None:
+                        trace.t_done = time.perf_counter()
+                    record(trace, model, r.status_code if error is None else 499, error)
 
         return lmp.Forwarded(done, r, body(), status_code=r.status_code,
                              headers={k: v for k, v in r.headers.items() if k.lower() not in lmp.HOP})
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
+        await router.stats.start()
         tasks = [asyncio.create_task(router.watch())]
         if power_every > 0:
             tasks.append(asyncio.create_task(router.sample(power_every)))
+            tasks.append(asyncio.create_task(router.rate_loop(1.0)))
         try:
             yield
         finally:
             for t in tasks:
                 t.cancel()
+            await router.stats.stop()
             await router.stop_all()
 
     return Starlette(routes=[
         Route("/v1/models", models, methods=["GET"]),
         Route("/router/status", status, methods=["GET"]),
         Route("/router/unload", unload, methods=["POST"]),
+        Route("/router/stats", stats, methods=["GET"]),
+        Route("/router/requests", requests_, methods=["GET"]),
+        Route("/router/budgets", budgets, methods=["GET"]),
+        Route("/router/prices", prices, methods=["GET"]),
         Route("/proxy/status", proxy_status, methods=["GET"]),
         Route("/proxy/release", unload, methods=["POST"]),
         Route("/{path:path}", forward, methods=["GET", "POST", "PUT", "DELETE", "PATCH"]),
@@ -610,6 +770,24 @@ def served_as(content: bytes, name: str) -> bytes:
         return content
     body["model"] = name
     return json.dumps(body).encode()
+
+
+def with_usage(content: bytes) -> tuple[bytes, bool]:
+    """A streaming request asks for the closing usage chunk (`stream_options.include_usage`), so
+    its tokens can be counted; and whether it streams."""
+    if not content or b'"stream"' not in content:
+        return content, False
+    try:
+        body = json.loads(content)
+    except ValueError:
+        return content, False
+    if not isinstance(body, dict) or body.get("stream") is not True:
+        return content, False
+    opts = body.get("stream_options") if isinstance(body.get("stream_options"), dict) else {}
+    if opts.get("include_usage"):
+        return content, True
+    body["stream_options"] = {**opts, "include_usage": True}
+    return json.dumps(body).encode(), True
 
 
 def sockets(ports: list[int]) -> list[socket.socket]:

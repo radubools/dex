@@ -1,0 +1,677 @@
+"""What the model router served, request by request, in its own Postgres database (dex_stats).
+
+No content is kept: per request the model, tokens (in, cached, out, reasoning), times (total,
+network, waiting for a slot or for room, loading the model, prefill, decode), speeds (the
+request's own, its model's and every model's at the time), how many requests its model and
+the others had in flight, how many it and all models have served, what it would have cost at
+the model's list price, how much of each soft budget the month has used, and the Mac's
+readings (watts, DRAM bandwidth, TFLOPS of model work, GPU busy share, memory in use).
+
+- Prices come from OpenCode's model list (`opencode api GET /api/model`), read every hour: a
+  model's `prices` names candidates as `provider/model`, the standard API first (OpenCode's
+  `huggingface`, `opencode`, ...), `opencode-go/...` only for a model the others do not list.
+  A price is a row in `prices`; a new row is added only when it changes, and a model no longer
+  listed keeps its last known price.
+- Budgets are soft: nothing is refused or slowed, they are only measured. Each request carries
+  the month-to-date spend and its share of the global budget (and of its model's, if any).
+- Rows are kept in memory and written in batches (every `flush_s`, or sooner past
+  FLUSH_ROWS), and each batch adds itself to the hourly, daily, weekly, monthly and yearly
+  `rollups`, per model and for all ('*'), so the aggregates are read, not computed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+import subprocess
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+log = logging.getLogger("model_router.stats")
+
+LEVELS = ("hour", "day", "week", "month", "year")
+ALL = "*"
+FLUSH_ROWS = 500
+MAX_BUFFER = 100_000
+HEAD = TAIL = 65536
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS prices (
+    id bigserial PRIMARY KEY,
+    model text NOT NULL,
+    source text NOT NULL,
+    input double precision, output double precision, cache_read double precision,
+    cache_write double precision, reasoning double precision,
+    tiers jsonb NOT NULL DEFAULT '[]',
+    first_seen timestamptz NOT NULL DEFAULT now(),
+    last_seen timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS prices_model ON prices (model, id DESC);
+CREATE TABLE IF NOT EXISTS budgets (
+    id serial PRIMARY KEY,
+    name text UNIQUE NOT NULL,
+    model text,
+    period text NOT NULL DEFAULT 'month',
+    usd double precision NOT NULL,
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS requests (
+    id bigserial PRIMARY KEY,
+    at timestamptz NOT NULL,
+    model text NOT NULL,
+    endpoint text NOT NULL,
+    status int NOT NULL,
+    stream boolean NOT NULL DEFAULT false,
+    copy_port int,
+    loaded_fresh boolean NOT NULL DEFAULT false,
+    tokens_in int, tokens_cached int, tokens_out int, tokens_reasoning int, prefill_tokens int,
+    total_ms real, network_ms real, wait_ms real, load_ms real, prefill_ms real, decode_ms real,
+    in_tps real, out_tps real,
+    model_in_tps real, model_out_tps real, global_in_tps real, global_out_tps real,
+    model_concurrent int, other_concurrent int,
+    model_requests bigint, global_requests bigint,
+    price_id bigint REFERENCES prices (id),
+    cost_input double precision, cost_cached double precision, cost_reasoning double precision,
+    cost_output double precision, cost_total double precision,
+    budget_id int REFERENCES budgets (id), budget_used_usd double precision, budget_pct real,
+    model_budget_id int REFERENCES budgets (id), model_budget_pct real,
+    watts real, dram_gbs real, tflops real, gpu_util real, mem_used_gb real,
+    error text
+);
+CREATE INDEX IF NOT EXISTS requests_at ON requests (at);
+CREATE INDEX IF NOT EXISTS requests_model_at ON requests (model, at);
+CREATE TABLE IF NOT EXISTS rollups (
+    level text NOT NULL,
+    bucket timestamptz NOT NULL,
+    model text NOT NULL,
+    requests bigint NOT NULL DEFAULT 0, errors bigint NOT NULL DEFAULT 0, loads bigint NOT NULL DEFAULT 0,
+    tokens_in bigint NOT NULL DEFAULT 0, tokens_cached bigint NOT NULL DEFAULT 0,
+    tokens_out bigint NOT NULL DEFAULT 0, tokens_reasoning bigint NOT NULL DEFAULT 0,
+    prefill_tokens bigint NOT NULL DEFAULT 0, decode_tokens bigint NOT NULL DEFAULT 0,
+    cost_input double precision NOT NULL DEFAULT 0, cost_cached double precision NOT NULL DEFAULT 0,
+    cost_reasoning double precision NOT NULL DEFAULT 0, cost_output double precision NOT NULL DEFAULT 0,
+    cost_total double precision NOT NULL DEFAULT 0,
+    total_ms double precision NOT NULL DEFAULT 0, network_ms double precision NOT NULL DEFAULT 0,
+    wait_ms double precision NOT NULL DEFAULT 0, load_ms double precision NOT NULL DEFAULT 0,
+    prefill_ms double precision NOT NULL DEFAULT 0, decode_ms double precision NOT NULL DEFAULT 0,
+    max_concurrent int NOT NULL DEFAULT 0,
+    watts_sum double precision NOT NULL DEFAULT 0, watts_n bigint NOT NULL DEFAULT 0,
+    PRIMARY KEY (level, bucket, model)
+);
+"""
+
+COLUMNS = (
+    "at", "model", "endpoint", "status", "stream", "copy_port", "loaded_fresh",
+    "tokens_in", "tokens_cached", "tokens_out", "tokens_reasoning", "prefill_tokens",
+    "total_ms", "network_ms", "wait_ms", "load_ms", "prefill_ms", "decode_ms", "in_tps", "out_tps",
+    "model_in_tps", "model_out_tps", "global_in_tps", "global_out_tps",
+    "model_concurrent", "other_concurrent", "model_requests", "global_requests",
+    "price_id", "cost_input", "cost_cached", "cost_reasoning", "cost_output", "cost_total",
+    "budget_id", "budget_used_usd", "budget_pct", "model_budget_id", "model_budget_pct",
+    "watts", "dram_gbs", "tflops", "gpu_util", "mem_used_gb", "error",
+)
+SUMS = ("requests", "errors", "loads", "tokens_in", "tokens_cached", "tokens_out", "tokens_reasoning",
+        "prefill_tokens", "decode_tokens", "cost_input", "cost_cached", "cost_reasoning", "cost_output",
+        "cost_total", "total_ms", "network_ms", "wait_ms", "load_ms", "prefill_ms", "decode_ms",
+        "watts_sum", "watts_n")
+
+
+# ---------------------------------------------------------------- one request
+
+
+@dataclass
+class Trace:
+    """What the router saw of one request, in perf_counter seconds; Stats.finish makes it a row."""
+
+    model: str
+    endpoint: str
+    t0: float = field(default_factory=time.perf_counter)
+    at: float = field(default_factory=time.time)
+    stream: bool = False
+    status: int = 0
+    error: str | None = None
+    wait_s: float = 0.0
+    load_s: float = 0.0
+    loaded_fresh: bool = False
+    copy_port: int | None = None
+    t_sent: float | None = None
+    t_first: float | None = None
+    t_done: float | None = None
+    t_end: float | None = None
+    usage: dict | None = None
+    metrics: dict | None = None
+    timings: dict | None = None
+    model_concurrent: int = 0
+    other_concurrent: int = 0
+    model_tokens: dict | None = None
+    global_tokens: tuple[float, float] | None = None
+    machine: dict | None = None
+    mem_used_gb: float | None = None
+
+
+class Capture:
+    """Reads a reply on its way through for its usage and the engine's timings: every `data:`
+    line of a stream that carries them (and when the first one came), or the head and tail of a
+    JSON reply (an embeddings reply puts `usage` before its vectors, a chat reply after them)."""
+
+    KEYS = (b'"usage"', b'"metrics"', b'"timings"')
+
+    def __init__(self, trace: Trace, stream: bool) -> None:
+        self.trace, self.stream = trace, stream
+        self.pending = b""
+        self.head = b""
+        self.tail = b""
+
+    def feed(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        if self.trace.t_first is None:
+            self.trace.t_first = time.perf_counter()
+        if not self.stream:
+            if len(self.head) < HEAD:
+                self.head += chunk[:HEAD - len(self.head)]
+            self.tail = (self.tail + chunk)[-TAIL:]
+            return
+        self.pending += chunk
+        *lines, self.pending = self.pending.split(b"\n")
+        for line in lines:
+            self._line(line)
+
+    def _line(self, line: bytes) -> None:
+        body = line.strip()
+        if not body.startswith(b"data:") or not any(k in body for k in self.KEYS):
+            return
+        try:
+            obj = json.loads(body[5:])
+        except ValueError:
+            return
+        if isinstance(obj, dict):
+            self._take(obj)
+
+    def _take(self, obj: dict) -> None:
+        for key in ("usage", "metrics", "timings"):
+            if isinstance(obj.get(key), dict):
+                setattr(self.trace, key, obj[key])
+
+    def close(self) -> None:
+        if self.stream:
+            if self.pending:
+                self._line(self.pending)
+            return
+        whole = self.head if len(self.head) < HEAD else None
+        if whole is not None and len(self.tail) <= len(self.head):
+            try:
+                obj = json.loads(whole)
+                if isinstance(obj, dict):
+                    self._take(obj)
+                    return
+            except ValueError:
+                pass
+        for part in (self.head, self.tail):
+            for key in ("usage", "metrics", "timings"):
+                found = _object_after(part, f'"{key}"'.encode())
+                if found is not None:
+                    setattr(self.trace, key, found)
+
+
+def _object_after(raw: bytes, key: bytes) -> dict | None:
+    at = raw.rfind(key)
+    if at < 0:
+        return None
+    brace = raw.find(b"{", at + len(key))
+    if brace < 0 or raw[at + len(key):brace].strip() != b":":
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(raw[brace:].decode("utf-8", "replace"))
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+# ------------------------------------------------------------------- prices
+
+
+def opencode_binary() -> str | None:
+    found = shutil.which("opencode")
+    if found:
+        return found
+    for p in (Path.home() / ".opencode" / "bin" / "opencode", Path("/opt/homebrew/bin/opencode")):
+        if p.exists():
+            return str(p)
+    return None
+
+
+def read_opencode_prices() -> dict[str, list[dict]]:
+    """Every model OpenCode lists with a price, as `provider/model` -> its `cost` list."""
+    binary = opencode_binary()
+    if binary is None:
+        return {}
+    for mode in ([], ["--standalone"]):
+        try:
+            out = subprocess.run([binary, "api", *mode, "GET", "/api/model"], capture_output=True, text=True,
+                                 timeout=90, cwd=str(Path.home())).stdout
+            data = json.loads(out).get("data") or []
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+            continue
+        found = {f"{m['providerID']}/{m['id']}": m["cost"] for m in data
+                 if isinstance(m, dict) and m.get("providerID") and m.get("id") and m.get("cost")}
+        if found:
+            return found
+    return {}
+
+
+def price_of(cost: list[dict]) -> dict[str, Any]:
+    """OpenCode's cost list as one price: its base rates, and the rest as context tiers."""
+    base = next((c for c in cost if not c.get("tier")), cost[0])
+
+    def rates(c: dict) -> dict[str, float]:
+        cache = c.get("cache") or {}
+        return {"input": float(c.get("input") or 0), "output": float(c.get("output") or 0),
+                "cache_read": float(cache.get("read") or 0), "cache_write": float(cache.get("write") or 0),
+                "reasoning": float(c["reasoning"]) if c.get("reasoning") is not None else None}
+    tiers = [{"above": int((c.get("tier") or {}).get("size") or 0), **rates(c)} for c in cost if c.get("tier")]
+    return {**rates(base), "tiers": sorted(tiers, key=lambda t: t["above"])}
+
+
+def cost_of(price: dict[str, Any] | None, tokens_in: int, cached: int, out: int, reasoning: int
+            ) -> dict[str, float] | None:
+    """Dollars for each kind of token at `price` (per million): uncached input, cached input,
+    reasoning (at the reasoning rate, else the output rate) and the rest of the output."""
+    if not price:
+        return None
+    rates = price
+    for tier in price.get("tiers") or []:
+        if tokens_in > tier["above"]:
+            rates = tier
+    cached = min(cached, tokens_in)
+    reasoning = min(reasoning, out)
+    parts = {
+        "cost_input": (tokens_in - cached) * rates["input"],
+        "cost_cached": cached * rates["cache_read"],
+        "cost_reasoning": reasoning * (rates["reasoning"] if rates.get("reasoning") is not None else rates["output"]),
+        "cost_output": (out - reasoning) * rates["output"],
+    }
+    parts = {k: v / 1e6 for k, v in parts.items()}
+    parts["cost_total"] = sum(parts.values())
+    return parts
+
+
+def same_price(a: dict | None, b: dict | None) -> bool:
+    keys = ("source", "input", "output", "cache_read", "cache_write", "reasoning", "tiers")
+    return bool(a and b) and all(a.get(k) == b.get(k) for k in keys)
+
+
+# ------------------------------------------------------------------ buckets
+
+
+def buckets(at: float) -> dict[str, datetime]:
+    """The start of the hour, day, week (Monday), month and year `at` falls in, local time."""
+    t = datetime.fromtimestamp(at).astimezone()
+    day = t.replace(hour=0, minute=0, second=0, microsecond=0)
+    return {"hour": t.replace(minute=0, second=0, microsecond=0), "day": day,
+            "week": day - timedelta(days=day.weekday()), "month": day.replace(day=1),
+            "year": day.replace(month=1, day=1)}
+
+
+def _num(v: Any) -> float | None:
+    try:
+        return None if v is None else float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+# -------------------------------------------------------------------- stats
+
+
+class Stats:
+    """The router's log of requests: rows in memory, written in batches with their rollups."""
+
+    def __init__(self, dsn: str | None, *, prices: dict[str, list[str]] | None = None,
+                 budgets: list[dict[str, Any]] | None = None, flush_s: float = 10.0,
+                 prices_every_s: float = 3600.0, read_prices=read_opencode_prices) -> None:
+        self.dsn = dsn
+        self.refs = prices or {}
+        self.budget_config = budgets if budgets is not None else [{"name": "global", "usd": 1000.0}]
+        self.flush_s, self.prices_every_s = flush_s, prices_every_s
+        self.read_prices = read_prices
+        self.pool = None
+        self.buffer: list[dict[str, Any]] = []
+        self.lock = asyncio.Lock()
+        #: model -> (price id or None, price) as known now.
+        self.prices: dict[str, tuple[int | None, dict[str, Any]]] = {}
+        #: name -> {id, model, usd}; and what each has spent this month: (month start, usd).
+        self.budgets: dict[str, dict[str, Any]] = {
+            b["name"]: {"id": None, "model": b.get("model"), "usd": float(b["usd"])} for b in self.budget_config}
+        self.spent: dict[str, tuple[datetime, float]] = {}
+        self.counts: dict[str, int] = {}
+        self.total = 0
+        self.tasks: list[asyncio.Task] = []
+
+    # ---------------------------------------------------------- lifecycle
+
+    async def start(self) -> None:
+        if self.dsn:
+            import asyncpg
+            try:
+                self.pool = await asyncpg.create_pool(self.dsn, min_size=1, max_size=4)
+                async with self.pool.acquire() as c:
+                    await c.execute(SCHEMA)
+                await self._load()
+            except Exception:  # noqa: BLE001 - stats must never keep the router from serving
+                log.exception("stats database unavailable: counting in memory only")
+                if self.pool is not None:
+                    await self.pool.close()
+                self.pool = None
+        await self.refresh_prices()
+        self.tasks = [asyncio.create_task(self._flusher()), asyncio.create_task(self._pricer())]
+
+    async def stop(self) -> None:
+        for t in self.tasks:
+            t.cancel()
+        await self.flush()
+        if self.pool is not None:
+            await self.pool.close()
+            self.pool = None
+
+    async def _load(self) -> None:
+        """Budgets from the config into their table; counts, month spend and last prices back."""
+        async with self.pool.acquire() as c:
+            for b in self.budget_config:
+                await c.execute(
+                    """INSERT INTO budgets (name, model, period, usd) VALUES ($1, $2, 'month', $3)
+                       ON CONFLICT (name) DO UPDATE SET model = $2, usd = $3, updated_at = now()
+                       WHERE budgets.model IS DISTINCT FROM $2 OR budgets.usd <> $3""",
+                    b["name"], b.get("model"), float(b["usd"]))
+            names = [b["name"] for b in self.budget_config]
+            rows = await c.fetch("SELECT id, name, model, usd FROM budgets WHERE name = ANY($1::text[])", names)
+            self.budgets = {r["name"]: {"id": r["id"], "model": r["model"], "usd": r["usd"]} for r in rows}
+            for r in await c.fetch("SELECT model, sum(requests)::bigint AS n FROM rollups WHERE level = 'year' "
+                                   "GROUP BY model"):
+                if r["model"] == ALL:
+                    self.total = int(r["n"])
+                else:
+                    self.counts[r["model"]] = int(r["n"])
+            month = buckets(time.time())["month"]
+            for r in await c.fetch("SELECT model, cost_total FROM rollups WHERE level = 'month' AND bucket = $1",
+                                   month):
+                self.spent[r["model"]] = (month, float(r["cost_total"]))
+            for r in await c.fetch("SELECT DISTINCT ON (model) * FROM prices ORDER BY model, id DESC"):
+                self.prices[r["model"]] = (r["id"], self._price_row(r))
+
+    @staticmethod
+    def _price_row(r) -> dict[str, Any]:
+        tiers = r["tiers"]
+        return {"source": r["source"], "input": r["input"], "output": r["output"], "cache_read": r["cache_read"],
+                "cache_write": r["cache_write"], "reasoning": r["reasoning"],
+                "tiers": json.loads(tiers) if isinstance(tiers, str) else (tiers or [])}
+
+    async def _flusher(self) -> None:
+        while True:
+            await asyncio.sleep(self.flush_s)
+            try:
+                await self.flush()
+            except Exception:  # noqa: BLE001
+                log.exception("stats flush failed: rows kept for the next one")
+
+    async def _pricer(self) -> None:
+        while True:
+            await asyncio.sleep(self.prices_every_s)
+            try:
+                await self.refresh_prices()
+            except Exception:  # noqa: BLE001
+                log.exception("price refresh failed: the last known prices stay")
+
+    # ------------------------------------------------------------ prices
+
+    async def refresh_prices(self) -> None:
+        """Each model's price from OpenCode's list, its first listed candidate; a new `prices`
+        row only when it changed. A model nothing lists keeps its last known price."""
+        if not self.refs:
+            return
+        listed = await asyncio.to_thread(self.read_prices)
+        if not listed:
+            log.info("no prices from OpenCode: keeping the last known ones")
+            return
+        for model, refs in self.refs.items():
+            ref = next((r for r in refs if r in listed), None)
+            if ref is None:
+                continue
+            price = {"source": ref, **price_of(listed[ref])}
+            known = self.prices.get(model)
+            if known and same_price(known[1], price):
+                if self.pool is not None and known[0] is not None:
+                    await self.pool.execute("UPDATE prices SET last_seen = now() WHERE id = $1", known[0])
+                continue
+            pid = None
+            if self.pool is not None:
+                pid = await self.pool.fetchval(
+                    """INSERT INTO prices (model, source, input, output, cache_read, cache_write, reasoning, tiers)
+                       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb) RETURNING id""",
+                    model, ref, price["input"], price["output"], price["cache_read"], price["cache_write"],
+                    price["reasoning"], json.dumps(price["tiers"]))
+            log.info("price for %s: %s (%s in, %s out per million)", model, ref, price["input"], price["output"])
+            self.prices[model] = (pid, price)
+
+    # ----------------------------------------------------------- requests
+
+    def finish(self, trace: Trace) -> dict[str, Any]:
+        """The row for a request that has ended, counted and buffered for the next write."""
+        t = trace
+        end = t.t_end or time.perf_counter()
+        total = (end - t.t0) * 1000
+        u = t.usage or {}
+        tokens_in = int(u.get("prompt_tokens") or 0) if t.usage else None
+        details = u.get("prompt_tokens_details") or {}
+        timings = t.timings or {}
+        cached = details.get("cached_tokens")
+        if cached is None and "cache_n" in timings:
+            cached = timings["cache_n"]
+        cached = int(cached or 0) if t.usage else None
+        embeddings = t.endpoint.endswith("embeddings")
+        out = None if embeddings or not t.usage else int(u.get("completion_tokens") or 0)
+        reasoning = None if out is None else int((u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0)
+
+        # Prefill and decode: the engine's own figures when it gives them, else the stream's.
+        lat = ((t.metrics or {}).get("request_latency") or {})
+        engine_wait = float(lat.get("queue_to_start_ms") or 0)
+        prefill = decode = None
+        if "ttft_ms" in lat or "start_to_first_token_ms" in lat:
+            prefill = max(0.0, float(lat.get("ttft_ms", lat.get("start_to_first_token_ms")) or 0) - engine_wait)
+            decode = float(lat.get("first_token_to_done_ms") or 0)
+        elif "prompt_ms" in timings:
+            prefill, decode = float(timings["prompt_ms"]), float(timings.get("predicted_ms") or 0)
+        elif t.t_sent is not None and t.t_done is not None:
+            if embeddings or not t.stream or t.t_first is None:
+                prefill, decode = (t.t_done - t.t_sent) * 1000, 0.0
+            else:
+                prefill, decode = (t.t_first - t.t_sent) * 1000, (t.t_done - t.t_first) * 1000
+        wait = t.wait_s * 1000 + engine_wait
+        load = t.load_s * 1000
+        network = max(0.0, total - wait - load - (prefill or 0) - (decode or 0))
+        prefill_tokens = ((t.metrics or {}).get("prefill") or {}).get("tokens") or timings.get("prompt_n")
+        if prefill_tokens is None and tokens_in is not None:
+            prefill_tokens = tokens_in - (cached or 0)
+        in_tps = prefill_tokens / (prefill / 1000) if prefill and prefill_tokens else None
+        out_tps = out / (decode / 1000) if out and decode else None
+
+        ok = 200 <= t.status < 400
+        if ok:
+            self.counts[t.model] = self.counts.get(t.model, 0) + 1
+            self.total += 1
+        price_id, price = self.prices.get(t.model, (None, None))
+        cost = cost_of(price, tokens_in or 0, cached or 0, out or 0, reasoning or 0) if ok and t.usage else None
+        month = buckets(t.at)["month"]
+        spent_cost = (cost or {}).get("cost_total", 0.0)
+        for key in (ALL, t.model):
+            since, usd = self.spent.get(key, (month, 0.0))
+            self.spent[key] = (month, (usd if since == month else 0.0) + spent_cost)
+        budget = next((b for b in self.budgets.values() if not b.get("model")), None)
+        mine = next((b for b in self.budgets.values() if b.get("model") == t.model), None)
+        used_all = self.spent[ALL][1]
+        machine = t.machine or {}
+        tokens = t.model_tokens or {}
+        row = {
+            "at": datetime.fromtimestamp(t.at).astimezone(), "model": t.model, "endpoint": t.endpoint,
+            "status": t.status, "stream": t.stream, "copy_port": t.copy_port, "loaded_fresh": t.loaded_fresh,
+            "tokens_in": tokens_in, "tokens_cached": cached, "tokens_out": out, "tokens_reasoning": reasoning,
+            "prefill_tokens": int(prefill_tokens) if prefill_tokens is not None else None,
+            "total_ms": total, "network_ms": network, "wait_ms": wait, "load_ms": load,
+            "prefill_ms": prefill, "decode_ms": decode, "in_tps": in_tps, "out_tps": out_tps,
+            "model_in_tps": _num(tokens.get("in_tps")), "model_out_tps": _num(tokens.get("out_tps")),
+            "global_in_tps": t.global_tokens[0] if t.global_tokens else None,
+            "global_out_tps": t.global_tokens[1] if t.global_tokens else None,
+            "model_concurrent": t.model_concurrent, "other_concurrent": t.other_concurrent,
+            "model_requests": self.counts.get(t.model, 0), "global_requests": self.total,
+            "price_id": price_id if cost else None,
+            **(cost or dict.fromkeys(("cost_input", "cost_cached", "cost_reasoning", "cost_output", "cost_total"))),
+            "budget_id": budget and budget["id"], "budget_used_usd": used_all,
+            "budget_pct": 100 * used_all / budget["usd"] if budget and budget["usd"] else None,
+            "model_budget_id": mine and mine["id"],
+            "model_budget_pct": 100 * self.spent[t.model][1] / mine["usd"] if mine and mine["usd"] else None,
+            "watts": _num((machine.get("watts") or {}).get("system_w")),
+            "dram_gbs": _num(((machine.get("dram") or {}).get("total") or {}).get("avg_gbs")),
+            "tflops": _num(tokens.get("global_tflops", tokens.get("tflops"))),
+            "gpu_util": _num((machine.get("gpu") or {}).get("active")) and 100 * machine["gpu"]["active"],
+            "mem_used_gb": t.mem_used_gb, "error": t.error,
+        }
+        self.buffer.append(row)
+        if len(self.buffer) > MAX_BUFFER:
+            del self.buffer[:len(self.buffer) - MAX_BUFFER]
+        if len(self.buffer) >= FLUSH_ROWS and self.pool is not None:
+            asyncio.get_running_loop().create_task(self._flush_quietly())
+        return row
+
+    async def _flush_quietly(self) -> None:
+        try:
+            await self.flush()
+        except Exception:  # noqa: BLE001
+            log.exception("stats flush failed: rows kept for the next one")
+
+    # -------------------------------------------------------------- writes
+
+    async def flush(self) -> int:
+        """Write the buffered rows and add them to the rollups, in one transaction."""
+        if self.pool is None:
+            return 0
+        async with self.lock:
+            rows, self.buffer = self.buffer, []
+            if not rows:
+                return 0
+            try:
+                async with self.pool.acquire() as c, c.transaction():
+                    cols = ", ".join(COLUMNS)
+                    marks = ", ".join(f"${i}" for i in range(1, len(COLUMNS) + 1))
+                    await c.executemany(f"INSERT INTO requests ({cols}) VALUES ({marks})",
+                                        [tuple(r[k] for k in COLUMNS) for r in rows])
+                    roll = rollup(rows)
+                    sets = ", ".join(f"{k} = rollups.{k} + EXCLUDED.{k}" for k in SUMS)
+                    keys = ("level", "bucket", "model", *SUMS, "max_concurrent")
+                    await c.executemany(
+                        f"""INSERT INTO rollups ({', '.join(keys)})
+                            VALUES ({', '.join(f'${i}' for i in range(1, len(keys) + 1))})
+                            ON CONFLICT (level, bucket, model) DO UPDATE SET {sets},
+                              max_concurrent = GREATEST(rollups.max_concurrent, EXCLUDED.max_concurrent)""",
+                        [tuple(v[k] for k in keys) for v in roll.values()])
+            except BaseException:
+                self.buffer[:0] = rows
+                raise
+            return len(rows)
+
+    # --------------------------------------------------------------- reads
+
+    async def aggregates(self, level: str, model: str = ALL, limit: int = 48,
+                         since: datetime | None = None) -> list[dict[str, Any]]:
+        if level not in LEVELS:
+            raise ValueError(f"level is one of {', '.join(LEVELS)}")
+        if self.pool is None:
+            rows = list(rollup(self.buffer).values())
+            rows = [r for r in rows if r["level"] == level and r["model"] == model]
+            rows.sort(key=lambda r: r["bucket"], reverse=True)
+        else:
+            await self.flush()
+            rows = [dict(r) for r in await self.pool.fetch(
+                """SELECT * FROM rollups WHERE level = $1 AND model = $2 AND ($3::timestamptz IS NULL OR bucket >= $3)
+                   ORDER BY bucket DESC LIMIT $4""", level, model, since, limit)]
+        budget = next((b for b in self.budgets.values() if not b.get("model") and model == ALL), None) or \
+            next((b for b in self.budgets.values() if b.get("model") == model), None)
+        return [derive(r, budget if level == "month" else None) for r in rows[:limit]]
+
+    async def recent(self, limit: int = 50, model: str | None = None) -> list[dict[str, Any]]:
+        if self.pool is None:
+            rows = [r for r in self.buffer if model is None or r["model"] == model][-limit:][::-1]
+        else:
+            await self.flush()
+            rows = [dict(r) for r in await self.pool.fetch(
+                "SELECT * FROM requests WHERE ($1::text IS NULL OR model = $1) ORDER BY id DESC LIMIT $2",
+                model, limit)]
+        return [_jsonable(r) for r in rows]
+
+    def budget_status(self) -> list[dict[str, Any]]:
+        month = buckets(time.time())["month"]
+        out = []
+        for name, b in self.budgets.items():
+            since, usd = self.spent.get(b.get("model") or ALL, (month, 0.0))
+            used = usd if since == month else 0.0
+            out.append({"name": name, "model": b.get("model"), "period": "month", "usd": b["usd"],
+                        "month": month.isoformat(), "used_usd": round(used, 6),
+                        "used_pct": round(100 * used / b["usd"], 4) if b["usd"] else None})
+        return out
+
+    def price_status(self) -> dict[str, Any]:
+        return {m: {"id": pid, **p} for m, (pid, p) in self.prices.items()}
+
+
+def rollup(rows: list[dict[str, Any]]) -> dict[tuple, dict[str, Any]]:
+    """The rows summed into each level's bucket, per model and for all."""
+    out: dict[tuple, dict[str, Any]] = {}
+    for r in rows:
+        ok = 200 <= r["status"] < 400
+        add = {
+            "requests": 1, "errors": 0 if ok else 1, "loads": 1 if r["loaded_fresh"] else 0,
+            "tokens_in": r["tokens_in"] or 0, "tokens_cached": r["tokens_cached"] or 0,
+            "tokens_out": r["tokens_out"] or 0, "tokens_reasoning": r["tokens_reasoning"] or 0,
+            "prefill_tokens": (r["prefill_tokens"] or 0) if r["prefill_ms"] else 0,
+            "decode_tokens": (r["tokens_out"] or 0) if r["decode_ms"] else 0,
+            **{k: r[k] or 0.0 for k in ("cost_input", "cost_cached", "cost_reasoning", "cost_output", "cost_total",
+                                         "total_ms", "network_ms", "wait_ms", "load_ms", "prefill_ms", "decode_ms")},
+            "watts_sum": r["watts"] or 0.0, "watts_n": 1 if r["watts"] is not None else 0,
+        }
+        conc = (r["model_concurrent"] or 0, (r["model_concurrent"] or 0) + (r["other_concurrent"] or 0))
+        for level, bucket in buckets(r["at"].timestamp()).items():
+            for model, c in ((r["model"], conc[0]), (ALL, conc[1])):
+                v = out.setdefault((level, bucket, model), {"level": level, "bucket": bucket, "model": model,
+                                                            **dict.fromkeys(SUMS, 0), "max_concurrent": 0})
+                for k, x in add.items():
+                    v[k] += x
+                v["max_concurrent"] = max(v["max_concurrent"], c)
+    return out
+
+
+def derive(r: dict[str, Any], budget: dict[str, Any] | None) -> dict[str, Any]:
+    """A rollup with its averages and speeds worked out."""
+    n = r["requests"] or 1
+    out = _jsonable(r)
+    for k in ("total_ms", "network_ms", "wait_ms", "load_ms", "prefill_ms", "decode_ms"):
+        out[f"avg_{k}"] = round(r[k] / n, 1)
+    out["in_tps"] = round(r["prefill_tokens"] / (r["prefill_ms"] / 1000), 1) if r["prefill_ms"] else None
+    out["out_tps"] = round(r["decode_tokens"] / (r["decode_ms"] / 1000), 1) if r["decode_ms"] else None
+    out["avg_watts"] = round(r["watts_sum"] / r["watts_n"], 1) if r["watts_n"] else None
+    out["cache_share"] = round(r["tokens_cached"] / r["tokens_in"], 4) if r["tokens_in"] else None
+    if budget:
+        out["budget_usd"] = budget["usd"]
+        out["budget_pct"] = round(100 * r["cost_total"] / budget["usd"], 4) if budget["usd"] else None
+    return out
+
+
+def _jsonable(r: dict[str, Any]) -> dict[str, Any]:
+    return {k: (v.astimezone().isoformat() if isinstance(v, datetime) else v) for k, v in r.items()}
+
+
+def config_dsn(stats: dict[str, Any]) -> str | None:
+    return os.environ.get("DEX_ROUTER_STATS_DSN") or stats.get("dsn")

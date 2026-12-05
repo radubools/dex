@@ -52,7 +52,9 @@ def upstream(log, port):
         body = json.loads(await request.body() or b"{}")
         if log["gate"] is not None:
             await log["gate"].wait()
-        return JSONResponse({"choices": [{"message": {"content": "hi"}}], "port": port, "model": body.get("model")})
+        return JSONResponse({"choices": [{"message": {"content": "hi"}}], "port": port, "model": body.get("model"),
+                             "usage": {"prompt_tokens": 10, "completion_tokens": 4},
+                             "timings": {"prompt_ms": 3, "predicted_ms": 8}})
 
     async def embed(request: Request):
         inputs = json.loads(await request.body())["input"]
