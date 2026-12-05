@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useFileFilter } from './FileFilter'
 import hljs from 'highlight.js/lib/common'
 import 'highlight.js/styles/github-dark.css'
 import { assetPageUrl, assetTableUrl, assetUrl, decideTodo, getTask, readAsset } from '../api'
@@ -245,11 +246,15 @@ export function FileGroups({
   label: (path: string) => string
   onOpen: (path: string) => void
 }) {
+  // Keywords match the name as shown, so a package's own directory never matches every file.
+  const { bar, shown, empty } = useFileFilter(files, label)
   const claimed = new Set<string>()
   return (
     <>
+      {bar}
+      {empty}
       {ASSET_GROUPS.map((group) => {
-        const members = files.filter((n) => !claimed.has(n) && group.test(n))
+        const members = shown.filter((n) => !claimed.has(n) && group.test(n))
         members.forEach((n) => claimed.add(n))
         if (members.length === 0) return null
         return (

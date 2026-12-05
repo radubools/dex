@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useState } from 'react'
 import { readAsset } from '../api'
+import { useFileFilter } from './FileFilter'
 import type { AssetEntry, AssetKind } from '../types'
 
 // Lazy, like the viewer itself: it carries the widget host and every viewer.
@@ -65,6 +66,13 @@ export function AssetExplorer({
 
   useEffect(refresh, [refresh, assets.length])
 
+  // Keywords match the name as shown, relative to the task's directory.
+  const shownName = useCallback(
+    (entry: AssetEntry) => (entry.name.startsWith(`${slug}/`) ? entry.name.slice(slug.length + 1) : entry.name),
+    [slug],
+  )
+  const { bar, shown, empty } = useFileFilter(entries, shownName)
+
   if (error) return <p className="error">{error}</p>
   if (entries.length === 0) return <p className="muted small">No files generated yet.</p>
 
@@ -73,7 +81,7 @@ export function AssetExplorer({
   const claimed = new Set<string>()
   const groups: { label: string; members: AssetEntry[] }[] = []
   for (const group of GROUPS) {
-    const members = entries.filter((entry) => {
+    const members = shown.filter((entry) => {
       if (claimed.has(entry.name) || !group.kinds.includes(entry.kind)) return false
       if (group.match && !group.match.test(entry.name)) return false
       claimed.add(entry.name)
@@ -93,6 +101,8 @@ export function AssetExplorer({
       <Suspense fallback={null}>
         <WidgetSlideshow paths={entries.map((e) => e.name)} label={label} />
       </Suspense>
+      {bar}
+      {empty}
       {groups.map((group) => (
         <div className="explorer-group" key={group.label}>
           <div className="explorer-label">{group.label}</div>

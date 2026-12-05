@@ -63,7 +63,7 @@ async function open(page: Page, file: string, also?: () => Promise<unknown>) {
   await page.goto('/?project=alpha&thread=t1')
   await page.locator('.task-chip', { hasText: 'Build the data' }).first().click()
   await page.getByRole('button', { name: /^Files/ }).click()
-  await page.locator('.asset-row', { hasText: file }).click()
+  if (file) await page.locator('.asset-row', { hasText: file }).click()
 }
 
 const first = (page: Page) => page.locator('.table-view tbody tr').first().locator('td').nth(1)
@@ -158,4 +158,29 @@ test('an html file renders in a sandboxed frame, with its scripts', async ({ pag
   const frame = page.locator('iframe.source-frame')
   await expect(frame).toHaveAttribute('sandbox', 'allow-scripts allow-popups')
   await expect(page.frameLocator('iframe.source-frame').locator('#x')).toHaveText('Ran')
+})
+
+test('the files filter by keywords and by type', async ({ page }) => {
+  await open(page, '')
+  const rows = page.locator('.asset-row')
+  await expect(rows).toHaveCount(5)
+  const type = page.getByLabel('File type')
+  await expect(type.locator('option')).toHaveText(['All types (5)', '.json (2)', '.html (1)', '.jsonl (1)', '.xlsx (1)'])
+
+  await type.selectOption('json')
+  await expect(rows).toHaveCount(2)
+  await expect(page.getByText('2 of 5')).toBeVisible()
+
+  await page.getByLabel('Filter files by keywords').fill('PLAIN')
+  await expect(rows).toHaveCount(1)
+  await expect(rows).toContainText('plain.json')
+
+  await type.selectOption('*')
+  await page.getByLabel('Filter files by keywords').fill('json i')     // every word, anywhere in the name
+  await expect(rows).toHaveCount(2)                                    // list.json and plain.json, not rows.jsonl
+
+  await page.getByLabel('Filter files by keywords').fill('nothing here')
+  await expect(page.getByText('No files match.')).toBeVisible()
+  await page.getByRole('button', { name: 'Clear' }).click()
+  await expect(rows).toHaveCount(5)
 })
