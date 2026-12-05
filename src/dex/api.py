@@ -943,12 +943,18 @@ def create_app(config: Config = CONFIG) -> FastAPI:
     @app.get("/api/dag", dependencies=guard)
     async def task_graph(
         project: str | None = Query(default=None),
+        since: float | None = Query(default=None, description="epoch seconds: the tasks created from then"),
+        until: float | None = Query(default=None, description="epoch seconds: ... until then (default now)"),
         access: Access = Depends(access_dep),
     ) -> dict[str, Any]:
-        """The active task graph of a project: tasks and what waits on what (deps.py)."""
+        """A project's task graph: tasks and what waits on what (deps.py).
+
+        Without `since`, the active part; with it, the tasks created in that window.
+        """
         name = await resolve_project(project)
         access.check(name)
-        return {"project": name, **await tasks.graph.store.graph(name)}
+        graph = await tasks.graph.store.graph(name, since=since, until=until)
+        return {"project": name, "since": since, "until": until, **graph}
 
     @app.get("/api/feed", dependencies=guard)
     async def feed(
@@ -1337,6 +1343,13 @@ def create_app(config: Config = CONFIG) -> FastAPI:
         if not task:
             raise HTTPException(404, "no such task")
         return {"task": tasks.merge_live(task).to_json(config.assets_dir)}
+
+    @app.get("/api/tasks/{task_id}/family", dependencies=task_guard)
+    async def task_family(task_id: str) -> dict[str, Any]:
+        """The graph of every task joined to this one: what started it, what it started, every attempt."""
+        if not await tasks.tasks.get(task_id):
+            raise HTTPException(404, "no such task")
+        return {"taskId": task_id, **await tasks.graph.store.family(task_id)}
 
     @app.post("/api/tasks/{task_id}/resume", dependencies=task_run_guard)
     async def resume_task(
@@ -2126,16 +2139,22 @@ def create_app(config: Config = CONFIG) -> FastAPI:
     # ---------------------------------------------------------------- events
 
     @app.get("/api/tasks/{task_id}/events", dependencies=task_guard)
-    async def task_events(task_id: str, limit: int = Query(default=2000, le=10_000)) -> dict[str, Any]:
-        """Everything one task did, however long ago.
+    async def task_events(
+        task_id: str,
+        limit: int = Query(default=5000, ge=1, le=20_000),
+        before: int | None = Query(default=None, description="page back: events before this seq"),
+    ) -> dict[str, Any]:
+        """Everything one task did, however long ago, a page at a time.
 
         The live stream replays only the most recent events across every task —
         a few thousand — which after a busy day reaches back minutes, not days.
         A task opened from last week had a blank Activity tab, not because its
-        events were gone but because nothing ever asked for them.
+        events were gone but because nothing ever asked for them. Then a long
+        task showed only its last 2,000: `more` says there is a page before
+        this one, asked for with `before` set to this page's first seq.
         """
-        events = await bus.history(task_id=task_id, after_seq=0, limit=limit)
-        return {"taskId": task_id, "events": [e.to_json() for e in events]}
+        events, more = await bus.task_history(task_id, before_seq=before, limit=limit)
+        return {"taskId": task_id, "events": [e.to_json() for e in events], "more": more}
 
     @app.get("/api/events", dependencies=guard)
     async def events(

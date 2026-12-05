@@ -28,7 +28,7 @@ import { TaskPanel } from './components/TaskPanel'
 import { TaskGraph } from './components/TaskGraph'
 import { NotificationsButton, useNotifications, type Notice } from './notifications'
 import type { ViewerTarget } from './components/Viewer'
-import { canGoBack, navState, record, type Overlay, type Place, type View } from './navigation'
+import { canGoBack, navState, placeFromUrl, record, type Overlay, type Place, type TaskTab, type View } from './navigation'
 import { useSplit, useViewport } from './split'
 
 // highlight.js (and, for markdown, mermaid) only load when something is opened.
@@ -126,8 +126,16 @@ export default function App() {
   /** The change-my-password form, opened from the settings menu. */
   const [showPassword, setShowPassword] = useState(false)
   const [planning, setPlanning] = useState(false)
-  const [activeTaskId, setActiveTaskId] = useState<string | null>(restored?.task ?? null)
-  const [viewing, setViewing] = useState<ViewerTarget | null>(restored?.viewing ?? null)
+  // The history entry's place on a reload; else what the URL says (a pasted link).
+  const fromUrl = useRef(placeFromUrl()).current
+  const [activeTaskId, setActiveTaskId] = useState<string | null>(restored ? restored.task : fromUrl.task)
+  // The task panel's tab, for the task it was chosen on: any other task opens on
+  // Activity, and a subtask opened from a Subtasks tab opens on its own. Part of
+  // the place, so back to a parent lands on the tab it was left on.
+  const [chosenTab, setChosenTab] = useState<{ task: string | null; tab: TaskTab }>(
+    restored ? { task: restored.task, tab: restored.taskTab ?? 'activity' } : { task: fromUrl.task, tab: fromUrl.taskTab })
+  const taskTab: TaskTab = chosenTab.task === activeTaskId ? chosenTab.tab : 'activity'
+  const [viewing, setViewing] = useState<ViewerTarget | null>(restored ? restored.viewing : fromUrl.viewing)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [threadError, setThreadError] = useState<string | null>(null)
   const [showCosts, setShowCosts] = useState(restored?.overlay === 'costs')
@@ -237,9 +245,10 @@ export default function App() {
   const overlay: Overlay = showCosts ? 'costs' : showGuide ? 'guide' : showUsers ? 'users' : showSkills ? 'skills' : null
   useEffect(() => {
     if (!project) return
-    record({ project, thread: threadId, view, task: activeTaskId, viewing, overlay }, Date.now() < pushUntil.current)
+    record({ project, thread: threadId, view, task: activeTaskId, taskTab: activeTaskId ? taskTab : undefined, viewing, overlay },
+      Date.now() < pushUntil.current)
     pushUntil.current = 0
-  }, [project, threadId, view, activeTaskId, viewing, overlay])
+  }, [project, threadId, view, activeTaskId, taskTab, viewing, overlay])
 
   // Back and forward: the entry's place, restored as it was.
   useEffect(() => {
@@ -254,6 +263,7 @@ export default function App() {
       setThreadId(place.thread)
       setView(place.view)
       setActiveTaskId(place.task)
+      setChosenTab({ task: place.task, tab: place.taskTab ?? 'activity' })
       setViewing(place.viewing)
       setShowCosts(place.overlay === 'costs')
       setShowGuide(place.overlay === 'guide')
@@ -516,6 +526,17 @@ export default function App() {
     [go],
   )
 
+  /** The ✕ beside the bell: every side pane closed, back to the main view, as one step. */
+  const closeSides = () => {
+    go()
+    setActiveTaskId(null)
+    setViewing(null)
+    setShowCosts(false)
+    setShowGuide(false)
+    setShowUsers(false)
+    setShowSkills(false)
+  }
+
   /** On a phone a pane covers the page, so going anywhere else has to close it.
       Beside the page, on a wide screen, it can stay. */
   const leavePanes = () => {
@@ -640,7 +661,7 @@ export default function App() {
 
   return (
     <div
-      className={`app ${activeTask ? 'with-panel' : ''} ${
+      className={`app ${activeTask ? 'with-panel' : ''} ${sideOpen ? 'sides-open' : ''} ${
         viewing || showCosts || showGuide || showUsers || showSkills ? 'with-viewer' : ''
       }`}
       style={
@@ -810,6 +831,11 @@ export default function App() {
       </aside>
 
       {drawerOpen && <div className="scrim" onClick={() => setDrawerOpen(false)} />}
+      {sideOpen && (
+        <button className="icon-btn close-sides" onClick={closeSides} title="Close the side panes" aria-label="Close the side panes">
+          ✕
+        </button>
+      )}
       <NotificationsButton notices={notices} onOpen={openNotice} />
 
       <main className="main">
@@ -965,6 +991,16 @@ export default function App() {
           onOpen={openViewer}
           openPath={viewing?.kind === 'asset' ? viewing.path : undefined}
           onBack={() => back(() => setActiveTaskId(null))}
+          tab={taskTab}
+          onTab={(tab) => setChosenTab({ task: activeTask.task.id, tab })}
+          onOpenSubtask={(id) => {
+            // A step back returns from: that task, on its own Subtasks tab. One
+            // not in the task map yet is fetched by the effect that loads it.
+            go()
+            setChosenTab({ task: id, tab: 'subtasks' })
+            setActiveTaskId(id)
+            setViewing(null)
+          }}
           onQueued={(taskId, messages) => dispatch({ type: 'queued', taskId, messages })}
           onRouted={followRouted}
           onTasks={(tasks) => dispatch({ type: 'tasks', tasks })}

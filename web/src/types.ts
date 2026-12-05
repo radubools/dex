@@ -220,7 +220,7 @@ export type DexEvent = Base &
     | { type: 'question_answered'; id: string; answer: string; auto?: boolean; reuse?: boolean }
     | { type: 'approval'; id: string; tool: string; title: string; input: Record<string, string>; auto?: boolean }
     | { type: 'approval_resolved'; id: string; decision: string; auto?: boolean }
-    | { type: 'result'; ok: boolean; durationMs: number; turns: number; costUsd: number; summary: string }
+    | { type: 'result'; ok: boolean; durationMs: number; turns: number; costUsd: number; summary: string; links?: Record<string, string> }
     | { type: 'error'; message: string; fatal?: boolean }
     | { type: 'thread_busy'; threadId: string; busy: boolean }
   )
@@ -633,5 +633,5 @@ export type TaskGraphNode = {
 export type TaskGraph = {
   project: string
   nodes: TaskGraphNode[]
-  edges: { from: string; to: string; kind: 'started' | 'continued' | 'waited' | 'planned' }[]
+  edges: { from: string; to: string; kind: 'started' | 'continued' | 'waited' | 'planned' | 'attempt' }[]
 }

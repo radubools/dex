@@ -45,6 +45,8 @@ from .models import Event, Task, TaskState
 from . import local_sources, skills, surveyor, widgets
 from .changes import describe, file_lines, files_section, is_code, is_work
 from .sql import ReadOnlyPool, check, readonly_dsn
+from .steps import step_title
+from .summary_links import summary_links
 from .threads import ThreadMessage
 from .permissions import PermissionPolicy
 from .prompts import (
@@ -1597,6 +1599,20 @@ class TaskRunner:
             found.append((path, file_lines(path)))
         return found
 
+    def _summary_links(self, summary: str) -> dict[str, str]:
+        """Each file the summary mentions that exists, by its path from the assets root."""
+        try:
+            return summary_links(
+                summary,
+                task_dir=self.task_dir,
+                project_dir=self.config.project_dir(self.task.project),
+                assets_dir=self.config.assets_dir,
+                ideas_dir=self.config.ideas_dir,
+            )
+        except Exception:
+            log.exception("could not link the files %s's summary names", self.task.id)
+            return {}
+
     def _summary_files(self) -> str:
         """The closing summary's list of every file this run changed (changes.files_section)."""
         files = dict(self._changed_files)
@@ -2338,7 +2354,8 @@ class TaskRunner:
                     continue
                 if isinstance(block, ToolUseBlock):
                     self._note_skill(block.name, block.input)
-                    title = _tool_title(block.name, block.input)
+                    # A step's one line: what it does, its paths cut short (dex.steps).
+                    title = step_title(block.name, block.input, output_dir=str(self.task_dir), project=self.task.project)
                     self.task.activity = title
                     self.emit(
                         "tool",
@@ -2422,6 +2439,8 @@ class TaskRunner:
                 turns=message.num_turns,
                 costUsd=message.total_cost_usd,
                 summary=summary,
+                # The files it mentions that exist, for the panel to link (dex.summary_links).
+                links=self._summary_links(summary),
             )
             if message.is_error:
                 result = message.result or "agent reported an error"
@@ -2454,85 +2473,3 @@ def _trim_input(data: dict[str, Any], limit: int = 600) -> dict[str, Any]:
     return out
 
 
-def _line(value: Any, limit: int = 120) -> str:
-    """The first line of a value, short enough for a step's title."""
-    text = str(value or "").strip().splitlines()[0] if str(value or "").strip() else ""
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
-
-
-def _count(value: Any) -> int:
-    """How many items a list argument holds, even when it arrived as its repr."""
-    if isinstance(value, list):
-        return len(value)
-    import ast
-
-    parsed = None
-    for parse in (json.loads, ast.literal_eval):
-        try:
-            parsed = parse(value) if isinstance(value, str) else None
-            break
-        except (ValueError, SyntaxError):
-            continue
-    return len(parsed) if isinstance(parsed, list) else 1
-
-
-def _tool_title(name: str, data: dict[str, Any]) -> str:
-    """A step's one line in the task panel: what it is doing, in words.
-
-    The agent's own summary of the call comes first wherever it gave one (a
-    Bash `description`; Antigravity writes one for commands and file writes).
-    Otherwise it is said from the arguments: the file, the pattern, the
-    question, the query, never the bare tool name when its input says more.
-    """
-    if data.get("description"):
-        return _line(data["description"])
-    path = data.get("file_path") or data.get("path")
-    stem = Path(str(path)).name if path else ""
-    tool = name.split("__")[-1] if name.startswith("mcp__") else name
-    match tool:
-        case "Read":
-            return f"Read {stem}"
-        case "Write":
-            return f"Write {stem}"
-        case "Edit" | "MultiEdit":
-            return f"Edit {stem}"
-        case "Bash":
-            return _line(data.get("command") or "run command")
-        case "Glob" | "Grep":
-            where = f" in {stem}" if stem and name == "Grep" else ""
-            return _line(f"Search {data.get('pattern', '')}{where}")
-        case "WebFetch":
-            url = str(data.get("url") or "")
-            return _line(f"Fetch {url.split('://', 1)[-1]}" if url else "Fetch a page")
-        case "WebSearch":
-            return _line(f"Search the web: {data.get('query', '')}")
-        case "ToolSearch":
-            return "Load tools"
-        case "TaskStop":
-            return "Stop a background command"
-        case "ask_user":
-            return _line(f"Ask: {data.get('question', '')}")
-        case "log_idea":
-            return _line(f"Idea: {data.get('text', '')}")
-        case "add_todos":
-            n = _count(data.get("todos"))
-            return f"Add {n} todo{'s' if n != 1 else ''}"
-        case "query_database":
-            return _line(f"Query: {' '.join(str(data.get('sql', '')).split())}")
-        case "find_tasks":
-            return _line(f"Find tasks: {data.get('query', '')}")
-        case "start_task":
-            return _line(f"Start {data.get('title') or data.get('slug') or 'a task'}")
-        case "start_power_task":
-            return _line(f"Start a power task: {_line(data.get('brief'), 90)}")
-        case "continue_task":
-            return _line(f"Message {data.get('task', 'a task')}: {data.get('message', '')}")
-        case "wait_for_tasks":
-            n = _count(data.get("tasks"))
-            return f"Wait for {n} task{'s' if n != 1 else ''}"
-        case "task_status":
-            return "Check how tasks stand"
-        case "link_local_source":
-            return _line(f"Link {data.get('path', 'a directory')}")
-        case _:
-            return tool.replace("_", " ").capitalize() if name.startswith("mcp__") else name

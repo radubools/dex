@@ -1,12 +1,12 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  answerQuestion, cancelTask, decideTodo, getTask, getTaskMessages, prioritizeTask, readAsset,
+  answerQuestion, cancelTask, decideTodo, getFamily, getTask, getTaskMessages, prioritizeTask, readAsset,
   rerunTask, resolveApproval, resumeTask, sendTaskMessage,
 } from '../api'
 import { formatContextTokens } from '../contextTokens'
 import { WINDOW_S, formatRate, windowRates } from '../throughput'
 import { progressOf, type FeedItem, type TaskView } from '../store'
-import type { Routed, SourceAnchor, Task, TaskMessage, TaskState } from '../types'
+import type { Routed, SourceAnchor, Task, TaskGraph, TaskMessage, TaskState } from '../types'
 
 /** States in which the agent has not finished with this task. */
 const WORKING_STATES = new Set<TaskState>(['queued', 'running', 'awaiting_input', 'paused', 'blocked'])
@@ -16,11 +16,13 @@ import { MachineButton } from './MachineButton'
 import { Prose } from './Prose'
 import { AssetExplorer } from './AssetExplorer'
 import type { ViewerTarget } from './Viewer'
+import { hrefWith, type TaskTab } from '../navigation'
+import { FamilyGraph } from './TaskGraph'
 
 // Mermaid and marked are large; only a todo's spec needs them here.
 const Markdown = lazy(() => import('./Markdown').then((m) => ({ default: m.Markdown })))
 
-type Tab = 'activity' | 'files'
+type Tab = TaskTab
 
 /** Everything about one running or finished task. */
 export function TaskPanel({
@@ -32,8 +34,16 @@ export function TaskPanel({
   onQueued,
   onTasks,
   onRouted,
+  tab: shownTab,
+  onTab,
+  onOpenSubtask,
   embedded = false,
 }: {
+  /** The tab to show, when the app keeps it (it is part of the navigation history). */
+  tab?: Tab
+  onTab?: (tab: Tab) => void
+  /** A box of the Subtasks tab's graph: open that task, on its own Subtasks tab. */
+  onOpenSubtask?: (taskId: string) => void
   /** The message was other work, and dex took it to a thread or task. */
   onRouted?: (routed: Routed) => void
   view: TaskView
@@ -54,8 +64,32 @@ export function TaskPanel({
    */
   embedded?: boolean
 }) {
-  const [chosenTab, setTab] = useState<Tab>('activity')
-  const tab: Tab = embedded ? 'activity' : chosenTab
+  const [ownTab, setOwnTab] = useState<Tab>('activity')
+  const tab: Tab = embedded ? 'activity' : shownTab ?? ownTab
+  const setTab = (next: Tab) => (onTab ? onTab(next) : setOwnTab(next))
+  /** A file the summary names: the Files tab, with the file open in the viewer (one step back returns). */
+  const openFile = (path: string) => {
+    setTab('files')
+    onOpen({ kind: 'asset', path })
+  }
+  // What this task started: read when it opens, and again whenever the tab is
+  // shown and every so often while it is (its children's states move on).
+  const taskId = view.task.id
+  const [loadedFamily, setFamily] = useState<{ for: string; graph: TaskGraph } | null>(null)
+  const [subtasksError, setSubtasksError] = useState<string | null>(null)
+  const family = loadedFamily?.for === taskId ? loadedFamily.graph : null
+  // The tasks this one started itself, for the tab's count.
+  const started = family?.edges.filter((e) => e.from === taskId && e.kind === 'started').length ?? 0
+  useEffect(() => {
+    if (embedded) return
+    let live = true
+    const load = () => getFamily(taskId)
+      .then((g) => live && (setFamily({ for: taskId, graph: { project: '', nodes: g.nodes, edges: g.edges } }), setSubtasksError(null)))
+      .catch((e: Error) => live && setSubtasksError(e.message))
+    void load()
+    const timer = tab === 'subtasks' ? setInterval(load, 15_000) : undefined
+    return () => { live = false; if (timer) clearInterval(timer) }
+  }, [taskId, tab, embedded])
   const [busy, setBusy] = useState(false)
   const body = useRef<HTMLDivElement>(null)
   const feedBox = useRef<HTMLDivElement>(null)
@@ -91,10 +125,12 @@ export function TaskPanel({
     setScrollable(!!el && el.scrollHeight > el.clientHeight + 4)
   }, [])
   useLayoutEffect(() => {
-    // A proposal is there to be read, from the top of its spec.
-    stuck.current = task.approval !== 'pending'
+    // A proposal is there to be read, from the top of its spec; and only
+    // Activity follows its end: Files and Subtasks open at the top and stay
+    // wherever the reader puts them.
+    stuck.current = tab === 'activity' && task.approval !== 'pending'
     if (stuck.current) toEnd()
-    else if (body.current) body.current.scrollTop = 0
+    else if (body.current && tab !== 'subtasks') body.current.scrollTop = 0
   }, [task.id, tab, toEnd])
   useLayoutEffect(() => {
     if (stuck.current) toEnd()
@@ -262,11 +298,31 @@ export function TaskPanel({
         <button className={tab === 'files' ? 'on' : ''} onClick={() => setTab('files')}>
           Files{view.assets.length ? ` (${view.assets.length})` : ''}
         </button>
+        <button className={tab === 'subtasks' ? 'on' : ''} onClick={() => setTab('subtasks')}>
+          Subtasks{started ? ` (${started})` : ''}
+        </button>
       </nav>
       )}
 
       <div className={`panel-body${tab === 'activity' && scrollable ? ' with-jumps' : ''}`} ref={body} onScroll={tab === 'activity' ? onScroll : undefined}>
-        {tab === 'files' ? (
+        {tab === 'subtasks' ? (
+          <div className="subtask-family">
+            {subtasksError && <p className="error-note">{subtasksError}</p>}
+            {family === null && !subtasksError && <p className="muted small">Loading…</p>}
+            {family && family.nodes.length <= 1 && (
+              <p className="muted small">This task has no other attempts, and it was not started by a task and started none.</p>
+            )}
+            {family && family.nodes.length > 1 && (
+              <>
+                <p className="muted small">
+                  Every task joined to this one: what started it, what it started, at any depth, and each
+                  attempt with an arrow from the one before. This task is outlined; click another to open it.
+                </p>
+                <FamilyGraph graph={family} activeTaskId={taskId} onOpen={(id) => onOpenSubtask?.(id)} />
+              </>
+            )}
+          </div>
+        ) : tab === 'files' ? (
           <>
             {/* What went in, before what came out. A task planned from a
                 survey covers one part of the operator's own material, and
@@ -296,6 +352,11 @@ export function TaskPanel({
             {task.specPath && (
               <TaskSpec path={task.specPath} spawnedBy={task.spawnedBy} onOpenTask={onStarted} />
             )}
+            {/* What the task was given. A follow-up shows the message that
+                started it instead (echoed as its first notes), and a todo its spec. */}
+            {!task.specPath && task.problem && !view.feed.some((i) => i.kind === 'note' && i.id.startsWith(`${task.id}-note-`)) && (
+              <TaskBrief text={task.problem} />
+            )}
             {view.feed.length === 0 && (
               <p className="muted small">
                 {task.approval === 'pending'
@@ -306,7 +367,7 @@ export function TaskPanel({
               </p>
             )}
             {view.feed.map((item) => (
-              <FeedRow key={item.id} item={item} taskId={task.id} onOpen={onOpen} />
+              <FeedRow key={item.id} item={item} taskId={task.id} onOpen={onOpen} onFile={openFile} />
             ))}
             {task.error && <ErrorNote text={firstLine(task.error)} detail={task.error} />}
 
@@ -434,14 +495,29 @@ function TaskComposer({
   )
 }
 
+/** The address a summary's file link opens in a new tab: this task, on Files, with the file open. */
+const fileHref = (path: string) => hrefWith({ tab: 'files', file: path, package: null, source: null })
+
+/** A step's call as it was made: the command, or its input as name: value lines. */
+function rawCall(item: { name: string; title: string; input?: Record<string, unknown> }): string {
+  const input = item.input ?? {}
+  const command = input.command ?? input.cmd ?? input.CommandLine
+  if (command) return String(command)
+  const keys = Object.keys(input)
+  return keys.length ? keys.map((k) => `${k}: ${String(input[k])}`).join('\n') : item.name
+}
+
 function FeedRow({
   item,
   taskId,
   onOpen,
+  onFile,
 }: {
   item: FeedItem
   taskId: string
   onOpen: (target: ViewerTarget) => void
+  /** Opens a file of the task's in its Files tab (a path from the assets root). */
+  onFile?: (path: string) => void
 }) {
   switch (item.kind) {
     case 'text':
@@ -464,10 +540,16 @@ function FeedRow({
       )
 
     case 'tool':
+      // The server says the step in words (dex/steps.py); a click opens the call exactly as it was made.
       return (
         <div className={`feed-tool ${item.status}`}>
-          <span className="tool-dot" />
-          <span className="tool-title">{item.title}</span>
+          <details>
+            <summary title={item.title}>
+              <span className="tool-dot" />
+              <span className="tool-title">{item.title}</span>
+            </summary>
+            <pre className="tool-raw">{rawCall(item)}</pre>
+          </details>
           {item.status === 'error' && item.output && (
             <pre className="tool-out">{item.output.slice(0, 800)}</pre>
           )}
@@ -523,7 +605,7 @@ function FeedRow({
         <div className="feed-result">
           {item.ok ? 'Finished' : 'Ended with an error'} · {item.turns} turns
           {item.costUsd ? ` · $${item.costUsd.toFixed(4)}` : ''}
-          {item.summary && <Prose text={item.summary} />}
+          {item.summary && <Prose text={item.summary} links={item.links} onPath={onFile} hrefOf={fileHref} />}
         </div>
       )
 
@@ -666,6 +748,33 @@ function TaskSpec({
         <ErrorNote text="This todo has no SPEC.md." detail={`Not found: ${path}`} />
       ) : (
         <p className="muted small">Loading the spec…</p>
+      )}
+    </div>
+  )
+}
+
+/** Briefs longer than this open folded, with a "Show all". */
+const BRIEF_FOLD_CHARS = 700
+
+/**
+ * The input that started this task: its brief, as the agent received it, at the
+ * top of the activity. Long ones (a plan's brief can run to pages) open folded.
+ */
+function TaskBrief({ text }: { text: string }) {
+  const long = text.length > BRIEF_FOLD_CHARS || text.split('\n').length > 14
+  const [open, setOpen] = useState(false)
+  return (
+    <div className={`task-spec task-brief${long && !open ? ' folded' : ''}`}>
+      <div className="card-kind">Brief</div>
+      <div className="task-brief-body">
+        <Suspense fallback={<p className="muted small">{text.slice(0, BRIEF_FOLD_CHARS)}</p>}>
+          <Markdown source={text} />
+        </Suspense>
+      </div>
+      {long && (
+        <button className="ghost-btn small task-brief-toggle" onClick={() => setOpen(!open)}>
+          {open ? 'Show less' : 'Show all'}
+        </button>
       )}
     </div>
   )

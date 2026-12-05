@@ -38,6 +38,8 @@ DELTA_GROUP = 8
 DELTA_FLUSH_S = 0.25
 DELTA_TYPES = ("text_delta", "thinking_delta")
 TERMINAL_STATES = {"succeeded", "failed", "cancelled"}
+#: A task's events that say only what it is like now: its history keeps the latest of each.
+COLLAPSED = ("cost", "task_state", "machine", "package_sizes")
 
 
 class EventBus:
@@ -227,6 +229,42 @@ class EventBus:
             )
             for row in rows
         ]
+
+    async def task_history(self, task_id: str, before_seq: int | None = None,
+                           limit: int = 5000) -> tuple[list[Event], bool]:
+        """One page of a task's whole history, oldest first, and whether there is more before it.
+
+        The page is the `limit` events before `before_seq` (the newest when it
+        is None); the caller pages back with the first one's seq until there is
+        no more. Ticks that only say what a task is like *now* (`COLLAPSED`) are
+        each kept as their latest alone, and `asset` as the latest per path: a
+        long run wrote tens of thousands of cost and state ticks, and the UI
+        keeps only the last of them anyway.
+        """
+        rows = await self.db.pool.fetch(
+            """WITH kept AS (
+                   SELECT DISTINCT ON (type) seq FROM events
+                    WHERE task_id = $1 AND type = ANY($4::text[]) ORDER BY type, seq DESC),
+               assets AS (
+                   SELECT DISTINCT ON (data->>'path') seq FROM events
+                    WHERE task_id = $1 AND type = 'asset' ORDER BY data->>'path', seq DESC)
+               SELECT * FROM (
+                   SELECT seq, task_id, type, data, project, extract(epoch from ts)::float8 AS ts
+                     FROM events
+                    WHERE task_id = $1 AND ($2::bigint IS NULL OR seq < $2)
+                      AND (type <> ALL($4::text[]) AND type <> 'asset'
+                           OR seq IN (SELECT seq FROM kept) OR seq IN (SELECT seq FROM assets))
+                    ORDER BY seq DESC LIMIT $3 + 1
+               ) page ORDER BY seq""",
+            task_id, before_seq, limit, list(COLLAPSED),
+        )
+        more = len(rows) > limit
+        rows = rows[1:] if more else rows
+        return [
+            Event(type=row["type"], data=Database.load(row["data"]), task_id=row["task_id"],
+                  seq=row["seq"], ts=row["ts"], project=row["project"])
+            for row in rows
+        ], more
 
     async def subscribe(
         self,

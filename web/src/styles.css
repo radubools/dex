@@ -598,7 +598,17 @@ pre, code, .code-view, .md-code, .tool-out, .error-box, .diff-line code {
 .feed-tool.running .tool-dot { background: var(--accent); animation: pulse 1.1s ease-in-out infinite; }
 .feed-tool.ok .tool-dot { background: var(--add); }
 .feed-tool.error .tool-dot { background: var(--del); }
-.feed-tool .tool-title { color: var(--text); }
+.feed-tool .tool-title { color: var(--text); min-width: 0; overflow-wrap: anywhere; }
+/* A step is one line in words (steps.ts); a click opens the call as it was made. */
+.feed-tool > details { flex: 1 1 100%; min-width: 0; }
+.feed-tool > details > summary { display: flex; align-items: baseline; gap: 9px; cursor: pointer; list-style: none; min-width: 0; }
+.feed-tool > details > summary::-webkit-details-marker { display: none; }
+.feed-tool > details[open] > summary .tool-title { text-decoration: underline dotted var(--muted); }
+.tool-raw {
+  flex-basis: 100%; margin: 4px 0 2px 16px; padding: 8px 10px; max-height: 320px; overflow: auto;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text);
+  font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 
 .tool-out {
   flex-basis: 100%; margin: 4px 0 0; padding: 8px 10px; font-size: 12px;
@@ -666,6 +676,13 @@ pre, code, .code-view, .md-code, .tool-out, .error-box, .diff-line code {
   padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
   overflow-wrap: anywhere;
 }
+/* A task's brief (TaskPanel's TaskBrief): folded to a few lines until "Show all". */
+.task-brief.folded .task-brief-body {
+  max-height: 14em; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 70%, transparent);
+  mask-image: linear-gradient(to bottom, #000 70%, transparent);
+}
+.task-brief-toggle { align-self: flex-start; }
 .task-origin {
   align-self: flex-start; padding: 0; background: none; border: none;
   color: var(--muted); font-size: 12px; text-align: left;
@@ -2004,7 +2021,11 @@ td.clipped:hover { color: var(--accent); }
 .task-graph { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .task-graph-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; padding: 12px 16px 16px; }
 .task-graph-body > p { margin: 0; }
-.task-graph-filters { flex: none; display: flex; gap: 8px; }
+.task-graph-filters { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* ‹ the day shown › (TaskGraph's DayStepper). */
+.graph-days { display: flex; align-items: center; gap: 4px; }
+.graph-days .ghost-btn { min-width: 32px; }
+.graph-day { min-width: 9em; text-align: center; font-size: 13px; font-variant-numeric: tabular-nums; }
 .task-graph-filters .cost-filter-menu { z-index: 25; }
 .task-graph-canvas { display: flex; flex-direction: column; gap: 14px; }
 .task-graph-group { flex: none; overflow-x: auto; padding-bottom: 12px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); }
@@ -2023,6 +2044,10 @@ td.clipped:hover { color: var(--accent); }
   background: #26262c; color: #e5e7eb; font-size: 13px; text-align: center; cursor: pointer;
 }
 .graph-node b, .graph-node small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The task panel's Subtasks tab: the task's family, drawn as the task graph draws a group. */
+.subtask-family { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; }
+.subtask-family > p { margin: 0; }
+.family-graph .task-graph-group.alone > p { display: none; }
 .graph-node small { font-size: 11px; opacity: 0.8; }
 .graph-node:hover { filter: brightness(1.25); }
 .graph-node.open { outline: 3px solid #fbbf24; outline-offset: -1px; }
@@ -2103,6 +2128,12 @@ td.clipped:hover { color: var(--accent); }
 }
 /* And for the notifications button, in the top-right corner of everything. */
 .panel-head, .viewer-bar { padding-right: 52px; }
+/* The ✕ that closes every side pane, just left of the bell, while one is open. */
+.close-sides {
+  position: fixed; z-index: 40; top: max(10px, env(safe-area-inset-top)); right: 52px;
+  margin: 0; min-width: 40px; min-height: 40px;
+}
+.app.sides-open .panel-head, .app.sides-open .viewer-bar { padding-right: 98px; }
 @media (max-width: 999px) {
   /* Even on both sides, so the title stays centred on the page. */
   .topbar { padding-left: 56px; padding-right: 56px; }
@@ -2131,3 +2162,8 @@ td.clipped:hover { color: var(--accent); }
 .cost-sort { all: unset; cursor: pointer; }
 .cost-sort.on { color: var(--text, #e5e7eb); font-weight: 600; }
 .cost-sort.on::after { content: ' ↓'; }
+
+/* A file a task's summary names (dex/summary_links.py): opens it in the task's Files tab. */
+.prose-md a.file-link { color: var(--accent); text-decoration: underline dotted; text-underline-offset: 2px; cursor: pointer; }
+.prose-md a.file-link:hover { text-decoration-style: solid; }
+.prose-md a.file-link code { color: inherit; }

@@ -31,6 +31,18 @@ const messages: Record<string, unknown[]> = {
 /** The task graph's nodes (none unless a test sets them). */
 let dag: unknown[] = []
 let dagEdges: unknown[] = []
+/** The task task-a started (its Subtasks tab), and the windows the graph asked for. */
+const child = { ...task, id: 'task-b', title: 'Paint the widget', slug: 'paint', state: 'failed', threadId: 't1' }
+let dagAsked: URLSearchParams[] = []
+/** task-a's family: the task that started it, the one it started, and that one's second attempt. */
+const fnode = (id: string, title: string, state: string, attempt = 1) =>
+  ({ kind: 'task', id, chain: id, title, state, attempt, threadId: 't1', threadTitle: 'Widgets', createdAt: now, finishedAt: null })
+const family = {
+  nodes: [fnode('task-p', 'Plan the widgets', 'succeeded'), fnode('task-a', 'Build the widget', 'succeeded'),
+    fnode('task-b', 'Paint the widget', 'failed'), fnode('task-b2', 'Paint the widget', 'running', 2)],
+  edges: [{ from: 'task-p', to: 'task-a', kind: 'started' }, { from: 'task-a', to: 'task-b', kind: 'started' },
+    { from: 'task-b', to: 'task-b2', kind: 'attempt' }],
+}
 /** Someone signed in who may manage users, which shows Skills and Users. */
 let admin = false
 
@@ -54,6 +66,10 @@ function answer(url: URL): unknown {
   if (p === '/api/tasks/task-a') return { task }
   if (p === '/api/tasks/task-a/events') return { taskId: 'task-a', events: [] }
   if (p === '/api/tasks/task-a/messages') return { messages: [] }
+  if (/^\/api\/tasks\/task-[ab]\/family$/.test(p)) return { taskId: p.split('/')[3], ...family }
+  if (p === '/api/tasks/task-b') return { task: child }
+  if (p === '/api/tasks/task-b/events') return { taskId: 'task-b', events: [], more: false }
+  if (p === '/api/tasks/task-b/messages') return { messages: [] }
   if (p === '/api/projects') return { projects: [project('alpha', 'Alpha'), project('beta', 'Beta')], default: 'alpha' }
   if (p === '/api/threads') return { threads: THREADS[q.get('project') ?? 'alpha'] ?? [] }
   const t = /^\/api\/threads\/(t\d)$/.exec(p)
@@ -63,7 +79,10 @@ function answer(url: URL): unknown {
   }
   if (p === '/api/packages') return { packages: admin ? [{ slug: 'widget', displayName: 'Widget', files: 1, path: 'alpha/widget', tags: [], taskId: null, lastActivity: null }] : [] }
   if (p === '/api/feed') return { project: 'alpha', projects: ['alpha'], topics: [] }
-  if (p === '/api/dag') return { project: 'alpha', nodes: dag, edges: dagEdges }
+  if (p === '/api/dag') {
+    dagAsked.push(q)
+    return { project: 'alpha', nodes: dag, edges: dagEdges }
+  }
   if (/^\/api\/projects\/[^/]+\/skills$/.test(p)) return { skills: [] }
   if (/\/guide$/.test(p)) return { project: project('alpha', 'Alpha'), path: 'AGENTS.md', text: '# Alpha guide' }
   if (p === '/api/assets') {
@@ -374,4 +393,73 @@ test('more than ten tasks from one request are a block with one arrow', async ({
     dag = []
     dagEdges = []
   }
+})
+
+test('the Subtasks tab draws the whole family; a box opens that task on its Subtasks tab, and back returns', async ({ page }) => {
+  await open(page)
+  await page.locator('.task-chip', { hasText: 'Build the widget' }).first().click()
+  await at(page, { task: 'Build the widget' })
+  const tab = page.locator('.task-panel .tabs button.on')
+  await expect(tab).toHaveText('Activity')
+  await page.locator('.task-panel .tabs button', { hasText: 'Subtasks' }).click()
+  await expect(tab).toHaveText('Subtasks (1)')
+  const boxes = page.locator('.subtask-family .graph-node')
+  // Every depth, up and down, and both of the child's attempts.
+  await expect(boxes).toHaveCount(4)
+  await expect(page.locator('.subtask-family .graph-node.open')).toContainText('Build the widget')
+  await expect(page.locator('.subtask-family .task-graph-label', { hasText: 'next attempt' })).toHaveCount(1)
+  await expect(page.locator('.subtask-family .task-graph-label', { hasText: 'started' })).toHaveCount(2)
+  await page.locator('.subtask-family .graph-node', { hasText: 'Paint the widget' }).filter({ hasText: 'failed' }).click()
+  await at(page, { task: 'Paint the widget' })
+  await expect(tab).toHaveText('Subtasks')
+  await expect(page.locator('.subtask-family .graph-node.open')).toContainText('failed')
+  // Its other tabs are a click away, and back returns to the parent on its Subtasks tab.
+  await page.locator('.task-panel .tabs button', { hasText: 'Activity' }).click()
+  await expect(tab).toHaveText('Activity')
+  await page.locator('.task-panel .back-btn').click()
+  await at(page, { task: 'Build the widget' })
+  await expect(tab).toHaveText('Subtasks (1)')
+  await page.goForward()
+  await at(page, { task: 'Paint the widget' })
+  await page.goBack()
+  await at(page, { task: 'Build the widget' })
+  await expect(tab).toHaveText('Subtasks (1)')
+})
+
+test('the ✕ beside the bell closes every side pane at once, as one step', async ({ page }) => {
+  await open(page)
+  await expect(page.locator('.close-sides')).toHaveCount(0)
+  await page.locator('.task-chip', { hasText: 'Build the widget' }).first().click()
+  await page.locator('.task-panel .tabs button', { hasText: 'Files' }).click()
+  await page.locator('.asset-row', { hasText: 'notes.md' }).click()
+  await at(page, { task: 'Build the widget', pane: 'notes.md' })
+  await page.locator('.close-sides').click()
+  await at(page, { thread: 'Widgets', task: null, pane: null })
+  await expect(page.locator('.close-sides')).toHaveCount(0)
+  await page.goBack()
+  await at(page, { task: 'Build the widget', pane: 'notes.md' })
+})
+
+test('the graph shows a day at a time, and the arrows step a day back and forward', async ({ page }) => {
+  dagAsked = []
+  await open(page)
+  await page.getByRole('button', { name: 'Task graph', exact: true }).click()
+  const day = page.locator('.graph-day')
+  await expect(day).toHaveText('Last 24 hours')
+  await expect.poll(() => dagAsked.length).toBeGreaterThan(0)
+  const window = (q: URLSearchParams) => [Number(q.get('since')), Number(q.get('until'))]
+  const [since, until] = window(dagAsked[dagAsked.length - 1])
+  expect(until - since).toBe(86400)
+  expect(Math.abs(until - Date.now() / 1000)).toBeLessThan(120)
+  const after = page.getByRole('button', { name: 'The day after' })
+  await expect(after).toBeDisabled()
+  await page.getByRole('button', { name: 'The day before' }).click()
+  await expect(day).toHaveText('24–48 hours ago')
+  await expect.poll(() => window(dagAsked[dagAsked.length - 1])[1]).toBeLessThan(until - 86000)
+  await page.getByRole('button', { name: 'The day before' }).click()
+  await expect(page.getByRole('button', { name: 'Today' })).toBeVisible()
+  await after.click()
+  await after.click()
+  await expect(day).toHaveText('Last 24 hours')
+  await expect(after).toBeDisabled()
 })

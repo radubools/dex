@@ -4,9 +4,10 @@ import { getTaskGraph } from '../api'
 import type { TaskGraph as Graph, TaskGraphNode } from '../types'
 
 /**
- * The live task graph of a project (design/18_task_dependencies.md): every
- * task that is queued, running, waiting or blocked, the finished ones joined
- * to them, and an arrow from each task to the ones it waits on. Each request
+ * A project's task graph (design/18_task_dependencies.md), one day at a time:
+ * the tasks spawned in the last 24 hours to begin with, and ‹ › step back and
+ * forward a day, each step fetching exactly the tasks created in that day,
+ * whatever their state, with an arrow from each task to the ones it waits on. Each request
  * whose plan started tasks stands at the head of them, an arrow to each. Each group of
  * connected tasks is its own diagram, drawn left to right (the task that asked
  * on the left, what it asked for to its right, in columns of at most ten); the
@@ -21,6 +22,33 @@ import type { TaskGraph as Graph, TaskGraphNode } from '../types'
 // the last reported change, and a slow poll in case the stream is down.
 const SETTLE_MS = 400
 const FALLBACK_MS = 30_000
+const DAY_S = 24 * 3600
+
+/** The window `back` days before the last 24 hours (0: the last 24 hours), in epoch seconds. */
+const windowOf = (back: number) => {
+  const until = Math.floor(Date.now() / 1000) - back * DAY_S
+  return { since: until - DAY_S, until }
+}
+
+const when = (s: number) =>
+  new Date(s * 1000).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+
+/** ‹ the day before · what day this is · the day after ›. */
+function DayStepper({ back, onChange }: { back: number; onChange: (back: number) => void }) {
+  const { since, until } = windowOf(back)
+  return (
+    <div className="graph-days" role="group" aria-label="Which day">
+      <button className="ghost-btn small" onClick={() => onChange(back + 1)} title="The day before" aria-label="The day before">‹</button>
+      <span className="graph-day" title={`${when(since)} – ${when(until)}`}>
+        {back === 0 ? 'Last 24 hours' : back === 1 ? '24–48 hours ago' : `${when(since)} – ${when(until)}`}
+      </span>
+      <button className="ghost-btn small" disabled={back === 0} onClick={() => onChange(back - 1)} title="The day after" aria-label="The day after">›</button>
+      {back > 1 && (
+        <button className="ghost-btn small" onClick={() => onChange(0)} title="Back to the last 24 hours">Today</button>
+      )}
+    </div>
+  )
+}
 
 const STATE_LABEL: Record<string, string> = {
   todo: 'todo', queued: 'queued', running: 'running', awaiting_input: 'waiting on you',
@@ -99,7 +127,15 @@ function curve(points: Point[]): string {
   return `${path} L${end.x} ${end.y}`
 }
 
-function layout(g: Graph, group: Group): Board {
+/** What an arrow says: in a family, a start is "started" (the task graph reads it as the starter waiting). */
+const labelOf = (kind: Graph['edges'][number]['kind'], family: boolean) =>
+  kind === 'continued' ? 'asked for a change'
+    : kind === 'planned' ? 'planned'
+    : kind === 'attempt' ? 'next attempt'
+    : family && kind === 'started' ? 'started'
+    : 'waits on'
+
+function layout(g: Graph, group: Group, family = false): Board {
   const at = (i: number) => g.nodes[i]
   const key = at(group.nodes[0]).id
   // Tasks on their own stack in one column, in the order given.
@@ -162,8 +198,8 @@ function layout(g: Graph, group: Group): Board {
     return {
       key: `${e.from}-${e.to}`,
       path: curve(points),
-      dashed: e.kind === 'continued',
-      label: e.kind === 'continued' ? 'asked for a change' : e.kind === 'planned' ? 'planned' : 'waits on',
+      dashed: e.kind === 'continued' || e.kind === 'attempt',
+      label: labelOf(e.kind, family),
       at: { x, y },
     }
   })
@@ -276,6 +312,74 @@ function StatusFilter({ graph, chosen, onChange }: {
   )
 }
 
+/** The width of a column, as it changes (a side pane opening or closing, a divider dragged). */
+function useRoom() {
+  const host = useRef<HTMLDivElement>(null)
+  const [room, setRoom] = useState(0)
+  useLayoutEffect(() => {
+    const el = host.current
+    if (!el) return
+    setRoom(el.clientWidth)
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => setRoom(el.clientWidth))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  return [host, room] as const
+}
+
+/** One scale for every diagram: the one that fits the widest; past what can be read, the widest scrolls sideways. */
+const fit = (boards: Board[], room: number) =>
+  room > 4 ? Math.max(MIN_SCALE, Math.min(1, (room - 4) / Math.max(1, ...boards.map((b) => b.width)))) : 1
+
+/**
+ * A task's family (the task panel's Subtasks tab): every task joined to it at
+ * any depth, by what started what and by attempts, each attempt a box of its
+ * own with an arrow from the one before. Drawn as the task graph draws a
+ * group, with the open task outlined and scrolled into view; a click on
+ * another box opens that task.
+ */
+export function FamilyGraph({ graph, activeTaskId, onOpen }: {
+  graph: Graph
+  activeTaskId: string
+  onOpen: (id: string) => void
+}) {
+  const [host, room] = useRoom()
+  const boards = useMemo(() => groups(graph).map((group) => layout(graph, group, true)), [graph])
+  const scale = fit(boards, room)
+  const openRef = useRef(onOpen)
+  openRef.current = onOpen
+  const open = useCallback((node: TaskGraphNode) => {
+    if (node.id !== activeTaskId) openRef.current(node.id)
+  }, [activeTaskId])
+
+  // The open task in view: its group scrolled sideways, the pane up or down.
+  // Set directly, as the activity's scroller is (scrollIntoView would move the app shell too).
+  useLayoutEffect(() => {
+    const el = host.current?.querySelector<HTMLElement>('.graph-node.open')
+    if (!el) return
+    const box = el.getBoundingClientRect()
+    const group = el.closest<HTMLElement>('.task-graph-group')
+    if (group) {
+      const g = group.getBoundingClientRect()
+      group.scrollLeft += box.left - g.left - (group.clientWidth - box.width) / 2
+    }
+    const pane = el.closest<HTMLElement>('.panel-body')
+    if (pane) {
+      const p = pane.getBoundingClientRect()
+      if (box.top < p.top || box.bottom > p.bottom) pane.scrollTop += box.top - p.top - (pane.clientHeight - box.height) / 2
+    }
+  }, [boards, scale, activeTaskId, host])
+
+  return (
+    <div ref={host} className="task-graph-canvas family-graph">
+      {boards.map((board) => (
+        <GroupBoard key={board.key} board={board} scale={scale} activeTaskId={activeTaskId} onOpen={open} />
+      ))}
+    </div>
+  )
+}
+
 export function TaskGraph({
   project,
   changes = 0,
@@ -294,9 +398,10 @@ export function TaskGraph({
 }) {
   const [graph, setGraph] = useState<Graph | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** How many days back from the last 24 hours (0: the last 24 hours). */
+  const [back, setBack] = useState(0)
   const [states, setStates] = useState<string[]>([])
-  const host = useRef<HTMLDivElement>(null)
-  const [room, setRoom] = useState(0)
+  const [host, room] = useRoom()
   // The parent's handler changes on every render of the app (which re-renders
   // on every streamed event); read it at click time instead of redrawing for it.
   const openTask = useRef(onOpenTask)
@@ -309,15 +414,17 @@ export function TaskGraph({
   const load = useRef<() => void>(() => {})
   useEffect(() => {
     let live = true
+    // The window is worked out at each fetch, so the last 24 hours move with the clock.
     load.current = () => {
-      getTaskGraph(project)
+      getTaskGraph(project, windowOf(back))
         .then((g) => live && (setGraph(g), setError(null)))
         .catch((e: Error) => live && setError(e.message))
     }
+    setGraph(null)
     load.current()
     const timer = setInterval(() => load.current(), FALLBACK_MS)
     return () => { live = false; clearInterval(timer) }
-  }, [project])
+  }, [project, back])
   useEffect(() => {
     if (!changes) return
     const t = setTimeout(() => load.current(), SETTLE_MS)
@@ -337,22 +444,9 @@ export function TaskGraph({
     else openTask.current(node)
   }, [])
 
-  // The column's width (it changes as the side panel opens or closes).
-  useLayoutEffect(() => {
-    const el = host.current
-    if (!el) return
-    setRoom(el.clientWidth)
-    if (typeof ResizeObserver === 'undefined') return
-    const ro = new ResizeObserver(() => setRoom(el.clientWidth))
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-
   // One scale for every diagram (the one that fits the widest in the column),
-  // so a small group is not blown up to the full width. Past what can be read
-  // the widest scrolls sideways instead.
-  const widest = Math.max(1, ...boards.map((b) => b.width))
-  const scale = room > 4 ? Math.max(MIN_SCALE, Math.min(1, (room - 4) / widest)) : 1
+  // so a small group is not blown up to the full width.
+  const scale = fit(boards, room)
 
   const ids = new Set(shown?.nodes.map((n) => n.id))
   const requests = shown?.nodes.filter((n) => n.kind === 'request').length ?? 0
@@ -361,11 +455,12 @@ export function TaskGraph({
   return (
     <section className="task-graph" aria-label="Task graph">
       <div className="task-graph-body">
-        {graph && graph.nodes.length > 0 && (
-          <div className="task-graph-filters">
+        <div className="task-graph-filters">
+          <DayStepper back={back} onChange={setBack} />
+          {graph && graph.nodes.length > 0 && (
             <StatusFilter graph={graph} chosen={states} onChange={setStates} />
-          </div>
-        )}
+          )}
+        </div>
         {graph && (
           <p className="muted small">
             {tasks} task{tasks === 1 ? '' : 's'}{requests ? ` from ${requests} request${requests === 1 ? '' : 's'}` : ''}, {edges} dependenc{edges === 1 ? 'y' : 'ies'}. Click a task to open it beside the graph, or a request to open its thread.
@@ -373,7 +468,7 @@ export function TaskGraph({
         )}
         {error && <p className="error-note">{error}</p>}
         {graph && !graph.nodes.length && (
-          <p className="muted">Nothing is running or waiting in this project.</p>
+          <p className="muted">No tasks were started in this project in this day.</p>
         )}
         {graph && graph.nodes.length > 0 && !shown?.nodes.length && (
           <p className="muted">No tasks with this status.</p>
@@ -385,7 +480,8 @@ export function TaskGraph({
           ))}
         </div>
         <p className="muted small">
-          Each group of connected tasks is drawn left to right, newest group first: a
+          The tasks started in the day shown, whatever became of them; ‹ and › step
+          a day back or forward. Each group of connected tasks is drawn left to right, newest group first: a
           request (rounded) points to the tasks its plan started, and an arrow runs
           right from a task to the tasks it waits on. More than ten are one framed
           block, in columns of ten, with one arrow to it. A task

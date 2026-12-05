@@ -937,8 +937,14 @@ class DepStore:
             f"SELECT {TASK_COLUMNS} FROM tasks WHERE state = 'blocked' AND NOT held ORDER BY seq")
         return [task_from_row(r) for r in rows]
 
-    async def graph(self, project: str | None, recent_s: float = 6 * 3600) -> dict[str, Any]:
+    async def graph(self, project: str | None, recent_s: float = 6 * 3600,
+                    since: float | None = None, until: float | None = None) -> dict[str, Any]:
         """The active part of the task graph: nodes and the edges between them.
+
+        With `since` (epoch seconds, and `until`, default now) it is a window
+        instead: the chains with an attempt created in [since, until), whatever
+        their state, the edges between them, and each request with those of its
+        chains. That is the graph's day view, stepped back a day at a time.
 
         A node is a task chain, shown by its latest attempt, or a request: the
         operator's message in a thread whose plan started tasks, with a
@@ -975,18 +981,23 @@ class DepStore:
                 edges[(a, b)] = e["kind"]
         active = {"queued", "running", "awaiting_input", "paused", "blocked"}
         now = time.time()
-        keep = {k for k, r in latest.items() if r["state"] in active}
-        linked = {k for pair in edges for k in pair}
-        for a, b in edges:
-            if a in keep or b in keep:
-                keep |= {a, b}
-        keep |= {k for k in linked if (latest[k]["finished_at"] or 0) > now - recent_s}
+        windowed = since is not None
+        if windowed:
+            end = until if until is not None else now
+            keep = {root_of[r["id"]] for r in rows if since <= (r["created_at"] or 0) < end}
+        else:
+            keep = {k for k, r in latest.items() if r["state"] in active}
+            linked = {k for pair in edges for k in pair}
+            for a, b in edges:
+                if a in keep or b in keep:
+                    keep |= {a, b}
+            keep |= {k for k in linked if (latest[k]["finished_at"] or 0) > now - recent_s}
         requests = await self._requests(project, root_of, {b for (_, b), kind in edges.items() if kind == "started"})
         request_nodes = []
         for req in requests:
-            chains = [k for k in req.pop("chains") if k in latest]
+            chains = [k for k in req.pop("chains") if k in latest and (not windowed or k in keep)]
             ended = max(((latest[k]["finished_at"] or 0) for k in chains), default=0)
-            if not chains or not (any(k in keep for k in chains) or ended > now - recent_s):
+            if not chains or not (windowed or any(k in keep for k in chains) or ended > now - recent_s):
                 continue
             keep |= set(chains)
             states = {latest[k]["state"] for k in chains}
@@ -1017,6 +1028,44 @@ class DepStore:
             "edges": planned + [{"from": ids[a], "to": ids[b], "kind": kind}
                                 for (a, b), kind in edges.items() if a in ids and b in ids],
         }
+
+    async def family(self, task_id: str, cap: int = 400) -> dict[str, Any]:
+        """Every task joined to this one, at any depth: what started it, what it started, and every attempt.
+
+        Two links join tasks: an attempt to the one before it (`parent_id`,
+        kind `attempt`), and a task to one it started (a `started` dependency).
+        The family is everything reachable over either, in either direction, so
+        a child's view shows the task that started it and that task's other
+        children too. Each attempt is its own node. Archived rows still join
+        the family but are left out of it; past `cap` tasks the oldest are dropped.
+        """
+        rows = await self.db.pool.fetch(
+            f"""WITH RECURSIVE links AS (
+                    SELECT parent_id AS a, id AS b FROM tasks WHERE parent_id IS NOT NULL
+                    UNION ALL SELECT task_id, depends_on FROM task_deps WHERE kind = 'started'),
+                both_ways AS (SELECT a, b FROM links UNION ALL SELECT b, a FROM links),
+                kin AS (SELECT $1::text AS id UNION SELECT w.b FROM both_ways w JOIN kin k ON w.a = k.id)
+                SELECT {TASK_COLUMNS},
+                       (SELECT th.title FROM threads th WHERE th.id = tasks.thread_id) AS thread_title
+                  FROM tasks
+                 WHERE id IN (SELECT id FROM kin) AND (state <> 'archived' OR id = $1)
+                 ORDER BY created_at DESC
+                 LIMIT $2""",
+            task_id, cap,
+        )
+        ids = {r["id"] for r in rows}
+        deps = await self.db.pool.fetch(
+            "SELECT task_id, depends_on FROM task_deps WHERE kind = 'started' AND task_id = ANY($1::text[])", list(ids))
+        edges = [{"from": r["parent_id"], "to": r["id"], "kind": "attempt"} for r in rows if r["parent_id"] in ids]
+        edges += [{"from": d["task_id"], "to": d["depends_on"], "kind": "started"} for d in deps if d["depends_on"] in ids]
+        nodes = [{
+            "kind": "task",
+            "id": r["id"], "chain": r["id"], "slug": r["slug"], "package": r["output_slug"] or r["slug"],
+            "title": r["title"], "state": r["state"], "activity": r["activity"],
+            "attempt": r["attempt"], "threadId": r["thread_id"], "threadTitle": r["thread_title"],
+            "costUsd": r["cost_usd"], "createdAt": r["created_at"], "finishedAt": r["finished_at"],
+        } for r in sorted(rows, key=lambda r: r["created_at"] or 0)]
+        return {"nodes": nodes, "edges": edges}
 
     async def _requests(self, project: str | None, root_of: dict[str, str], started: set[str]) -> list[dict[str, Any]]:
         """The operator's requests that started tasks, each with the chains its plan started.

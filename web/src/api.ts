@@ -175,8 +175,12 @@ export const reviewTopic = (slug: string, rating: 'again' | 'good' | 'easy', pro
   )
 
 /** The project's live task graph: what runs, what waits, and on what (design/18). */
-export const getTaskGraph = (project: string) =>
-  request<TaskGraph>(`/api/dag?project=${encodeURIComponent(project)}`)
+/** A project's task graph: the active part, or with `since` the tasks created in [since, until). */
+export const getTaskGraph = (project: string, window?: { since: number; until: number }) =>
+  request<TaskGraph>(
+    `/api/dag?project=${encodeURIComponent(project)}`
+      + (window ? `&since=${window.since}&until=${window.until}` : ''),
+  )
 
 export const getCosts = (period: string, granularity: string, group: string, projects: string[] = [], offset = 0) =>
   request<CostsResponse>(
@@ -440,13 +444,33 @@ export const listPackages = async (
 }
 
 /**
- * Everything one task did. The live stream replays only the most recent events
- * across every task, so anything older than that window has to be asked for.
+ * Everything one task did, from its first event. The live stream replays only
+ * the most recent events across every task, so anything older than that window
+ * has to be asked for; the server pages it, newest first, and this reads back
+ * to the start (repeated cost and state ticks come only as their latest).
  */
-export const getTaskEvents = (id: string) =>
-  request<{ taskId: string; events: DexEvent[] }>(`/api/tasks/${id}/events`).then(
-    (r) => r.events,
-  )
+export async function getTaskEvents(id: string): Promise<DexEvent[]> {
+  let events: DexEvent[] = []
+  let before: number | null = null
+  for (let page = 0; page < 100; page++) {
+    const q: string = before === null ? '' : `?before=${before}`
+    const r: { events: DexEvent[]; more: boolean } = await request(`/api/tasks/${id}/events${q}`)
+    events = [...r.events, ...events]
+    if (!r.more || !r.events.length) break
+    before = r.events[0].seq ?? null
+    if (before === null) break
+  }
+  return events
+}
+
+/**
+ * Every task joined to this one at any depth: what started it, what it started,
+ * and each attempt as its own node (`attempt` edges run from an attempt to the next).
+ */
+export const getFamily = (id: string) =>
+  request<{ taskId: string; nodes?: TaskGraph['nodes']; edges?: TaskGraph['edges'] }>(`/api/tasks/${id}/family`)
+    // A server from before this endpoint answers something else: an empty family, not a broken panel.
+    .then((r) => ({ nodes: Array.isArray(r.nodes) ? r.nodes : [], edges: Array.isArray(r.edges) ? r.edges : [] }))
 
 /** One page of a data file, as `dex/tables.py` cuts it. */
 export type TablePage = {

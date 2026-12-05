@@ -33,6 +33,10 @@ vLLM never unloads by itself, so this proxy sits on the address dex knows
   to one copy at once, and the rest wait in the proxy; `--scale-at M` fills each copy up to M
   requests before the next one starts (a server that batches, such as Splash: one copy serves
   up to 8 as well as two would, and a second copy only helps past that);
+- `--split-inputs N` sends an embeddings request with more than N inputs as parts of N, each
+  its own request, and merges the replies in order: with `--replicas` and `--scale-at` a large
+  batch fills one copy and then starts the next. For bge-m3 on llama-server (64 slots a copy),
+  one copy did 48K tokens/s under load, two 60-65K, four ~70K, eight no more (2026-12-05);
 - every chat completion it forwards carries the latest snapshot as an extra `dex_machine`
   field: in a stream, on the first `data:` chunk, on any chunk once a newer snapshot exists,
   and on the closing one (a finish reason or usage); in a JSON reply, at its top level.
@@ -694,8 +698,39 @@ def trim_images(content: bytes, limit: int) -> tuple[bytes, int]:
     return json.dumps(req).encode(), drop
 
 
+def split_embeddings(content: bytes, size: int) -> list[bytes] | None:
+    """An embeddings request with more than `size` inputs, as requests of at most `size` each,
+    in order; None for anything else (one string, one input given as token ids, a body that is
+    not JSON), which goes on whole."""
+    if size <= 0:
+        return None
+    try:
+        req = json.loads(content)
+    except ValueError:
+        return None
+    inputs = req.get("input") if isinstance(req, dict) else None
+    if not isinstance(inputs, list) or len(inputs) <= size or all(isinstance(x, int) for x in inputs):
+        return None
+    return [json.dumps({**req, "input": inputs[i:i + size]}, ensure_ascii=False).encode()
+            for i in range(0, len(inputs), size)]
+
+
+def merge_embeddings(replies: list[dict]) -> dict:
+    """The replies to a split request's parts as one reply: the embeddings in order, each
+    `index` counted across the parts, and the usage added up."""
+    data, usage, offset = [], {}, 0
+    for reply in replies:
+        part = sorted(reply["data"], key=lambda d: d["index"])
+        data += [{**d, "index": d["index"] + offset} for d in part]
+        offset += len(part)
+        for k, v in (reply.get("usage") or {}).items():
+            if isinstance(v, (int, float)):
+                usage[k] = usage.get(k, 0) + v
+    return {**replies[0], "data": data, "usage": usage}
+
+
 def app_for(backend: Backend, power_every: float = 5, gflop_per_token: float = 0.0,
-            max_images: int = 0) -> Starlette:
+            max_images: int = 0, split_inputs: int = 0) -> Starlette:
     machine = Machine(backend, gflop_per_token)
 
     async def sample() -> None:
@@ -726,18 +761,15 @@ def app_for(backend: Backend, power_every: float = 5, gflop_per_token: float = 0
         return JSONResponse({"state": backend.state, "active": backend.active, "waiting": backend.waiting,
                              "peers": backend.peers,
                              "idle_s": round(time.time() - backend.last), "sleep_after_s": backend.sleep_after,
-                             "stop_after_s": backend.stop_after, "machine": await current()})
+                             "stop_after_s": backend.stop_after, "machine": await current(),
+                             **({"replicas": [{"port": b.port, "state": b.state, "active": b.active,
+                                               "waiting": b.waiting} for b in backend.replicas]}
+                                if isinstance(backend, Pool) else {})})
 
-    async def forward(request: Request) -> Response:
-        # The body is read before the wait for the server: a start takes a minute or more, and a
-        # client that left meanwhile must not be found out only once the request counts as in flight.
-        content = await request.body()
-        # A Pool's replica with the fewest requests on it; a single Backend is itself.
-        server = backend.pick()
-        if max_images and request.url.path.endswith("/chat/completions"):
-            content, dropped = trim_images(content, max_images)
-            if dropped:
-                log.info("left out the %d oldest images of a request (at most %d a request)", dropped, max_images)
+    async def enter(server: Backend) -> Done:
+        """Waits for a place on the server (`--per-replica`) and for it to be ready; the request
+        is in flight from then until the returned Done is called. The wait is counted from the
+        first step, before anything yields, so the next request's pick already sees it."""
         server.waiting += 1
         server.last = time.time()
         slot = False  # a slot on the replica (`--per-replica`), held until Done
@@ -748,15 +780,66 @@ def app_for(backend: Backend, power_every: float = 5, gflop_per_token: float = 0
             await server.ready()
             # In flight from here: counted before the lock is free for a peer's release.
             server.active += 1
-        except BaseException as e:
+        except BaseException:
             if slot:
                 server.slots.release()
-            if not isinstance(e, Exception):
-                raise  # the client left
-            return JSONResponse({"error": {"message": f"local model server unavailable: {e}"}}, status_code=503)
+            raise
         finally:
             server.waiting -= 1
-        done = Done(server)
+        return Done(server)
+
+    def unavailable(e: Exception) -> Response:
+        return JSONResponse({"error": {"message": f"local model server unavailable: {e}"}}, status_code=503)
+
+    async def embed_in_parts(request: Request, parts: list[bytes]) -> Response:
+        """An embeddings request cut into parts (`--split-inputs`), each sent as its own request
+        to the copy the pool picks for it, and the replies merged in order. With `--scale-at` a
+        copy takes that many parts before the next copy gets one (and starts)."""
+        headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP}
+
+        async def one(body: bytes) -> httpx.Response:
+            server = backend.pick()
+            done = await enter(server)
+            try:
+                return await server.http.request(request.method, f"{server.url}{request.url.path}",
+                                                 params=request.query_params, headers=headers, content=body)
+            finally:
+                done()
+
+        try:
+            replies = await asyncio.gather(*(one(p) for p in parts))
+        except httpx.HTTPError as e:
+            return JSONResponse({"error": {"message": f"local model server: {e}"}}, status_code=502)
+        except Exception as e:  # noqa: BLE001 - a server that did not start
+            return unavailable(e)
+        failed = next((r for r in replies if r.status_code >= 400), None)
+        if failed is not None:
+            return Response(failed.content, status_code=failed.status_code,
+                            media_type=failed.headers.get("content-type"))
+        try:
+            merged = merge_embeddings([r.json() for r in replies])
+        except (ValueError, KeyError, TypeError) as e:
+            return JSONResponse({"error": {"message": f"local model server: unreadable reply ({e})"}}, status_code=502)
+        return JSONResponse(merged)
+
+    async def forward(request: Request) -> Response:
+        # The body is read before the wait for the server: a start takes a minute or more, and a
+        # client that left meanwhile must not be found out only once the request counts as in flight.
+        content = await request.body()
+        if split_inputs and request.method == "POST" and request.url.path.endswith("/embeddings"):
+            parts = split_embeddings(content, split_inputs)
+            if parts:
+                return await embed_in_parts(request, parts)
+        # A Pool's replica with the fewest requests on it; a single Backend is itself.
+        server = backend.pick()
+        if max_images and request.url.path.endswith("/chat/completions"):
+            content, dropped = trim_images(content, max_images)
+            if dropped:
+                log.info("left out the %d oldest images of a request (at most %d a request)", dropped, max_images)
+        try:
+            done = await enter(server)
+        except Exception as e:  # noqa: BLE001 - anything else (the client left) goes on up
+            return unavailable(e)
         try:
             headers = {k: v for k, v in request.headers.items() if k.lower() not in HOP}
             upstream = server.http.build_request(request.method, f"{server.url}{request.url.path}",
@@ -848,6 +931,10 @@ def main() -> None:
     ap.add_argument("--scale-at", type=int, default=0,
                     help="with --replicas: requests a copy takes before the next copy gets one (and starts); for a "
                          "server that batches, e.g. 8 for Splash. Default 0: each request to the least busy copy")
+    ap.add_argument("--split-inputs", type=int, default=0,
+                    help="an embeddings request with more inputs than this is sent as parts of this many, each "
+                         "its own request, so with --replicas and --scale-at a large batch fills one copy and "
+                         "then starts the next; the replies are merged in order. Default 0: requests go whole")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     def one(port: int) -> Backend:
@@ -855,7 +942,7 @@ def main() -> None:
                        peers=a.peer, stop_grace=a.stop_grace, ready_path=a.ready_path)
     backend = one(a.backend_port) if a.replicas <= 1 else Pool([one(a.backend_port + i) for i in range(a.replicas)],
                                                                    per_replica=a.per_replica, scale_at=a.scale_at)
-    uvicorn.run(app_for(backend, a.power_every, model_gflop_per_token(a.model), a.max_images), host="127.0.0.1", port=a.port, log_level="warning",
+    uvicorn.run(app_for(backend, a.power_every, model_gflop_per_token(a.model), a.max_images, a.split_inputs), host="127.0.0.1", port=a.port, log_level="warning",
                 timeout_graceful_shutdown=max(40, a.stop_grace + 10))
 
 

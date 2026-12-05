@@ -5,11 +5,13 @@ import { trimmed, type SpeedSample } from './throughput'
 export type FeedItem =
   | { kind: 'text'; id: string; text: string; streaming?: boolean }
   | { kind: 'thinking'; id: string; text: string; streaming?: boolean }
-  | { kind: 'tool'; id: string; name: string; title: string; status: 'running' | 'ok' | 'error'; output?: string }
+  | { kind: 'tool'; id: string; name: string; title: string; input?: Record<string, string>; status: 'running' | 'ok' | 'error'; output?: string }
   | { kind: 'diff'; id: string; path: string; patch: string; additions: number; deletions: number }
   | { kind: 'question'; id: string; question: string; options: string[]; answer?: string; auto?: boolean; reuse?: boolean }
   | { kind: 'approval'; id: string; title: string; tool: string; decision?: string; auto?: boolean }
-  | { kind: 'result'; id: string; ok: boolean; turns: number; costUsd: number; summary: string }
+  | { kind: 'result'; id: string; ok: boolean; turns: number; costUsd: number; summary: string
+      /** The files the summary mentions that exist, by their path from the assets root (dex/summary_links.py). */
+      links?: Record<string, string> }
   | { kind: 'error'; id: string; message: string }
   /** Something the operator typed into the task, and whether it has been sent. */
   | { kind: 'note'; id: string; body: string; delivered: boolean }
@@ -233,7 +235,7 @@ function applyEvent(state: State, event: DexEvent): State {
             task: { ...view.task, activity: event.activity ?? view.task.activity },
             feed: [
               ...view.feed,
-              { kind: 'tool', id: event.id, name: event.name, title: event.title, status: 'running' },
+              { kind: 'tool', id: event.id, name: event.name, title: event.title, input: event.input, status: 'running' },
             ],
           },
         },
@@ -305,6 +307,7 @@ function applyEvent(state: State, event: DexEvent): State {
         turns: event.turns,
         costUsd: event.costUsd,
         summary: event.summary,
+        links: event.links,
       })
 
     // The machine's latest reading while a local model runs; not a feed entry.

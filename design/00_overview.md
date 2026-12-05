@@ -169,6 +169,8 @@ flowchart TB
 | `queue` | Claims tasks, enforces capacity, pause / resume / archive |
 | `remote` | The dex-remote bridge: pulls a project's Pub/Sub queue, runs requests as local tasks, mirrors one-liners, questions and files to Firestore and the bucket |
 | `runner` | One task through the SDK, translated into events |
+| `steps` | A tool call in words: the title its event carries, paths cut short |
+| `summary_links` | The files a closing summary names that exist, for the panel to link |
 | `antigravity` / `opencode` / `codex` | Tasks on the Google, OpenCode Go and ChatGPT subscriptions, through their CLIs, as SDK messages (27, 28, 29) |
 | `permissions` | What a task may do without asking |
 | `sandbox` | The kernel sandbox that keeps an ideation run's shell commands from changing anything |

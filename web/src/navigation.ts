@@ -16,12 +16,16 @@ import type { ViewerTarget } from './components/Viewer'
 
 export type View = 'home' | 'chat' | 'feed' | 'library' | 'ideas' | 'graph'
 export type Overlay = 'costs' | 'guide' | 'users' | 'skills' | null
+/** The task panel's tabs, last to first: Subtasks is last. */
+export type TaskTab = 'activity' | 'files' | 'subtasks'
 
 export interface Place {
   project: string | null
   thread: string | null
   view: View
   task: string | null
+  /** Which of the task panel's tabs is showing (absent in older entries: Activity). */
+  taskTab?: TaskTab
   viewing: ViewerTarget | null
   overlay: Overlay
 }
@@ -41,16 +45,56 @@ export const navState = (): NavState | null => {
 export const samePlace = (a: Place | null | undefined, b: Place | null | undefined): boolean =>
   !!a && !!b && JSON.stringify(a) === JSON.stringify(b)
 
-/** The URL for a place: project, thread and tab in the query; panes live in the history entry. */
+/**
+ * The URL for a place: project, thread and view, the open task and its tab,
+ * and the file the viewer shows (`file`, `package` or `source`). A link or a
+ * reload lands on all of it (`placeFromUrl`); the history entry still keeps
+ * the whole place (a diff, a package's title) for back and forward.
+ */
 export function urlFor(place: Place): string {
   const params = new URLSearchParams(window.location.search)
-  if (place.project) params.set('project', place.project)
-  else params.delete('project')
-  if (place.thread && place.view !== 'home') params.set('thread', place.thread)
-  else params.delete('thread')
-  if (place.view !== 'chat' && place.view !== 'home') params.set('view', place.view)
-  else params.delete('view')
-  return `${window.location.pathname}?${params}${window.location.hash}`
+  const put = (key: string, value: string | null | undefined) => (value ? params.set(key, value) : params.delete(key))
+  put('project', place.project)
+  put('thread', place.view !== 'home' ? place.thread : null)
+  put('view', place.view !== 'chat' && place.view !== 'home' ? place.view : null)
+  put('task', place.task)
+  put('tab', place.task ? place.taskTab ?? 'activity' : null)
+  const v = place.viewing
+  put('file', v?.kind === 'asset' ? v.path : null)
+  put('package', v?.kind === 'package' ? v.path : null)
+  put('source', v?.kind === 'source' ? v.name : null)
+  // Slashes read as they are: `file=alpha/widget/notes.md`, not `alpha%2Fwidget…`.
+  return `${window.location.pathname}?${params.toString().replace(/%2F/gi, '/')}${window.location.hash}`
+}
+
+/** The address of this place with `changes` made to its query: a link's href (null removes a key). */
+export function hrefWith(changes: Record<string, string | null>): string {
+  const params = new URLSearchParams(window.location.search)
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === null) params.delete(key)
+    else params.set(key, value)
+  }
+  return `${window.location.pathname}?${params.toString().replace(/%2F/gi, '/')}${window.location.hash}`
+}
+
+const TABS: TaskTab[] = ['activity', 'files', 'subtasks']
+
+/** The task, its tab and what the viewer shows, as the URL gives them (a pasted link, a fresh tab). */
+export function placeFromUrl(): { task: string | null; taskTab: TaskTab; viewing: ViewerTarget | null } {
+  const params = new URLSearchParams(window.location.search)
+  const tab = params.get('tab') as TaskTab | null
+  const file = params.get('file')
+  const pkg = params.get('package')
+  const source = params.get('source')
+  const project = params.get('project')
+  const viewing: ViewerTarget | null = file
+    ? { kind: 'asset', path: file }
+    : pkg
+      ? { kind: 'package', path: pkg, title: pkg.split('/').filter(Boolean).pop() ?? pkg }
+      : source && project
+        ? { kind: 'source', project, name: source }
+        : null
+  return { task: params.get('task'), taskTab: tab && TABS.includes(tab) ? tab : 'activity', viewing }
 }
 
 /**

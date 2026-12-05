@@ -657,3 +657,92 @@ def test_per_replica_caps_requests_on_each_copy_and_queues_the_rest():
     assert all(r.status_code == 200 for r in asyncio.run(go()))
     assert peak == {"r0": 2, "r1": 2}            # never more than 2 on a copy; the other 5 waited
     assert all(b.active == 0 and b.slots._value == 2 for b in replicas)   # every slot given back
+
+
+def test_an_embeddings_batch_is_split_into_parts_in_order():
+    body = json.dumps({"model": "m", "input": [f"t{i}" for i in range(5)], "encoding_format": "base64"}).encode()
+    parts = [json.loads(p) for p in proxy.split_embeddings(body, 2)]
+    assert [p["input"] for p in parts] == [["t0", "t1"], ["t2", "t3"], ["t4"]]
+    assert all(p["model"] == "m" and p["encoding_format"] == "base64" for p in parts)
+
+
+def test_what_is_not_a_large_batch_goes_whole():
+    assert proxy.split_embeddings(json.dumps({"input": ["a", "b"]}).encode(), 2) is None      # not over the size
+    assert proxy.split_embeddings(json.dumps({"input": "one string"}).encode(), 2) is None
+    assert proxy.split_embeddings(json.dumps({"input": [1, 2, 3, 4, 5]}).encode(), 2) is None  # one input, as token ids
+    assert proxy.split_embeddings(b"not json", 2) is None
+    assert proxy.split_embeddings(json.dumps({"input": ["a", "b", "c"]}).encode(), 0) is None  # off
+    assert len(proxy.split_embeddings(json.dumps({"input": [[1, 2], [3], [4]]}).encode(), 2)) == 2  # token-id inputs
+
+
+def test_the_parts_replies_merge_into_one_in_order():
+    replies = [{"object": "list", "model": "m", "usage": {"prompt_tokens": 3, "total_tokens": 3},
+                "data": [{"index": 1, "embedding": "b"}, {"index": 0, "embedding": "a"}]},
+               {"object": "list", "model": "m", "usage": {"prompt_tokens": 2, "total_tokens": 2},
+                "data": [{"index": 0, "embedding": "c"}]}]
+    merged = proxy.merge_embeddings(replies)
+    assert [(d["index"], d["embedding"]) for d in merged["data"]] == [(0, "a"), (1, "b"), (2, "c")]
+    assert merged["usage"] == {"prompt_tokens": 5, "total_tokens": 5} and merged["model"] == "m"
+
+
+def embeddings_upstream(name, seen, delay=0.05):
+    async def embed(request):
+        inputs = json.loads(await request.body())["input"]
+        seen.append((name, len(inputs)))
+        await asyncio.sleep(delay)
+        return JSONResponse({"object": "list", "model": "m", "usage": {"prompt_tokens": len(inputs)},
+                             "data": [{"object": "embedding", "index": i, "embedding": [name, t]}
+                                      for i, t in enumerate(inputs)]})
+    return Starlette(routes=[Route("/v1/embeddings", embed, methods=["POST"])])
+
+
+def embeddings_pool(names, seen, **kw):
+    replicas = []
+    for i, name in enumerate(names):
+        b = make_backend(embeddings_upstream(name, seen))
+        b.port = 9000 + i
+        replicas.append(b)
+    return replicas, proxy.Pool(replicas, **kw)
+
+
+def test_a_large_batch_fills_one_copy_then_starts_the_next():
+    seen = []
+    replicas, pool = embeddings_pool(("r0", "r1", "r2"), seen, scale_at=2)
+    app = proxy.app_for(pool, power_every=0, split_inputs=4)
+
+    async def go(n):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://proxy") as c:
+            return await c.post("/v1/embeddings", json={"model": "m", "input": [f"t{i}" for i in range(n)]})
+
+    r = asyncio.run(go(8))                      # two parts: both fit on the first copy
+    assert r.status_code == 200 and {name for name, _ in seen} == {"r0"}
+    seen.clear()
+    r = asyncio.run(go(18))                     # five parts: two, two, then the last on the third copy
+    d = r.json()
+    assert [x["embedding"][1] for x in d["data"]] == [f"t{i}" for i in range(18)]
+    assert [x["index"] for x in d["data"]] == list(range(18)) and d["usage"] == {"prompt_tokens": 18}
+    by_copy = {}
+    for name, n in seen:
+        by_copy[name] = by_copy.get(name, 0) + n
+    assert by_copy == {"r0": 8, "r1": 8, "r2": 2}
+    assert all(b.active == 0 and b.waiting == 0 for b in replicas)
+
+
+def test_a_small_batch_goes_whole_and_a_failed_part_fails_the_request():
+    seen = []
+    replicas, pool = embeddings_pool(("r0",), seen)
+    app = proxy.app_for(pool, power_every=0, split_inputs=4)
+
+    async def go(body):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://proxy") as c:
+            return await c.post("/v1/embeddings", json=body)
+    assert asyncio.run(go({"input": ["a", "b"]})).status_code == 200 and seen == [("r0", 2)]
+
+    async def refuse(request):
+        await request.body()
+        return JSONResponse({"error": {"message": "input too large"}}, status_code=500)
+    replicas[0].http = httpx.AsyncClient(transport=httpx.ASGITransport(
+        Starlette(routes=[Route("/v1/embeddings", refuse, methods=["POST"])])), timeout=10)
+    r = asyncio.run(go({"input": ["a"] * 9}))
+    assert r.status_code == 500 and r.json()["error"]["message"] == "input too large"
+    assert replicas[0].active == 0

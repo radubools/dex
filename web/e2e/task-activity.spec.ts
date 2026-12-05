@@ -21,18 +21,26 @@ const events = Array.from({ length: 80 }, (_, i) => ({
   text: `Step ${i + 1}: the agent wrote a paragraph long enough to wrap onto a second line in the panel.`,
 }))
 
-function answer(p: string): unknown {
+/** Changes to the task, and events before its activity, for one test (reset after it). */
+let patch: Record<string, unknown> = {}
+let lead: unknown[] = []
+test.afterEach(() => { patch = {}; lead = [] })
+const current = () => ({ ...task, ...patch })
+
+function answer(p: string, file?: string | null): unknown {
   if (p === '/api/auth/me') return { state: 'open', user: null, googleEnabled: false, passwordEnabled: false }
   if (p === '/api/health') return { ok: true, workspace: '', assetsDir: '', model: 'test', concurrency: 1, manim: true, autoApprove: false, authenticated: true, running: 0, queued: 0 }
   if (p === '/api/settings') return { settings: { auto_approve: false }, costs: { day: 0, week: 0, month: 0, all_time: 0 } }
-  if (p === '/api/tasks') return { tasks: [task] }
-  if (p === '/api/tasks/task-a') return { task }
+  if (p === '/api/tasks') return { tasks: [current()] }
+  if (p === '/api/tasks/task-a') return { task: current() }
   if (p === '/api/tasks/task-a/messages') return { messages: [] }
   if (p === '/api/projects') return { projects: [{ slug: 'alpha', name: 'Alpha', description: '', createdAt: now, updatedAt: now, threads: 1, tasks: 1 }], default: 'alpha' }
   if (p === '/api/threads') return { threads: [thread] }
-  if (p === '/api/threads/t1') return { thread: { ...thread, messages: [{ id: 'm1', role: 'dex', kind: 'tasks', text: 'Started 1 task', data: { tasks: [task] }, ts: now }] }, tasks: [task] }
+  if (p === '/api/threads/t1') return { thread: { ...thread, messages: [{ id: 'm1', role: 'dex', kind: 'tasks', text: 'Started 1 task', data: { tasks: [current()] }, ts: now }] }, tasks: [current()] }
   if (p === '/api/packages') return { packages: [] }
   if (/\/skills$/.test(p)) return { skills: [] }
+  // A file the viewer opens: text, as the server sends a .md.
+  if (p === '/api/assets' && file) return { kind: 'file', path: file, ext: '.md', content: '# Report\n\nAll good.' }
   return { ok: true }
 }
 
@@ -43,9 +51,9 @@ async function open(page: Page) {
     // The history comes late, as it does from a busy server.
     if (p === '/api/tasks/task-a/events') {
       await new Promise((r) => setTimeout(r, 600))
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ taskId: 'task-a', events }) })
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ taskId: 'task-a', events: [...lead, ...events] }) })
     }
-    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer(p)) })
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer(p, new URL(route.request().url()).searchParams.get('path'))) })
   })
   await page.goto('/?project=alpha&thread=t1')
   await page.locator('.task-chip', { hasText: 'Build the widget' }).first().click()
@@ -154,4 +162,106 @@ test('no usage yet shows no context size', async ({ page }) => {
   await open(page)
   await expect(page.locator('.task-panel .panel-meta')).toContainText('$0.100')
   await expect(page.locator('.task-panel .context-tokens')).toHaveCount(0)
+})
+
+test('the activity starts with the brief the task was given; a long one opens folded', async ({ page }) => {
+  await open(page)
+  const brief = page.locator('.task-panel .task-brief')
+  await expect(brief).toContainText('Brief')
+  await expect(brief).toContainText('Make it.')
+  await expect(page.locator('.task-panel .task-brief-toggle')).toHaveCount(0)
+  // Above everything the agent did.
+  await expect(page.locator('.task-panel .feed > *').first()).toHaveClass(/task-brief/)
+})
+
+test('a long brief opens folded and unfolds', async ({ page }) => {
+  patch = { problem: Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of a long brief.`).join('\n\n') }
+  await open(page)
+  const brief = page.locator('.task-panel .task-brief')
+  await expect(brief).toHaveClass(/folded/)
+  // Measured once the brief is rendered as Markdown (it loads lazily), not its plain-text stand-in.
+  await expect(brief.locator('.task-brief-body p')).toHaveCount(40)
+  const height = await brief.evaluate((el) => el.getBoundingClientRect().height)
+  await page.getByRole('button', { name: 'Show all' }).click()
+  await expect(brief).not.toHaveClass(/folded/)
+  expect(await brief.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(height * 1.5)
+  await expect(brief).toContainText('Line 40 of a long brief.')
+})
+
+test('a follow-up shows the message that started it, not the brief again', async ({ page }) => {
+  patch = { attempt: 2, problem: 'Make it.\n\nThe operator asked: bigger.' }
+  lead = [{ type: 'task_message', taskId: 'task-a', seq: 0, ts: now,
+    message: { id: 'task-a-note-0', body: 'Make it bigger.', delivered: true, createdAt: now } }]
+  await open(page)
+  await expect(page.locator('.task-panel .feed')).toContainText('Make it bigger.')
+  await expect(page.locator('.task-panel .task-brief')).toHaveCount(0)
+})
+
+test('a tool step shows the title the server gave it and opens to the exact call', async ({ page }) => {
+  const A = '/Users/me/dex/assets/alpha/widget'
+  const tool = (seq: number, name: string, title: string, input: unknown) => [
+    { type: 'tool', taskId: 'task-a', seq, ts: now, id: `tool-${seq}`, name, title, input },
+    { type: 'tool_result', taskId: 'task-a', seq: seq + 0.5, ts: now, id: `tool-${seq}`, ok: true, output: '' },
+  ]
+  lead = [
+    ...tool(1, 'Bash', 'Read the start and the end of notes.md', { command: `head -c 600 ${A}/notes.md; tail -c 900 ${A}/notes.md` }),
+    ...tool(2, 'Read', 'Read pipeline/check.py (lines 10–30)', { file_path: `${A}/pipeline/check.py`, offset: '10', limit: '20' }),
+  ]
+  await open(page)
+  const steps = page.locator('.task-panel .feed-tool summary')
+  await expect(steps).toHaveCount(2)
+  await expect(steps.nth(0)).toHaveText('Read the start and the end of notes.md')
+  await expect(steps.nth(1)).toHaveText('Read pipeline/check.py (lines 10–30)')
+  const raw = page.locator('.task-panel .feed-tool .tool-raw')
+  await expect(raw.nth(0)).toBeHidden()
+  await steps.nth(0).click()
+  await expect(raw.nth(0)).toBeVisible()
+  await expect(raw.nth(0)).toHaveText(`head -c 600 ${A}/notes.md; tail -c 900 ${A}/notes.md`)
+  // A call without a command shows its input, a name: value line each.
+  await steps.nth(1).click()
+  await expect(raw.nth(1)).toContainText(`file_path: ${A}/pipeline/check.py`)
+})
+
+test('a file the summary names opens in the Files tab, and the URL says so', async ({ page }) => {
+  lead = [{
+    type: 'result', taskId: 'task-a', seq: 0.5, ts: now, ok: true, durationMs: 1, turns: 3, costUsd: 0.1,
+    summary: 'Wrote `report.md` and pipeline/check.py; `gone.py` was removed.',
+    links: { 'report.md': 'alpha/widget/report.md', 'pipeline/check.py': 'alpha/widget/pipeline/check.py' },
+  }]
+  await open(page)
+  await expect(page).toHaveURL(/[?&]task=task-a(&|$)/)
+  await expect(page).toHaveURL(/[?&]tab=activity(&|$)/)
+  const result = page.locator('.task-panel .feed-result')
+  await expect(result.locator('a.file-link')).toHaveCount(2)
+  // Only what the server found: a file that is gone stays text.
+  await expect(result.locator('a.file-link', { hasText: 'gone.py' })).toHaveCount(0)
+  await expect(result.locator('a.file-link').first()).toHaveAttribute('href', /tab=files&file=alpha\/widget\/report\.md/)
+  await result.locator('a.file-link', { hasText: 'pipeline/check.py' }).click()
+  // The file opens in the viewer (which takes the panel's column), the task on its Files tab.
+  await expect(page.locator('.viewer')).toBeVisible()
+  await expect(page).toHaveURL(/[?&]tab=files(&|$)/)
+  await expect(page).toHaveURL(/[?&]file=alpha\/widget\/pipeline\/check\.py(&|$)/)
+  // Back returns to the activity, the file closed.
+  await page.goBack()
+  await expect(page).toHaveURL(/[?&]tab=activity(&|$)/)
+  await expect(page).not.toHaveURL(/[?&]file=/)
+  await expect(page.locator('.task-panel').getByRole('button', { name: 'Activity' })).toHaveClass(/on/)
+})
+
+test('a link with a task, its tab and a file opens all three', async ({ page }) => {
+  await page.route('**/api/**', (route) => {
+    const p = new URL(route.request().url()).pathname
+    if (p === '/api/events') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' })
+    if (p === '/api/tasks/task-a/events') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ taskId: 'task-a', events }) })
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer(p, new URL(route.request().url()).searchParams.get('path'))) })
+  })
+  await page.goto('/?project=alpha&thread=t1&task=task-a&tab=files&file=alpha/widget/report.md')
+  await expect(page.locator('.viewer')).toBeVisible()
+  await expect(page).toHaveURL(/[?&]file=alpha\/widget\/report\.md(&|$)/)
+  // Under the file: the task, on its Files tab.
+  await page.locator('.viewer').getByRole('button', { name: 'Back' }).click()
+  await expect(page.locator('.task-panel')).toBeVisible()
+  await expect(page.locator('.task-panel').getByRole('button', { name: /^Files/ })).toHaveClass(/on/)
+  await expect(page).toHaveURL(/[?&]task=task-a&tab=files(&|$)/)
+  await expect(page).not.toHaveURL(/[?&]file=/)
 })
