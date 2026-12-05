@@ -5,7 +5,9 @@ network, waiting for a slot or for room, loading the model, prefill, decode), sp
 request's own, its model's and every model's at the time), how many requests its model and
 the others had in flight, how many it and all models have served, what it would have cost at
 the model's list price, how much of each soft budget the month has used, and the Mac's
-readings (watts, DRAM bandwidth, TFLOPS of model work, GPU busy share, memory in use).
+readings (watts, DRAM bandwidth, TFLOPS of model work, GPU busy share, memory in use), with RAM
+in GB: what the request's model and the whole router (every model plus itself) use, measured
+every 5 s, beside what the router's ledger has reserved for them.
 
 - Prices come from OpenCode's model list (`opencode api GET /api/model`), read every hour: a
   model's `prices` names candidates as `provider/model`, the standard API first (OpenCode's
@@ -22,6 +24,7 @@ readings (watts, DRAM bandwidth, TFLOPS of model work, GPU busy share, memory in
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -35,7 +38,7 @@ from typing import Any
 
 log = logging.getLogger("model_router.stats")
 
-LEVELS = ("hour", "day", "week", "month", "year")
+LEVELS = ("minute", "hour", "day", "week", "month", "year")
 ALL = "*"
 FLUSH_ROWS = 500
 MAX_BUFFER = 100_000
@@ -84,6 +87,14 @@ CREATE TABLE IF NOT EXISTS requests (
     watts real, dram_gbs real, tflops real, gpu_util real, mem_used_gb real,
     error text
 );
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS model_ram_gb real;
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS model_ram_held_gb real;
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS proxy_ram_gb real;
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS proxy_ram_held_gb real;
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS bytes_in bigint;
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS bytes_out bigint;
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS net_in_mbs real;
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS net_out_mbs real;
 CREATE INDEX IF NOT EXISTS requests_at ON requests (at);
 CREATE INDEX IF NOT EXISTS requests_model_at ON requests (model, at);
 CREATE TABLE IF NOT EXISTS rollups (
@@ -104,6 +115,20 @@ CREATE TABLE IF NOT EXISTS rollups (
     watts_sum double precision NOT NULL DEFAULT 0, watts_n bigint NOT NULL DEFAULT 0,
     PRIMARY KEY (level, bucket, model)
 );
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS ram_gb_sum double precision NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS ram_n bigint NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS max_ram_gb real NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS dram_sum double precision NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS dram_n bigint NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS gpu_sum double precision NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS gpu_n bigint NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS tflops_sum double precision NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS tflops_n bigint NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS bytes_in bigint NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS bytes_out bigint NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS net_in_sum double precision NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS net_out_sum double precision NOT NULL DEFAULT 0;
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS net_n bigint NOT NULL DEFAULT 0;
 """
 
 COLUMNS = (
@@ -115,11 +140,14 @@ COLUMNS = (
     "price_id", "cost_input", "cost_cached", "cost_reasoning", "cost_output", "cost_total",
     "budget_id", "budget_used_usd", "budget_pct", "model_budget_id", "model_budget_pct",
     "watts", "dram_gbs", "tflops", "gpu_util", "mem_used_gb", "error",
+    "model_ram_gb", "model_ram_held_gb", "proxy_ram_gb", "proxy_ram_held_gb",
+    "bytes_in", "bytes_out", "net_in_mbs", "net_out_mbs",
 )
 SUMS = ("requests", "errors", "loads", "tokens_in", "tokens_cached", "tokens_out", "tokens_reasoning",
         "prefill_tokens", "decode_tokens", "cost_input", "cost_cached", "cost_reasoning", "cost_output",
         "cost_total", "total_ms", "network_ms", "wait_ms", "load_ms", "prefill_ms", "decode_ms",
-        "watts_sum", "watts_n")
+        "watts_sum", "watts_n", "ram_gb_sum", "ram_n", "dram_sum", "dram_n", "gpu_sum", "gpu_n",
+        "tflops_sum", "tflops_n", "bytes_in", "bytes_out", "net_in_sum", "net_out_sum", "net_n")
 
 
 # ---------------------------------------------------------------- one request
@@ -153,6 +181,17 @@ class Trace:
     global_tokens: tuple[float, float] | None = None
     machine: dict | None = None
     mem_used_gb: float | None = None
+    #: RAM in GB: the model's copies and every model plus the router, measured and as reserved.
+    model_ram_gb: float | None = None
+    model_ram_held_gb: float | None = None
+    proxy_ram_gb: float | None = None
+    proxy_ram_held_gb: float | None = None
+    #: The request's own bytes, as the client sent its body and as the reply went back.
+    bytes_in: int | None = None
+    bytes_out: int = 0
+    #: The Mac's network speed (its en* interfaces) in MB/s, sampled as the request ended.
+    net_in_mbs: float | None = None
+    net_out_mbs: float | None = None
 
 
 class Capture:
@@ -311,10 +350,10 @@ def same_price(a: dict | None, b: dict | None) -> bool:
 
 
 def buckets(at: float) -> dict[str, datetime]:
-    """The start of the hour, day, week (Monday), month and year `at` falls in, local time."""
+    """The start of the minute, hour, day, week (Monday), month and year `at` falls in, local time."""
     t = datetime.fromtimestamp(at).astimezone()
     day = t.replace(hour=0, minute=0, second=0, microsecond=0)
-    return {"hour": t.replace(minute=0, second=0, microsecond=0), "day": day,
+    return {"minute": t.replace(second=0, microsecond=0), "hour": t.replace(minute=0, second=0, microsecond=0), "day": day,
             "week": day - timedelta(days=day.weekday()), "month": day.replace(day=1),
             "year": day.replace(month=1, day=1)}
 
@@ -352,6 +391,9 @@ class Stats:
         self.counts: dict[str, int] = {}
         self.total = 0
         self.tasks: list[asyncio.Task] = []
+        #: Bumped with every request recorded, for pages that follow along (`wait_for_change`).
+        self.version = 0
+        self._recorded: asyncio.Event | None = None
 
     # ---------------------------------------------------------- lifecycle
 
@@ -539,13 +581,30 @@ class Stats:
             "tflops": _num(tokens.get("global_tflops", tokens.get("tflops"))),
             "gpu_util": _num((machine.get("gpu") or {}).get("active")) and 100 * machine["gpu"]["active"],
             "mem_used_gb": t.mem_used_gb, "error": t.error,
+            "model_ram_gb": t.model_ram_gb, "model_ram_held_gb": t.model_ram_held_gb,
+            "proxy_ram_gb": t.proxy_ram_gb, "proxy_ram_held_gb": t.proxy_ram_held_gb,
+            "bytes_in": t.bytes_in, "bytes_out": t.bytes_out if t.bytes_in is not None or t.bytes_out else None,
+            "net_in_mbs": t.net_in_mbs, "net_out_mbs": t.net_out_mbs,
         }
         self.buffer.append(row)
+        self.version += 1
+        if self._recorded is not None:
+            self._recorded.set()
         if len(self.buffer) > MAX_BUFFER:
             del self.buffer[:len(self.buffer) - MAX_BUFFER]
         if len(self.buffer) >= FLUSH_ROWS and self.pool is not None:
             asyncio.get_running_loop().create_task(self._flush_quietly())
         return row
+
+    async def wait_for_change(self, since: int, timeout: float) -> int:
+        """The version once it is past `since`, or as it stands after `timeout` seconds."""
+        if self.version != since:
+            return self.version
+        if self._recorded is None or self._recorded.is_set():
+            self._recorded = asyncio.Event()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._recorded.wait(), timeout)
+        return self.version
 
     async def _flush_quietly(self) -> None:
         try:
@@ -571,12 +630,13 @@ class Stats:
                                         [tuple(r[k] for k in COLUMNS) for r in rows])
                     roll = rollup(rows)
                     sets = ", ".join(f"{k} = rollups.{k} + EXCLUDED.{k}" for k in SUMS)
-                    keys = ("level", "bucket", "model", *SUMS, "max_concurrent")
+                    keys = ROLLUP_KEYS
                     await c.executemany(
                         f"""INSERT INTO rollups ({', '.join(keys)})
                             VALUES ({', '.join(f'${i}' for i in range(1, len(keys) + 1))})
                             ON CONFLICT (level, bucket, model) DO UPDATE SET {sets},
-                              max_concurrent = GREATEST(rollups.max_concurrent, EXCLUDED.max_concurrent)""",
+                              max_concurrent = GREATEST(rollups.max_concurrent, EXCLUDED.max_concurrent),
+                              max_ram_gb = GREATEST(rollups.max_ram_gb, EXCLUDED.max_ram_gb)""",
                         [tuple(v[k] for k in keys) for v in roll.values()])
             except BaseException:
                 self.buffer[:0] = rows
@@ -612,6 +672,61 @@ class Stats:
                 model, limit)]
         return [_jsonable(r) for r in rows]
 
+    async def series(self, level: str, models: list[str] | None = None, count: int = 24,
+                     offset: int = 0) -> dict[str, Any]:
+        """`count` buckets of `level`, ending `offset` windows before the current one, each the sum
+        of the chosen models' rollups (all models: the '*' rollup), empty buckets as zeros."""
+        if level not in LEVELS:
+            raise ValueError(f"level is one of {', '.join(LEVELS)}")
+        count = max(1, min(count, 400))
+        starts = [buckets(time.time())[level]]
+        for _ in range(count * (offset + 1) - 1):
+            starts.append(buckets(starts[-1].timestamp() - 1)[level])
+        window = sorted(starts[count * offset:count * (offset + 1)])
+        names = [m for m in (models or []) if m and m != ALL] or [ALL]
+        if self.pool is None:
+            found = [v for (lvl, _, m), v in rollup(self.buffer).items() if lvl == level and m in names]
+            earliest = min((v["bucket"] for v in found), default=None)
+        else:
+            await self.flush()
+            found = [dict(r) for r in await self.pool.fetch(
+                "SELECT * FROM rollups WHERE level = $1 AND model = ANY($2::text[]) AND bucket >= $3 AND bucket <= $4",
+                level, names, window[0], window[-1])]
+            earliest = await self.pool.fetchval(
+                "SELECT min(bucket) FROM rollups WHERE level = $1 AND model = ANY($2::text[])", level, names)
+        by_bucket: dict[float, list[dict[str, Any]]] = {}
+        for r in found:
+            by_bucket.setdefault(r["bucket"].timestamp(), []).append(r)
+        if len(names) == 1:
+            budget = next((b for b in self.budgets.values()
+                           if (b.get("model") or ALL) == names[0]), None)
+        else:
+            budget = None
+        rows = []
+        for start in window:
+            parts = by_bucket.get(start.timestamp(), [])
+            total = {"level": level, "bucket": start, "model": ",".join(names), **dict.fromkeys(SUMS, 0),
+                     "max_concurrent": 0, "max_ram_gb": 0.0}
+            for part in parts:
+                for k in SUMS:
+                    total[k] += part.get(k) or 0
+                # Several models side by side: their peaks add up (at most), as their RAM does.
+                total["max_concurrent"] += part.get("max_concurrent") or 0
+                total["max_ram_gb"] += part.get("max_ram_gb") or 0
+            if len(parts) > 1:
+                total["ram_gb_sum"] = sum((p["ram_gb_sum"] / p["ram_n"]) if p.get("ram_n") else 0 for p in parts)
+                total["ram_n"] = 1 if total["ram_gb_sum"] else 0
+            rows.append(derive(total, budget if level == "month" else None))
+        return {"level": level, "models": names, "count": count, "offset": offset,
+                "earliest": earliest.astimezone().isoformat() if earliest else None,
+                "older": bool(earliest and earliest < window[0]), "rows": rows}
+
+    async def models_seen(self) -> list[str]:
+        if self.pool is None:
+            return sorted({r["model"] for r in self.buffer})
+        return [r["model"] for r in await self.pool.fetch(
+            "SELECT DISTINCT model FROM rollups WHERE level = 'year' AND model <> '*' ORDER BY model")]
+
     def budget_status(self) -> list[dict[str, Any]]:
         month = buckets(time.time())["month"]
         out = []
@@ -641,16 +756,51 @@ def rollup(rows: list[dict[str, Any]]) -> dict[tuple, dict[str, Any]]:
             **{k: r[k] or 0.0 for k in ("cost_input", "cost_cached", "cost_reasoning", "cost_output", "cost_total",
                                          "total_ms", "network_ms", "wait_ms", "load_ms", "prefill_ms", "decode_ms")},
             "watts_sum": r["watts"] or 0.0, "watts_n": 1 if r["watts"] is not None else 0,
+            **{f"{k}_sum": r[c] or 0.0 for k, c in (("dram", "dram_gbs"), ("gpu", "gpu_util"), ("tflops", "tflops"))},
+            **{f"{k}_n": 1 if r[c] is not None else 0
+               for k, c in (("dram", "dram_gbs"), ("gpu", "gpu_util"), ("tflops", "tflops"))},
+            "bytes_in": r.get("bytes_in") or 0, "bytes_out": r.get("bytes_out") or 0,
+            "net_in_sum": r.get("net_in_mbs") or 0.0, "net_out_sum": r.get("net_out_mbs") or 0.0,
+            "net_n": 1 if r.get("net_in_mbs") is not None else 0,
         }
         conc = (r["model_concurrent"] or 0, (r["model_concurrent"] or 0) + (r["other_concurrent"] or 0))
+        ram = (r.get("model_ram_gb"), r.get("proxy_ram_gb"))   # a model's own; for all, the proxy's
         for level, bucket in buckets(r["at"].timestamp()).items():
-            for model, c in ((r["model"], conc[0]), (ALL, conc[1])):
+            for model, c, gb in ((r["model"], conc[0], ram[0]), (ALL, conc[1], ram[1])):
                 v = out.setdefault((level, bucket, model), {"level": level, "bucket": bucket, "model": model,
-                                                            **dict.fromkeys(SUMS, 0), "max_concurrent": 0})
+                                                            **dict.fromkeys(SUMS, 0), "max_concurrent": 0,
+                                                            "max_ram_gb": 0.0})
                 for k, x in add.items():
                     v[k] += x
+                if gb is not None:
+                    v["ram_gb_sum"] += gb
+                    v["ram_n"] += 1
+                    v["max_ram_gb"] = max(v["max_ram_gb"], gb)
                 v["max_concurrent"] = max(v["max_concurrent"], c)
     return out
+
+
+ROLLUP_KEYS = ("level", "bucket", "model", *SUMS, "max_concurrent", "max_ram_gb")
+
+
+async def rebuild_level(c: Any, level: str, write: bool = True) -> tuple[int, int]:
+    """One level's rollups worked out again from every logged request, replacing what is there:
+    for a level added after requests were logged. The requests table is share-locked meanwhile,
+    so a flush (which inserts requests and adds to rollups in one transaction) waits for it.
+    Gives (requests read, buckets written); with `write` false, only counts them."""
+    if level not in LEVELS:
+        raise ValueError(f"level is one of {', '.join(LEVELS)}")
+    async with c.transaction():
+        await c.execute("LOCK TABLE requests IN SHARE MODE")
+        rows = [dict(r) for r in await c.fetch("SELECT * FROM requests")]
+        roll = [v for (lvl, _, _), v in rollup(rows).items() if lvl == level]
+        if write:
+            await c.execute("DELETE FROM rollups WHERE level = $1", level)
+            await c.executemany(
+                f"INSERT INTO rollups ({', '.join(ROLLUP_KEYS)}) "
+                f"VALUES ({', '.join(f'${i}' for i in range(1, len(ROLLUP_KEYS) + 1))})",
+                [tuple(v[k] for k in ROLLUP_KEYS) for v in roll])
+    return len(rows), len(roll)
 
 
 def derive(r: dict[str, Any], budget: dict[str, Any] | None) -> dict[str, Any]:
@@ -662,6 +812,14 @@ def derive(r: dict[str, Any], budget: dict[str, Any] | None) -> dict[str, Any]:
     out["in_tps"] = round(r["prefill_tokens"] / (r["prefill_ms"] / 1000), 1) if r["prefill_ms"] else None
     out["out_tps"] = round(r["decode_tokens"] / (r["decode_ms"] / 1000), 1) if r["decode_ms"] else None
     out["avg_watts"] = round(r["watts_sum"] / r["watts_n"], 1) if r["watts_n"] else None
+    out["avg_ram_gb"] = round(r["ram_gb_sum"] / r["ram_n"], 2) if r.get("ram_n") else None
+    for k, name in (("dram", "avg_dram_gbs"), ("gpu", "avg_gpu_util"), ("tflops", "avg_tflops")):
+        out[name] = round(r[f"{k}_sum"] / r[f"{k}_n"], 2) if r.get(f"{k}_n") else None
+    if r.get("net_n"):
+        out["avg_net_in_mbs"] = round(r["net_in_sum"] / r["net_n"], 3)
+        out["avg_net_out_mbs"] = round(r["net_out_sum"] / r["net_n"], 3)
+    else:
+        out["avg_net_in_mbs"] = out["avg_net_out_mbs"] = None
     out["cache_share"] = round(r["tokens_cached"] / r["tokens_in"], 4) if r["tokens_in"] else None
     if budget:
         out["budget_usd"] = budget["usd"]

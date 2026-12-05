@@ -6,6 +6,38 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-05
 
+- The model router logs network figures with each request: `bytes_in` (the body the client sent) and `bytes_out` (the reply as it went back), and the Mac's network speed in and out in MB/s (`net_in_mbs`, `net_out_mbs`), from `netstat -ibn`'s counters for its `en*` interfaces (Ethernet and Wi-Fi; Tailscale's utun, loopback and bridges are left out, as their traffic is counted on an `en` interface or never leaves the Mac), read every 5 s with the other machine readings (`Router.read_network`, `network_bytes`). Rollups sum the bytes and average the speed (`bytes_in`, `bytes_out`, `net_in_sum`, `net_out_sum`, `net_n`, added on start; derived as `avg_net_in_mbs`, `avg_net_out_mbs`). The cost page gains a "Network traffic" bar chart and a "Network speed" curve. Requests logged before this have no network figures.
+  Files: `scripts/model_router.py`, `scripts/router_stats.py`, `scripts/router_ui.html`, `tests/test_router_stats.py`
+- The cost page draws its curves (speed, watts, RAM, bandwidth, GPU, concurrency, errors, budget) as one line through every bucket with a reading, straight across a lull without requests, instead of separate dots and fragments. It breaks where nothing ran for 5 minutes or more (`IDLE_BREAK_MIN`; at hour level and above, any empty bucket), and a lone reading between breaks is a dot.
+  Files: `scripts/router_ui.html`
+- The router's stats and cost page have a minute level: `rollups` keep minute buckets (`level = 'minute'`) beside hour to year, `/api/series`, `/router/series` and `/router/stats` take `level=minute`, and the page's Minute view shows the last 60 minutes, paged by the hour. Minutes logged before this come from `scripts/backfill_router_minutes.py` (built on `router_stats.rebuild_level`, which works one level out again from `requests`): run it once on the other instance after restarting its router (`--dry-run` to count, `--undo` to delete the minute rollups).
+  Files: `scripts/router_stats.py`, `scripts/model_router.py`, `scripts/router_ui.html`, `scripts/backfill_router_minutes.py`, `tests/test_router_stats.py`
+- The model router listens on IPv6 loopback (::1) as well as 127.0.0.1 on every port, so http://localhost:8300 and :8310 work in browsers that resolve localhost to ::1 first.
+  Files: `scripts/model_router.py`, `tests/test_model_router.py`
+- The router's cost page updates by push: it follows `/api/events` on 8310, a server-sent event stream that says `stats` when requests are recorded (at most every 2 s) and `models` when the loaded set changes, and redraws the current window then. A pill beside ↻ says live, reconnecting (the browser retrying a dropped stream) or polling (the stream refused, as by a router from before this change); the 30 s poll runs only while the stream is down, and each poll tries the stream again. `Stats` counts recorded requests in `version` and wakes followers through `wait_for_change`.
+  Files: `scripts/model_router.py`, `scripts/router_stats.py`, `scripts/router_ui.html`, `tests/test_router_stats.py`
+- The router's cost page has a refresh button (↻, top right) that reloads the model list and the charts, with the time of the last update beside it. The current window still refreshes itself every 30 s.
+  Files: `scripts/router_ui.html`
+- The model router evicts again, but only idle models: with `"evict": true` in `~/.dex/router.json`, a request for a model with no room unloads other models' idle copies (no request in flight or waiting), least recently used first, and never a copy in use. Each copy still unloads after an hour without requests (`stop_after` 3600). `/v1/models` counts that idle memory as room in `can_load` (`Router.evictable_gb`) and says `evict`, so dex keeps a task on its configured local model when idle models can make room, and switches only when busy ones hold the memory.
+  Files: `scripts/model_router.py`, `tests/test_model_router.py`, `src/dex/opencode.py`, `src/dex/queue.py`, `~/.dex/router.json` (outside the repo: `"evict": true`)
+- The router's cost page has a "Requests with errors" curve: failed requests per bucket (capacity, engine or client errors) and their share of all requests, in %.
+  Files: `scripts/router_ui.html`
+- A cost page for the model router on its own port, 8310 (the config's `stats.ui_port`; 0 turns it off), on the tailnet with `tailscale serve --bg --https=8310 http://127.0.0.1:8310`. It is one self-contained file, `scripts/router_ui.html`, in dex's colors and controls.
+  - Controls: hour, day, week, month or year buckets (24, 30, 12, 12 and 5 of them), ‹ › to page back and forward a window at a time, and model chips (all models, or any set of them, the loaded ones marked).
+  - Totals: cost, tokens, errors and model loads, average request time, and the month's soft budget.
+  - Stacked bars: cost (input, cached, output, reasoning), tokens, requests (served, errors, loads) and time per request (waiting, loading, prefill, decode, network).
+  - Curves: speed in and out, watts, RAM (average and peak), DRAM bandwidth, GPU busy share and TFLOPS, peak concurrency; at month level, budget used.
+  - Each chart has a hover readout, the view lives in the URL hash, and the current window refreshes every 30 s.
+
+  The router answers it from `Stats.series` (`/api/series` on 8310, `/router/series` on 8300): the window's buckets filled with zeros where empty, and several models summed. Rollups gained sums for DRAM, GPU and TFLOPS (`dram_sum/n`, `gpu_sum/n`, `tflops_sum/n`, added on start) for those curves.
+  Files: `scripts/router_ui.html`, `scripts/model_router.py`, `scripts/router_stats.py`, `tests/test_router_stats.py`
+- Each request the model router logs carries RAM in GB, measured and as reserved:
+  - `model_ram_gb`: what the request's model uses now. For each loaded copy, that is its processes' resident memory (llama.cpp's mmapped weights are resident pages), plus, for Splash (whose Metal buffers no process size shows), the current bytes of its `splash_memory_account_bytes` accounts (weights, KV cache, cached states).
+  - `proxy_ram_gb`: every model's figure plus the router process itself.
+  - `model_ram_held_gb` and `proxy_ram_held_gb`: what the ledger has reserved.
+
+  Read every 5 s with one `ps` call. The tables gain the columns on start (`ALTER TABLE … ADD COLUMN IF NOT EXISTS`). Rollups keep `ram_gb_sum`, `ram_n` and `max_ram_gb` (the model's, or the proxy's for `*`), and `/router/stats` shows `avg_ram_gb` and `max_ram_gb`.
+  Files: `scripts/model_router.py`, `scripts/router_stats.py`, `tests/test_router_stats.py`
 - The model router logs every request, without its content, to its own database (`dex_stats`; create it with `createdb dex_stats`, the router makes its tables). Each row holds:
   - tokens: in, cached, out and reasoning;
   - times: total, network (everything outside waiting, loading and the engine), waiting for room or a slot, model loading when it was not loaded, prefill and decode (Splash's `metrics` and llama.cpp's `timings` when the engine gives them, else the stream's first token);

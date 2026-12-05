@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model router · cost</title>
+<style>
+/* dex's palette and controls (web/src/styles.css), so the two read as one. */
+:root {
+  --bg: #0b0d12; --panel: #12151d; --panel-2: #171b25; --line: #232838;
+  --text: #e7e9ee; --muted: #8b93a7; --accent: #7dd3fc; --add: #4ade80; --del: #f87171;
+  --warn: #fbbf24; --radius: 14px;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; }
+header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px;
+  padding: 12px 18px; border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); }
+header h1 { font-size: 15px; font-weight: 600; margin: 0; }
+header .muted { font-size: 12px; }
+header .spacer { flex: 1; }
+.live { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
+.live::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--muted); margin-right: 6px; vertical-align: 1px; }
+.live.on { color: var(--text); }
+.live.on::before { background: var(--add); box-shadow: 0 0 6px var(--add); }
+#refresh.spinning { animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+main { max-width: 1180px; margin: 0 auto; padding: 16px 18px 48px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.error { color: var(--del); }
+.controls { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.segmented { display: inline-flex; background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 999px; padding: 3px; gap: 2px; }
+.segmented button { border: none; background: none; color: var(--muted); padding: 5px 12px;
+  border-radius: 999px; cursor: pointer; font: inherit; font-size: 13px; text-transform: capitalize; }
+.segmented button.on { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
+  border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.chip.on { color: var(--text); border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 14%, var(--panel-2)); }
+.chip .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--add);
+  margin-right: 6px; vertical-align: 1px; }
+.pager { display: flex; align-items: center; gap: 10px; }
+.icon-btn { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line);
+  background: var(--panel-2); color: var(--text); font-size: 17px; cursor: pointer; line-height: 1; }
+.icon-btn:disabled { opacity: 0.35; cursor: default; }
+.range { min-width: 220px; text-align: center; font-size: 13px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-bottom: 14px; }
+.cell { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.cell .label { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.cell .value { display: block; font-size: 19px; font-weight: 600; margin-top: 2px; }
+.cell .sub { font-size: 11px; color: var(--muted); }
+.bar-track { height: 4px; border-radius: 4px; background: var(--panel-2); margin-top: 6px; overflow: hidden; }
+.bar-fill { height: 100%; background: var(--accent); }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap: 12px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px 8px; }
+.card h2 { font-size: 13px; font-weight: 600; margin: 0 0 2px; }
+.card .note { font-size: 11px; color: var(--muted); margin-bottom: 6px; }
+.legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); margin: 4px 0 2px; }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+svg { display: block; width: 100%; height: auto; overflow: visible; }
+svg text { fill: var(--muted); font-size: 10px; }
+.tip { position: fixed; z-index: 10; pointer-events: none; background: var(--panel-2); border: 1px solid var(--line);
+  border-radius: 10px; padding: 8px 10px; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.4); min-width: 170px; }
+.tip b { display: block; margin-bottom: 4px; font-weight: 600; }
+.tip div { display: flex; justify-content: space-between; gap: 14px; }
+.tip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
+@media (max-width: 640px) { .charts { grid-template-columns: 1fr; } .range { min-width: 0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Model router · cost</h1>
+  <span class="muted" id="status"></span>
+  <span class="spacer"></span>
+  <span class="live" id="live" title="Live updates from the router">offline</span>
+  <span class="muted small" id="updated"></span>
+  <button class="icon-btn" id="refresh" aria-label="Refresh" title="Refresh">↻</button>
+</header>
+<main>
+  <div class="controls">
+    <div class="row">
+      <div class="segmented" id="levels"></div>
+      <div class="pager">
+        <button class="icon-btn" id="older" aria-label="Previous period">‹</button>
+        <span class="range" id="range"></span>
+        <button class="icon-btn" id="newer" aria-label="Next period">›</button>
+      </div>
+    </div>
+    <div class="row"><div class="chips" id="models"></div></div>
+  </div>
+  <p class="error" id="error" hidden></p>
+  <div class="grid" id="kpis"></div>
+  <div class="charts" id="charts"></div>
+</main>
+<div class="tip" id="tip" hidden></div>
+<script>
+// How many buckets each granularity shows, and how a bucket is named on the axis.
+const LEVELS = [
+  { id: 'minute', count: 60 }, { id: 'hour', count: 24 }, { id: 'day', count: 30 }, { id: 'week', count: 12 },
+  { id: 'month', count: 12 }, { id: 'year', count: 5 },
+]
+const COLORS = ['#7dd3fc', '#4ade80', '#fbbf24', '#f87171', '#c4b5fd', '#fb923c', '#f9a8d4', '#a3e635']
+const state = Object.assign({ level: 'day', offset: 0, models: [] }, readHash())
+let catalog = { models: [], loaded: [] }
+let last = null
+
+const $ = (id) => document.getElementById(id)
+const money = (n) => n == null ? '–' : n >= 100 ? `$${n.toFixed(0)}` : n >= 1 ? `$${n.toFixed(2)}` : n >= 0.01 ? `$${n.toFixed(3)}` : `$${n.toFixed(5)}`
+const count = (n) => n == null ? '–' : n >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(Math.round(n))
+const bytes = (n) => n == null ? '–' : n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : n >= 1e3 ? `${(n / 1e3).toFixed(1)} kB` : `${Math.round(n)} B`
+const mbs = (n) => n == null ? '–' : n >= 100 ? `${n.toFixed(0)} MB/s` : n >= 1 ? `${n.toFixed(1)} MB/s` : `${(n * 1000).toFixed(n >= 0.01 ? 0 : 1)} kB/s`
+const ms = (n) => n == null ? '–' : n >= 60000 ? `${(n / 60000).toFixed(1)} min` : n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${Math.round(n)} ms`
+const fixed = (unit, d = 1) => (n) => n == null ? '–' : `${Number(n).toFixed(d)}${unit}`
+
+function readHash() {
+  const q = new URLSearchParams(location.hash.slice(1))
+  const out = {}
+  if (LEVELS.some((l) => l.id === q.get('level'))) out.level = q.get('level')
+  if (q.get('offset')) out.offset = Math.max(0, parseInt(q.get('offset'), 10) || 0)
+  if (q.get('models')) out.models = q.get('models').split(',').filter(Boolean)
+  return out
+}
+function writeHash() {
+  const q = new URLSearchParams({ level: state.level, offset: String(state.offset) })
+  if (state.models.length) q.set('models', state.models.join(','))
+  history.replaceState(null, '', '#' + q)
+}
+
+function label(iso, level, long = false) {
+  const d = new Date(iso)
+  if (level === 'minute') return long ? d.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  if (level === 'hour') return long ? d.toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric' }) : d.toLocaleTimeString([], { hour: 'numeric' })
+  if (level === 'day') return d.toLocaleDateString([], long ? { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' } : { month: 'short', day: 'numeric' })
+  if (level === 'week') return (long ? 'Week of ' : '') + d.toLocaleDateString([], { month: 'short', day: 'numeric', ...(long ? { year: 'numeric' } : {}) })
+  if (level === 'month') return d.toLocaleDateString([], { month: long ? 'long' : 'short', ...(long || d.getMonth() === 0 ? { year: 'numeric' } : {}) })
+  return String(d.getFullYear())
+}
+
+// ------------------------------------------------------------------ controls
+
+function renderControls() {
+  $('levels').innerHTML = ''
+  for (const l of LEVELS) {
+    const b = document.createElement('button')
+    b.textContent = l.id
+    b.className = state.level === l.id ? 'on' : ''
+    b.onclick = () => { state.level = l.id; state.offset = 0; load() }
+    $('levels').append(b)
+  }
+  const box = $('models')
+  box.innerHTML = ''
+  const all = chip('All models', state.models.length === 0, () => { state.models = []; load() })
+  box.append(all)
+  for (const m of catalog.models) {
+    const on = state.models.includes(m)
+    const c = chip(m, on, () => {
+      state.models = on ? state.models.filter((x) => x !== m) : [...state.models, m]
+      load()
+    }, catalog.loaded.includes(m))
+    box.append(c)
+  }
+}
+function chip(text, on, click, loaded) {
+  const b = document.createElement('button')
+  b.className = 'chip' + (on ? ' on' : '')
+  b.innerHTML = (loaded ? '<span class="dot" title="loaded now"></span>' : '') + escapeHtml(text)
+  b.onclick = click
+  return b
+}
+const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
+
+$('refresh').onclick = async () => {
+  const b = $('refresh')
+  b.classList.add('spinning')
+  b.disabled = true
+  try { await loadCatalog(); await load() } finally { b.classList.remove('spinning'); b.disabled = false }
+}
+$('older').onclick = () => { state.offset += 1; load() }
+$('newer').onclick = () => { if (state.offset > 0) { state.offset -= 1; load() } }
+
+// ---------------------------------------------------------------------- data
+
+async function getJson(url) {
+  const r = await fetch(url)
+  if (!r.ok) throw new Error(`${url}: ${r.status}`)
+  return r.json()
+}
+
+async function load() {
+  writeHash()
+  renderControls()
+  const level = LEVELS.find((l) => l.id === state.level)
+  const q = new URLSearchParams({ level: level.id, count: String(level.count), offset: String(state.offset) })
+  if (state.models.length) q.set('models', state.models.join(','))
+  try {
+    const data = await getJson('api/series?' + q)
+    last = data
+    $('error').hidden = true
+    render(data)
+    $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+  } catch (e) {
+    $('error').textContent = String(e.message || e)
+    $('error').hidden = false
+  }
+}
+
+async function loadCatalog() {
+  try {
+    catalog = await getJson('api/models')
+    $('status').textContent = catalog.loaded.length ? `loaded: ${catalog.loaded.join(', ')}` : 'nothing loaded'
+  } catch (e) { /* the chart still loads */ }
+}
+
+// -------------------------------------------------------------------- render
+
+function render(data) {
+  const rows = data.rows
+  $('range').textContent = rows.length ? `${label(rows[0].bucket, data.level, true)} – ${label(rows[rows.length - 1].bucket, data.level, true)}` : ''
+  $('older').disabled = !data.older
+  $('newer').disabled = state.offset === 0
+
+  const sum = (k) => rows.reduce((a, r) => a + (r[k] || 0), 0)
+  const tokensIn = sum('tokens_in'), cached = sum('tokens_cached')
+  const budget = budgetFor(data)
+  const kpis = [
+    ['Cost', money(sum('cost_total')), `${count(sum('requests'))} requests`],
+    ['Tokens in', count(tokensIn), tokensIn ? `${Math.round(100 * cached / tokensIn)}% cached` : ''],
+    ['Tokens out', count(sum('tokens_out')), `${count(sum('tokens_reasoning'))} reasoning`],
+    ['Errors', count(sum('errors')), `${count(sum('loads'))} model loads`],
+    ['Avg request', ms(sum('requests') ? sum('total_ms') / sum('requests') : null), 'total time'],
+  ]
+  $('kpis').innerHTML = kpis.map(([l, v, s]) =>
+    `<div class="cell"><span class="label">${l}</span><span class="value">${v}</span><span class="sub">${s}</span></div>`).join('')
+  if (budget) {
+    const pct = budget.used_pct || 0
+    $('kpis').insertAdjacentHTML('beforeend', `<div class="cell"><span class="label">Budget · ${escapeHtml(budget.name)} · this month</span>
+      <span class="value">${pct.toFixed(pct < 1 ? 3 : 1)}%</span><span class="sub">${money(budget.used_usd)} of ${money(budget.usd)} (soft)</span>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.min(100, pct)}%;background:${pct >= 100 ? 'var(--del)' : pct >= 80 ? 'var(--warn)' : 'var(--accent)'}"></div></div></div>`)
+  }
+
+  const charts = $('charts')
+  charts.innerHTML = ''
+  const lvl = data.level
+  bars(charts, rows, lvl, 'Cost', 'At the model\'s list price', money, [
+    ['Input', 'cost_input'], ['Cached', 'cost_cached'], ['Output', 'cost_output'], ['Reasoning', 'cost_reasoning']])
+  bars(charts, rows, lvl, 'Tokens', 'In (uncached and cached) and out (reasoning apart)', count, [
+    ['Input', (r) => Math.max(0, r.tokens_in - r.tokens_cached)], ['Cached', 'tokens_cached'],
+    ['Output', (r) => Math.max(0, r.tokens_out - r.tokens_reasoning)], ['Reasoning', 'tokens_reasoning']])
+  bars(charts, rows, lvl, 'Requests', 'Served, failed, and those that loaded their model', count, [
+    ['Served', (r) => r.requests - r.errors], ['Errors', 'errors', '#f87171']], [['Model loads', 'loads']])
+  lines(charts, rows, lvl, 'Requests with errors', 'Failed requests (capacity, engine or client errors), and their share of all requests', count, [
+    ['Errors', 'errors', '#f87171'], ['Error rate %', (r) => r.requests ? 100 * r.errors / r.requests : null, '#fbbf24']])
+  bars(charts, rows, lvl, 'Time per request', 'Average, by where it went', ms, [
+    ['Waiting', 'avg_wait_ms'], ['Loading', 'avg_load_ms'], ['Prefill', 'avg_prefill_ms'], ['Decode', 'avg_decode_ms'], ['Network', 'avg_network_ms']])
+  lines(charts, rows, lvl, 'Speed', 'Tokens per second: prompt read (prefill) and written (decode)', fixed(' t/s', 0), [
+    ['In', 'in_tps'], ['Out', 'out_tps']])
+  lines(charts, rows, lvl, 'Power', 'Whole Mac, average over the requests', fixed(' W', 0), [['Watts', 'avg_watts']])
+  lines(charts, rows, lvl, 'RAM', state.models.length > 1 ? 'GB, the chosen models together' : state.models.length ? 'GB, this model' : 'GB, every model and the router', fixed(' GB', 1), [
+    ['Average', 'avg_ram_gb'], ['Peak', 'max_ram_gb']])
+  lines(charts, rows, lvl, 'Memory bandwidth', 'DRAM read and write, GB/s', fixed(' GB/s', 0), [['DRAM', 'avg_dram_gbs']])
+  lines(charts, rows, lvl, 'GPU', 'Busy share, and the TFLOPS of model work', fixed('', 1), [
+    ['GPU busy %', 'avg_gpu_util'], ['TFLOPS', 'avg_tflops']])
+  bars(charts, rows, lvl, 'Network traffic', 'Bytes of the requests themselves: bodies sent in, replies sent back', bytes, [
+    ['In', 'bytes_in'], ['Out', 'bytes_out']])
+  lines(charts, rows, lvl, 'Network speed', 'Whole Mac (Ethernet and Wi-Fi), average over the requests', mbs, [
+    ['In', 'avg_net_in_mbs'], ['Out', 'avg_net_out_mbs']])
+  lines(charts, rows, lvl, 'Concurrency', 'Most requests in flight at once', count, [['Peak', 'max_concurrent']])
+  if (lvl === 'month' && rows.some((r) => r.budget_usd)) {
+    bars(charts, rows, lvl, 'Budget used', `Share of the $${rows.find((r) => r.budget_usd).budget_usd} monthly budget`, fixed('%', 3), [['Used', 'budget_pct']])
+  }
+}
+
+function budgetFor(data) {
+  const list = data.budgets || []
+  if (state.models.length === 1) return list.find((b) => b.model === state.models[0]) || null
+  return state.models.length ? null : list.find((b) => !b.model) || null
+}
+
+// -------------------------------------------------------------------- charts
+
+const W = 560, H = 190, PAD = { l: 56, r: 8, t: 8, b: 22 }
+/** An axis label: as short as the value allows (`$0.0025`, not `$0.00250`). */
+const tick = (fmt) => (v) => fmt === money ? (v === 0 ? '$0' : '$' + Number(v.toPrecision(3)).toString()) : fmt(v)
+const val = (r, of) => typeof of === 'function' ? of(r) : r[of]
+
+function card(parent, title, note, series) {
+  const el = document.createElement('section')
+  el.className = 'card'
+  el.innerHTML = `<h2>${title}</h2><div class="note">${note}</div>
+    <div class="legend">${series.map((s, i) => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join('')}</div>`
+  parent.append(el)
+  return el
+}
+
+function scale(max) {
+  if (!(max > 0)) return { top: 1, ticks: [0] }
+  const pow = Math.pow(10, Math.floor(Math.log10(max)))
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * pow).find((s) => max / s <= 4) || pow * 10
+  const top = Math.ceil(max / step) * step
+  const ticks = []
+  for (let v = 0; v <= top + step / 2; v += step) ticks.push(v)
+  return { top, ticks }
+}
+
+function axes(rows, level, fmt, top, ticks) {
+  const iw = W - PAD.l - PAD.r, ih = H - PAD.t - PAD.b
+  const y = (v) => PAD.t + ih - (v / top) * ih
+  let s = ''
+  for (const t of ticks) s += `<line x1="${PAD.l}" x2="${W - PAD.r}" y1="${y(t)}" y2="${y(t)}" stroke="#232838" stroke-width="1"/>
+    <text x="${PAD.l - 6}" y="${y(t) + 3}" text-anchor="end">${tick(fmt)(t)}</text>`
+  const every = Math.max(1, Math.ceil(rows.length / 8))
+  rows.forEach((r, i) => {
+    if (i % every) return
+    const x = PAD.l + (i + 0.5) * (iw / rows.length)
+    s += `<text x="${x}" y="${H - 6}" text-anchor="middle">${escapeHtml(label(r.bucket, level))}</text>`
+  })
+  return { s, y, iw, ih }
+}
+
+function bars(parent, rows, level, title, note, fmt, parts, overlay = []) {
+  const series = parts.map(([name, of, color], i) => ({ name, of, color: color || COLORS[i % COLORS.length] }))
+  const over = overlay.map(([name, of]) => ({ name, of, color: '#e7e9ee' }))
+  const el = card(parent, title, note, [...series, ...over])
+  const totals = rows.map((r) => series.reduce((a, s) => a + (val(r, s.of) || 0), 0))
+  const { top, ticks } = scale(Math.max(0, ...totals, ...rows.map((r) => Math.max(0, ...over.map((o) => val(r, o.of) || 0)))))
+  const { s: grid, y, iw } = axes(rows, level, fmt, top, ticks)
+  const bw = iw / rows.length
+  let body = ''
+  rows.forEach((r, i) => {
+    let base = 0
+    const x = PAD.l + i * bw + bw * 0.15, w = Math.max(1, bw * 0.7)
+    for (const s of series) {
+      const v = val(r, s.of) || 0
+      if (v <= 0) continue
+      body += `<rect x="${x}" y="${y(base + v)}" width="${w}" height="${Math.max(0.5, y(base) - y(base + v))}" fill="${s.color}" rx="2"/>`
+      base += v
+    }
+    for (const o of over) {
+      const v = val(r, o.of) || 0
+      if (v > 0) body += `<line x1="${x}" x2="${x + w}" y1="${y(v)}" y2="${y(v)}" stroke="${o.color}" stroke-width="2"/>`
+    }
+  })
+  el.insertAdjacentHTML('beforeend', `<svg viewBox="0 0 ${W} ${H}">${grid}${body}</svg>`)
+  hover(el.querySelector('svg'), rows, level, [...series, ...over], fmt, true)
+}
+
+function lines(parent, rows, level, title, note, fmt, parts) {
+  const series = parts.map(([name, of, color], i) => ({ name, of, color: color || COLORS[i % COLORS.length] }))
+  const el = card(parent, title, note, series)
+  const vals = rows.flatMap((r) => series.map((s) => val(r, s.of))).filter((v) => v != null && r0(v))
+  const { top, ticks } = scale(Math.max(0, ...vals))
+  const { s: grid, y, iw } = axes(rows, level, fmt, top, ticks)
+  const bw = iw / rows.length
+  let body = ''
+  // Readings come with requests, so a bucket without any has none. The curve runs straight across
+  // a short lull and breaks where nothing ran for IDLE_BREAK_MIN minutes or more, which at hour
+  // level and above is any empty bucket. A reading alone between breaks shows as a dot.
+  const gapOk = (from, to) => level === 'minute' ? to - from - 1 < IDLE_BREAK_MIN : to - from === 1
+  for (const s of series) {
+    const runs = []
+    let last = -1
+    rows.forEach((r, i) => {
+      const v = val(r, s.of)
+      if (v == null || (!r.requests && !v)) return
+      if (last < 0 || !gapOk(last, i)) runs.push([])
+      runs[runs.length - 1].push([PAD.l + (i + 0.5) * bw, y(v)])
+      last = i
+    })
+    for (const pts of runs) {
+      if (pts.length === 1) { body += `<circle cx="${pts[0][0]}" cy="${pts[0][1]}" r="2.4" fill="${s.color}"/>`; continue }
+      const d = pts.map(([x, yy], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${yy.toFixed(1)}`).join(' ')
+      body += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"/>`
+    }
+  }
+  if (!vals.length) body += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">no readings in this period</text>`
+  el.insertAdjacentHTML('beforeend', `<svg viewBox="0 0 ${W} ${H}">${grid}${body}</svg>`)
+  hover(el.querySelector('svg'), rows, level, series, fmt, false)
+}
+const r0 = (v) => Number.isFinite(v)
+// Minutes without a request after which a curve breaks rather than bridging the lull.
+const IDLE_BREAK_MIN = 5
+
+function hover(svg, rows, level, series, fmt, total) {
+  const tip = $('tip')
+  svg.addEventListener('mousemove', (e) => {
+    const box = svg.getBoundingClientRect()
+    const x = (e.clientX - box.left) * (W / box.width)
+    const i = Math.floor((x - PAD.l) / ((W - PAD.l - PAD.r) / rows.length))
+    if (i < 0 || i >= rows.length) { tip.hidden = true; return }
+    const r = rows[i]
+    const items = series.map((s) => `<div><span><i style="background:${s.color}"></i>${s.name}</span><span>${fmt(val(r, s.of))}</span></div>`)
+    if (total && series.length > 1) items.push(`<div><span>Total</span><span>${fmt(series.reduce((a, s) => a + (val(r, s.of) || 0), 0))}</span></div>`)
+    tip.innerHTML = `<b>${escapeHtml(label(r.bucket, level, true))}</b>${items.join('')}<div class="muted"><span>Requests</span><span>${count(r.requests)}</span></div>`
+    tip.hidden = false
+    const left = Math.min(window.innerWidth - tip.offsetWidth - 8, e.clientX + 14)
+    tip.style.left = `${left}px`
+    tip.style.top = `${Math.max(8, e.clientY - tip.offsetHeight - 10)}px`
+  })
+  svg.addEventListener('mouseleave', () => { tip.hidden = true })
+}
+
+// ----------------------------------------------------------------------- go
+
+// ------------------------------------------------------------ live updates
+
+// The router pushes `stats` when it has recorded requests and `models` when what is loaded
+// changes; a redraw already under way takes the next push with it rather than overlapping.
+let loading = null, again = false
+async function redraw() {
+  if (loading) { again = true; return }
+  loading = load()
+  try { await loading } finally {
+    loading = null
+    if (again) { again = false; redraw() }
+  }
+}
+let events = null
+function follow() {
+  events = new EventSource('api/events')
+  events.onopen = () => { $('live').textContent = 'live'; $('live').classList.add('on') }
+  // The browser retries a dropped stream by itself (reconnecting); a refused one (an older router
+  // without /api/events, or the router down) is closed for good, and the page polls instead, trying
+  // the stream again with each poll.
+  events.onerror = () => {
+    $('live').textContent = events.readyState === EventSource.CLOSED ? 'polling' : 'reconnecting'
+    $('live').classList.remove('on')
+  }
+  events.addEventListener('stats', () => { if (state.offset === 0) redraw() })
+  events.addEventListener('models', (e) => {
+    const loaded = JSON.parse(e.data).loaded || []
+    catalog.loaded = loaded
+    $('status').textContent = loaded.length ? `loaded: ${loaded.join(', ')}` : 'nothing loaded'
+    renderControls()
+  })
+}
+follow()
+
+window.addEventListener('hashchange', () => { Object.assign(state, { level: 'day', offset: 0, models: [] }, readHash()); load() })
+loadCatalog().then(load)
+// Only while the stream is down: the router's push is otherwise what keeps the page current.
+setInterval(() => {
+  if (state.offset === 0 && !document.hidden && events.readyState !== EventSource.OPEN) {
+    loadCatalog().then(() => { renderControls(); load() })
+  }
+  if (events.readyState === EventSource.CLOSED) follow()
+}, 30000)
+</script>
+</body>
+</html>

@@ -268,8 +268,9 @@ def _desc(text: str) -> tuple[int, ...]:
 def best_local(model: str) -> tuple[str, str | None]:
     """The local model a task configured with `model` runs on now, and why it differs.
 
-    The router unloads nothing to make room, so a model that is neither taking requests nor
-    able to load would wait. Then the best model loaded and taking requests runs it instead
+    The router makes room only by unloading idle models (none at all unless its config says
+    `"evict": true`), so a model that is neither taking requests nor able to load, even after
+    that, would wait for busy ones. Then the best model loaded and taking requests runs it instead
     (`local_rank`). Anything else stays as configured: an OpenCode Go model, a local model
     that takes requests or fits, or any model when the router does not answer or nothing else
     is loaded."""

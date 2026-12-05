@@ -32,7 +32,7 @@ old `GET /proxy/status` and `POST /proxy/release`.
 
 Every request is logged without its content (router_stats.py, the config's `stats`): tokens,
 times, speeds, concurrency, list-price cost and soft-budget use, the Mac's readings.
-`GET /router/stats?level=hour|day|week|month|year&model=…&limit=…&since=…` gives the
+`GET /router/stats?level=minute|hour|day|week|month|year&model=…&limit=…&since=…` gives the
 rollups, `GET /router/requests?limit=…&model=…` the latest rows, `GET /router/budgets` and
 `GET /router/prices` what they stand at.
 
@@ -53,6 +53,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 from datetime import datetime
 from typing import Any
 
@@ -60,7 +61,7 @@ import httpx
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -71,6 +72,11 @@ log = logging.getLogger("model_router")
 
 #: The longest a request may ask to wait for room (`X-Capacity-Wait`).
 MAX_WAIT_S = 3600.0
+#: The cost page's port (the config's `stats.ui_port`; 0: none).
+UI_PORT = 8310
+UI_PAGE = Path(__file__).with_name("router_ui.html")
+#: The cost page's event stream: how often it may say there is something new.
+EVENTS_EVERY_S = 2.0
 WAIT_HEADER = "x-capacity-wait"
 
 
@@ -130,7 +136,8 @@ class Config:
     def load(cls, path: str) -> "Config":
         d = json.loads(open(os.path.expanduser(path)).read())
         models = [ModelSpec.from_json(m) for m in d["models"]]
-        ports = [p for m in models for p in m.ports] + [d.get("listen", 8300)]
+        ui = int((d.get("stats") or {}).get("ui_port", UI_PORT) or 0)
+        ports = [p for m in models for p in m.ports] + [d.get("listen", 8300)] + ([ui] if ui else [])
         backends = [m.backend_port + i for m in models for i in range(m.copies)]
         if len(set(ports)) != len(ports) or set(ports) & set(backends) or len(set(backends)) != len(backends):
             raise ValueError("every model needs its own port, and its copies their own backend ports")
@@ -194,6 +201,8 @@ class Model:
         self.rates = Rates(self.pool, lmp.model_gflop_per_token(spec.name))
         #: (time, {in_tps, out_tps, tflops}) once a second while loaded: the engine's own counters.
         self.history: collections.deque[tuple[float, dict[str, Any]]] = collections.deque(maxlen=900)
+        #: RAM its loaded copies use now, measured (Router.read_ram), in GB.
+        self.ram_now: float | None = None
         self.latest: dict | None = None
 
     @property
@@ -285,7 +294,13 @@ class Router:
                               budgets=s.get("budgets"), flush_s=float(s.get("flush_s", 10)),
                               prices_every_s=float(s.get("prices_every_s", 3600)))
         self.machine_latest: dict[str, Any] | None = None
+        #: The Mac's network speed in and out, in MB/s, over the last sample; and the counters it came from.
+        self.network_mbs: tuple[float, float] | None = None
+        self._net_last: tuple[float, int, int] | None = None
         self.memory_gb: float | None = None
+        self.ui_port = int(s.get("ui_port", UI_PORT) or 0)
+        #: What every model's copies and the router itself use now, measured, in GB.
+        self.proxy_ram_gb: float | None = None
         self.models = [Model(self, spec) for spec in config.models]
         self.by_name = {n.lower(): m for m in self.models for n in m.names}
         self.by_port = {p: m for m in self.models for p in m.spec.ports}
@@ -354,6 +369,14 @@ class Router:
                 return True
         return free >= need
 
+    def evictable_gb(self, model: Model) -> float:
+        """What loading `model` could free by unloading other models' idle copies: nothing unless
+        the config allows eviction (`"evict": true`)."""
+        if not self.evict:
+            return 0.0
+        return sum(m.spec.ram_gb for m in self.models if m is not model for c in m.copies
+                   if c.loaded and c.state == "awake" and not c.active and not c.waiting)
+
     def report(self, model: Model) -> dict[str, Any]:
         """What a capacity error says: what is needed, what holds the memory, what can take requests."""
         in_use = self.in_use_gb()
@@ -409,6 +432,14 @@ class Router:
                 self.machine_latest = base
                 with contextlib.suppress(Exception):
                     self.memory_gb = (await asyncio.to_thread(system_memory)).get("used_gb")
+                try:
+                    await self.read_ram()
+                except Exception:  # noqa: BLE001
+                    log.exception("RAM reading failed")
+                try:
+                    await self.read_network()
+                except Exception:  # noqa: BLE001
+                    log.exception("network reading failed")
                 for m in self.models:
                     if not m.loaded():
                         m.latest = None
@@ -419,6 +450,54 @@ class Router:
                         log.info("%s %s", m.spec.name, lmp.Machine.describe(m.latest, m.active))
             except Exception:  # noqa: BLE001 - a reading must never take the router down
                 log.exception("machine snapshot failed")
+
+    async def read_network(self) -> None:
+        """The Mac's network speed since the last reading, in MB/s each way."""
+        got, sent = await asyncio.to_thread(network_bytes)
+        now = time.time()
+        if self._net_last is not None:
+            t, g, o = self._net_last
+            dt = now - t
+            if dt > 0 and got >= g and sent >= o:      # counters only go down when an interface resets
+                self.network_mbs = (round((got - g) / dt / 1e6, 3), round((sent - o) / dt / 1e6, 3))
+        self._net_last = (now, got, sent)
+
+    async def read_ram(self) -> None:
+        """What each model and the whole router use now. A copy is its processes' resident memory
+        (llama.cpp's mmapped weights are resident pages), and for Splash, whose Metal buffers no
+        process size shows, also what it says it holds (`splash_memory_account_bytes`, current:
+        weights, KV cache, cached states)."""
+        table = await asyncio.to_thread(process_table)
+        kids: dict[int, list[int]] = collections.defaultdict(list)
+        for pid, (ppid, _) in table.items():
+            kids[ppid].append(pid)
+
+        def tree_gb(pid: int) -> float:
+            seen, todo, kb = set(), [pid], 0
+            while todo:
+                p = todo.pop()
+                if p in seen or p not in table:
+                    continue
+                seen.add(p)
+                kb += table[p][1]
+                todo.extend(kids.get(p, ()))
+            return kb / 1024 / 1024
+
+        total = 0.0
+        for m in self.models:
+            gb, any_loaded = 0.0, False
+            for c in m.copies:
+                if not c.loaded or c.proc is None or getattr(c.proc, "pid", -1) <= 0:
+                    continue
+                any_loaded = True
+                gb += tree_gb(c.proc.pid)
+                if m.spec.splash and c.state == "awake":
+                    gb += await splash_held_gb(c)
+            m.ram_now = round(gb, 2) if any_loaded else 0.0
+            total += m.ram_now
+        # The router itself alone: the engines are its children, counted above.
+        own = table.get(os.getpid(), (0, 0))[1] / 1024 / 1024
+        self.proxy_ram_gb = round(total + own, 2)
 
     async def rate_loop(self, every: float = 1.0) -> None:
         """Each loaded model's token rates, from its engines' counters, every `every` seconds."""
@@ -452,7 +531,7 @@ class Router:
         }
 
 
-def app_for(router: Router, power_every: float = 5.0) -> Starlette:
+def app_for(router: Router, power_every: float = 5.0):
     def port_of(request: Request) -> int | None:
         server = request.scope.get("server")
         return server[1] if server else None
@@ -539,6 +618,11 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
             trace.model_tokens = {**(trace.model_tokens or {}), "global_tflops": sum(r["tflops"] for r in each)}
         trace.machine = router.machine_latest
         trace.mem_used_gb = router.memory_gb
+        trace.model_ram_gb = model.ram_now
+        trace.model_ram_held_gb = len(model.loaded()) * model.spec.ram_gb
+        trace.proxy_ram_gb = router.proxy_ram_gb
+        trace.proxy_ram_held_gb = router.in_use_gb()
+        trace.net_in_mbs, trace.net_out_mbs = router.network_mbs or (None, None)
         try:
             router.stats.finish(trace)
         except Exception:  # noqa: BLE001 - counting must never fail a request
@@ -548,10 +632,11 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
         port = port_of(request)
         shown = [router.by_port[port]] if port in router.by_port else router.models
         free = router.budget - router.in_use_gb()
-        return JSONResponse({"object": "list", "budget_gb": router.budget, "free_gb": free, "data": [
+        return JSONResponse({"object": "list", "budget_gb": router.budget, "free_gb": free, "evict": router.evict,
+                             "data": [
             {"id": n, "object": "model", "owned_by": "local", "root": m.spec.name, "ram_gb": m.spec.ram_gb,
              "loaded": bool(m.loaded()), "accepting": m.accepting(),
-             "can_load": m.can_load(free)} for m in shown for n in m.names]})
+             "can_load": m.can_load(free + router.evictable_gb(m))} for m in shown for n in m.names]})
 
     async def status(_: Request) -> Response:
         return JSONResponse(router.status())
@@ -571,6 +656,57 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
         q = request.query_params
         return JSONResponse({"requests": await router.stats.recent(min(1000, int(q.get("limit", 50))),
                                                                      q.get("model"))})
+
+    async def series(request: Request) -> Response:
+        q = request.query_params
+        models = [m for m in (q.get("models") or "").split(",") if m]
+        try:
+            out = await router.stats.series(q.get("level", "day"), models, int(q.get("count", 24)),
+                                            max(0, int(q.get("offset", 0))))
+        except ValueError as e:
+            return JSONResponse({"error": {"message": str(e)}}, status_code=400)
+        out["budgets"] = router.stats.budget_status()
+        return JSONResponse(out)
+
+    async def model_list(_: Request) -> Response:
+        seen = await router.stats.models_seen()
+        names = [m.spec.name for m in router.models] + [m for m in seen if m.lower() not in router.by_name]
+        return JSONResponse({"models": names, "loaded": [m.spec.name for m in router.models if m.loaded()],
+                             "budgets": router.stats.budget_status(), "prices": router.stats.price_status()})
+
+    async def events(request: Request) -> Response:
+        """Server-sent events for the cost page: `stats` when requests have been recorded (at
+        most every EVENTS_EVERY_S), `models` when what is loaded changes, a comment to keep the
+        connection open otherwise."""
+        def loaded() -> list[list[Any]]:
+            return [[m.spec.name, [c.state for c in m.copies if c.loaded]] for m in router.models if m.loaded()]
+
+        async def stream():
+            version, models_now = router.stats.version, loaded()
+            yield "retry: 3000\n\n"
+            yield f"event: models\ndata: {json.dumps({'loaded': [m for m, _ in models_now]})}\n\n"
+            quiet = 0.0
+            while not await request.is_disconnected():
+                new = await router.stats.wait_for_change(version, EVENTS_EVERY_S)
+                now = loaded()
+                if now != models_now:
+                    models_now = now
+                    yield f"event: models\ndata: {json.dumps({'loaded': [m for m, _ in now]})}\n\n"
+                if new != version:
+                    version, quiet = new, 0.0
+                    yield f"event: stats\ndata: {json.dumps({'version': new})}\n\n"
+                    await asyncio.sleep(EVENTS_EVERY_S)      # at most one redraw every 2 s
+                else:
+                    quiet += EVENTS_EVERY_S
+                    if quiet >= 15:
+                        quiet = 0.0
+                        yield ": keep-alive\n\n"
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"cache-control": "no-store", "x-accel-buffering": "no"})
+
+    async def page(_: Request) -> Response:
+        return Response(UI_PAGE.read_text(), media_type="text/html; charset=utf-8",
+                        headers={"cache-control": "no-store"})
 
     async def budgets(_: Request) -> Response:
         return JSONResponse({"budgets": router.stats.budget_status()})
@@ -646,12 +782,15 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
         if trace is not None:
             trace.usage = merged.get("usage")
         reply = JSONResponse(merged)
+        if trace is not None:
+            trace.bytes_out = len(reply.body)
         record(trace, model, 200)
         return reply
 
     async def forward(request: Request) -> Response:
         t0 = time.perf_counter()
         content = await request.body()
+        received = len(content)
         model = model_of(request, content)
         if model is None:
             return unknown(request)
@@ -659,6 +798,8 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
         path = request.url.path
         trace = (rs.Trace(model=model.spec.name, endpoint=path, t0=t0)
                  if request.method == "POST" and path.startswith("/v1/") else None)
+        if trace is not None:
+            trace.bytes_in = received
         if model.spec.split_inputs and request.method == "POST" and path.endswith("/embeddings"):
             parts = lmp.split_embeddings(content, model.spec.split_inputs)
             if parts:
@@ -709,10 +850,15 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
                 async for chunk in r.aiter_raw():
                     if capture is not None:
                         capture.feed(chunk)
-                    yield tagger.feed(chunk) if tagger else chunk
+                    out = tagger.feed(chunk) if tagger else chunk
+                    if trace is not None:
+                        trace.bytes_out += len(out)
+                    yield out
                 if trace is not None:
                     trace.t_done = time.perf_counter()
                 if tagger and (rest := tagger.close()):
+                    if trace is not None:
+                        trace.bytes_out += len(rest)
                     yield rest
             except BaseException as e:
                 error = f"{type(e).__name__}: {e}"[:500]
@@ -744,11 +890,21 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
             await router.stats.stop()
             await router.stop_all()
 
-    return Starlette(routes=[
+    ui = Starlette(routes=[
+        Route("/", page, methods=["GET"]),
+        Route("/api/series", series, methods=["GET"]),
+        Route("/api/events", events, methods=["GET"]),
+        Route("/api/models", model_list, methods=["GET"]),
+        Route("/api/requests", requests_, methods=["GET"]),
+        Route("/api/budgets", budgets, methods=["GET"]),
+        Route("/api/prices", prices, methods=["GET"]),
+    ])
+    main = Starlette(routes=[
         Route("/v1/models", models, methods=["GET"]),
         Route("/router/status", status, methods=["GET"]),
         Route("/router/unload", unload, methods=["POST"]),
         Route("/router/stats", stats, methods=["GET"]),
+        Route("/router/series", series, methods=["GET"]),
         Route("/router/requests", requests_, methods=["GET"]),
         Route("/router/budgets", budgets, methods=["GET"]),
         Route("/router/prices", prices, methods=["GET"]),
@@ -756,6 +912,15 @@ def app_for(router: Router, power_every: float = 5.0) -> Starlette:
         Route("/proxy/release", unload, methods=["POST"]),
         Route("/{path:path}", forward, methods=["GET", "POST", "PUT", "DELETE", "PATCH"]),
     ], lifespan=lifespan)
+    ui_port = router.ui_port
+
+    async def app(scope, receive, send) -> None:
+        # The cost page has a port of its own; everything else (and the lifespan) is the router's.
+        if scope["type"] == "http" and ui_port and (scope.get("server") or (None, None))[1] == ui_port:
+            await ui(scope, receive, send)
+        else:
+            await main(scope, receive, send)
+    return app
 
 
 def served_as(content: bytes, name: str) -> bytes:
@@ -770,6 +935,45 @@ def served_as(content: bytes, name: str) -> bytes:
         return content
     body["model"] = name
     return json.dumps(body).encode()
+
+
+def network_bytes() -> tuple[int, int]:
+    """Bytes received and sent so far by the Mac's Ethernet and Wi-Fi interfaces (`en*`, from
+    `netstat -ibn`'s link rows). Tunnels (Tailscale's utun), loopback and bridges are left out:
+    what goes through them is counted again on an `en` interface, or never leaves the Mac."""
+    out = subprocess.run(["netstat", "-ibn"], capture_output=True, text=True, timeout=10).stdout
+    got, sent = 0, 0
+    for line in out.splitlines():
+        cols = line.split()
+        if len(cols) >= 10 and cols[0].startswith("en") and cols[2].startswith("<Link#"):
+            with contextlib.suppress(ValueError):
+                got, sent = got + int(cols[-5]), sent + int(cols[-2])
+    return got, sent
+
+
+def process_table() -> dict[int, tuple[int, int]]:
+    """Every process: pid -> (parent pid, resident KB)."""
+    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss="], capture_output=True, text=True, timeout=10).stdout
+    table = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and all(x.isdigit() for x in parts):
+            table[int(parts[0])] = (int(parts[1]), int(parts[2]))
+    return table
+
+
+async def splash_held_gb(copy: "Copy") -> float:
+    """What a Splash server says it holds now, in GB: the sum of its memory accounts' current bytes."""
+    try:
+        r = await copy.http.get(f"{copy.url}/metrics", timeout=3)
+    except httpx.HTTPError:
+        return 0.0
+    total = 0.0
+    for line in r.text.splitlines():
+        if line.startswith("splash_memory_account_bytes{") and 'measure="current"' in line:
+            with contextlib.suppress(ValueError, IndexError):
+                total += float(line.rsplit(" ", 1)[1])
+    return total / 2**30
 
 
 def with_usage(content: bytes) -> tuple[bytes, bool]:
@@ -791,14 +995,25 @@ def with_usage(content: bytes) -> tuple[bytes, bool]:
 
 
 def sockets(ports: list[int]) -> list[socket.socket]:
+    """Each port on loopback, IPv4 and IPv6: browsers resolve localhost to ::1 first. IPv6 is
+    skipped where the machine has none."""
     out = []
     for port in ports:
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        s.bind(("127.0.0.1", port))
-        s.listen(2048)
-        s.setblocking(False)
-        out.append(s)
+        for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+            s = socket.socket(family, socket.SOCK_STREAM)
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if family == socket.AF_INET6:
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            try:
+                s.bind((host, port))
+            except OSError:
+                s.close()
+                if family == socket.AF_INET6:
+                    continue
+                raise
+            s.listen(2048)
+            s.setblocking(False)
+            out.append(s)
     return out
 
 
@@ -812,7 +1027,7 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     config = Config.load(a.config)
     router = Router(config)
-    ports = [config.listen, *(p for m in config.models for p in m.ports)]
+    ports = [config.listen, *(p for m in config.models for p in m.ports)] + ([router.ui_port] if router.ui_port else [])
     server = uvicorn.Server(uvicorn.Config(app_for(router, a.power_every), log_level="warning",
                                            timeout_graceful_shutdown=60))
     log.info("serving %d models on %s within %g GB", len(config.models), ports, config.budget_gb)

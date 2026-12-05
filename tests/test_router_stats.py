@@ -83,7 +83,8 @@ def test_a_row_has_times_speeds_counts_cost_and_budget() -> None:
     row = s.finish(trace(wait_s=0.05, load_s=0.0, machine={"watts": {"system_w": 120.0}, "gpu": {"active": 0.5},
                                                              "dram": {"total": {"avg_gbs": 300.0}}},
                          model_tokens={"in_tps": 900, "out_tps": 80, "tflops": 1.5}, global_tokens=(1000, 100),
-                         model_concurrent=2, other_concurrent=1))
+                         model_concurrent=2, other_concurrent=1, model_ram_gb=41.5, model_ram_held_gb=60,
+                         proxy_ram_gb=190.2, proxy_ram_held_gb=220))
     assert (row["tokens_in"], row["tokens_cached"], row["tokens_out"], row["tokens_reasoning"]) == (1000, 400, 200, 50)
     assert row["prefill_ms"] == 300 and row["decode_ms"] == 500 and row["wait_ms"] == pytest.approx(60)
     assert row["in_tps"] == pytest.approx(2000) and row["out_tps"] == pytest.approx(400)
@@ -91,6 +92,13 @@ def test_a_row_has_times_speeds_counts_cost_and_budget() -> None:
     assert (row["model_in_tps"], row["global_out_tps"], row["tflops"]) == (900, 100, 1.5)
     assert (row["watts"], row["gpu_util"], row["dram_gbs"]) == (120, 50, 300)
     assert (row["model_requests"], row["global_requests"]) == (1, 1)
+    assert (row["model_ram_gb"], row["model_ram_held_gb"], row["proxy_ram_gb"], row["proxy_ram_held_gb"]) == \
+        (41.5, 60, 190.2, 220)
+    roll = rs.rollup([row])
+    day = next(v for (lvl, _, m), v in roll.items() if lvl == "day" and m == "Q")
+    every = next(v for (lvl, _, m), v in roll.items() if lvl == "day" and m == rs.ALL)
+    assert (day["max_ram_gb"], every["max_ram_gb"]) == (41.5, 190.2)
+    assert rs.derive(every, None)["avg_ram_gb"] == 190.2
     assert row["cost_total"] == pytest.approx((600 * 0.1 + 400 * 0.05 + 200 * 0.8) / 1e6)
     assert row["budget_pct"] == pytest.approx(100 * row["cost_total"] / 1000)
     again = s.finish(trace(model="Other"))
@@ -103,6 +111,7 @@ def test_weeks_start_on_monday_and_months_on_the_first() -> None:
     b = rs.buckets(datetime(2026, 12, 5, 15, 42).timestamp())     # a Saturday
     assert b["week"].day == 30 and b["week"].month == 11 and b["month"].day == 1 and b["hour"].hour == 15
     assert b["year"].month == 1
+    assert (b["minute"].hour, b["minute"].minute, b["minute"].second) == (15, 42, 0)
 
 
 # ------------------------------------------------------------------ database
@@ -149,20 +158,28 @@ def test_rows_and_rollups_are_written_in_batches_and_prices_only_when_they_chang
         months = await s.aggregates("month", "Q")
         recent = await s.recent(2)
         n_prices = await s.pool.fetchval("SELECT count(*) FROM prices")
+        await s.flush()
+        q = "SELECT model, bucket, requests, tokens_in, cost_total FROM rollups WHERE level = 'minute' ORDER BY 1, 2"
+        async with s.pool.acquire() as c:
+            minutes_live = [tuple(r) for r in await c.fetch(q)]
+            await c.execute("DELETE FROM rollups WHERE level = 'minute'")
+            rebuilt = await rs.rebuild_level(c, "minute")
+            minutes_rebuilt = [tuple(r) for r in await c.fetch(q)]
         await s.stop()
 
         again = rs.Stats(stats_db, budgets=[{"name": "global", "usd": 1000}], read_prices=dict)
         await again.start()
         counts = (again.total, again.counts.get("Q"))
         await again.stop()
-        return row, days, months, recent, n_prices, counts
-    row, days, months, recent, n_prices, counts = asyncio.run(go())
+        return row, days, months, recent, n_prices, counts, minutes_live, minutes_rebuilt, rebuilt
+    row, days, months, recent, n_prices, counts, minutes_live, minutes_rebuilt, rebuilt = asyncio.run(go())
     assert n_prices == 3
     assert row["model_requests"] == 4 and row["global_requests"] == 5 and row["model_budget_pct"] > row["budget_pct"]
     day = days[0]
     assert day["requests"] == 5 and day["tokens_in"] == 5000 and day["tokens_cached"] == 2000
     assert day["max_concurrent"] == 0 and day["in_tps"] == pytest.approx(2000) and day["avg_prefill_ms"] == 300
     assert months[0]["requests"] == 4 and months[0]["budget_usd"] == 10 and months[0]["budget_pct"] > 0
+    assert minutes_live == minutes_rebuilt and rebuilt[0] == 5
     assert recent[0]["model"] == "Q" and "content" not in recent[0]
     assert counts == (5, 4)                            # counts and spend come back after a restart
 
@@ -178,6 +195,7 @@ def test_the_router_logs_a_request_with_its_usage_and_serves_the_aggregates(monk
     router, app = tm.make(servers, 230, [dict(tm.SMALL, prices=["x/small"])])
     router.stats.prices["Small"] = (None, {"source": "x/small", **rs.price_of([{"input": 1, "output": 2}])})
     router.stats.budgets = {"global": {"id": None, "model": None, "usd": 1000.0}}
+    router.network_mbs = (1.5, 0.25)
 
     async def go():
         r = await tm.chat(app, "Small")
@@ -192,8 +210,12 @@ def test_the_router_logs_a_request_with_its_usage_and_serves_the_aggregates(monk
     assert r.status_code == 200 and capacity.status_code == 404
     row = logged[0]
     assert row["model"] == "Small" and row["tokens_in"] == 10 and row["tokens_out"] == 4 and row["loaded_fresh"]
+    assert row["model_ram_held_gb"] == 60 and row["proxy_ram_held_gb"] == 60
     assert row["copy_port"] == 8221 and row["model_concurrent"] == 1 and row["cost_total"] == pytest.approx(18 / 1e6)
     assert row["prefill_ms"] == 3 and row["decode_ms"] == 8
+    assert row["bytes_in"] > 20 and row["bytes_out"] == len(r.content)
+    assert (row["net_in_mbs"], row["net_out_mbs"]) == (1.5, 0.25)
+    assert hours["rows"][0]["bytes_out"] == len(r.content) and hours["rows"][0]["avg_net_in_mbs"] == 1.5
     assert hours["rows"][0]["requests"] == 1 and bad.status_code == 400
     assert budgets[0]["name"] == "global" and budgets[0]["used_usd"] == pytest.approx(18 / 1e6, abs=1e-6)
 
@@ -206,3 +228,122 @@ async def _started(self, servers):
 
 async def _stopped(self):
     self.proc, self.state = None, "stopped"
+
+
+def test_ram_is_each_copys_process_tree_and_splash_adds_what_it_holds(monkeypatch) -> None:
+    import test_model_router as tm
+    servers = {"started": [], "stopped": [], "gate": None}
+    monkeypatch.setattr(tm.lmp.Backend, "_start", lambda self: _started(self, servers))
+    monkeypatch.setattr(tm.lmp.Backend, "stop", lambda self: _stopped(self))
+    router, app = tm.make(servers, 230, [dict(tm.SMALL, splash=True), dict(tm.BIG, ram_gb=100)])
+    me = os.getpid()
+    # The engines are the router's children: the router's own share is counted once, without them.
+    table = {100: (me, 1024 * 1024), 101: (100, 512 * 1024), 200: (me, 3 * 1024 * 1024), me: (1, 256 * 1024)}
+    monkeypatch.setattr(tm.router_mod, "process_table", lambda: table)
+
+    async def held(copy):
+        return 40.0
+    monkeypatch.setattr(tm.router_mod, "splash_held_gb", held)
+
+    async def go():
+        await tm.chat(app, "Small")
+        await tm.chat(app, "Big")
+        small, big = router.models
+        small.copies[0].proc.pid, big.copies[0].proc.pid = 100, 200
+        small.copies[0].state = big.copies[0].state = "awake"
+        await router.read_ram()
+        return small.ram_now, big.ram_now, router.proxy_ram_gb
+    assert asyncio.run(go()) == (41.5, 3.0, 44.75)
+
+
+def test_a_series_fills_empty_buckets_sums_the_chosen_models_and_pages_back() -> None:
+    s = rs.Stats(None, budgets=[{"name": "global", "usd": 1000}])
+    now = time.time()
+    s.finish(trace(at=now, model="A"))
+    s.finish(trace(at=now, model="B"))
+    s.finish(trace(at=now - 3 * 3600, model="A"))
+
+    async def go():
+        every = await s.series("hour", None, 6)
+        both = await s.series("hour", ["A", "B"], 6)
+        only = await s.series("hour", ["B"], 6)
+        before = await s.series("hour", None, 6, offset=1)
+        minutes = await s.series("minute", None, 60)
+        return every, both, only, before, minutes
+    every, both, only, before, minutes = asyncio.run(go())
+    assert len(minutes["rows"]) == 60 and minutes["rows"][-1]["requests"] == 2 and sum(r["requests"] for r in minutes["rows"]) == 2
+    assert len(every["rows"]) == 6 and [r["requests"] for r in every["rows"]] == [0, 0, 1, 0, 0, 2]
+    assert [r["requests"] for r in both["rows"]][-1] == 2 and [r["requests"] for r in only["rows"]][-1] == 1
+    assert every["rows"][-1]["tokens_in"] == 2000 and every["rows"][0]["bucket"] < every["rows"][-1]["bucket"]
+    assert [r["requests"] for r in before["rows"]] == [0] * 6 and before["older"] is False
+    with pytest.raises(ValueError):
+        asyncio.run(s.series("fortnight"))
+
+
+def test_the_cost_page_has_a_port_of_its_own(monkeypatch) -> None:
+    import test_model_router as tm
+    servers = {"started": [], "stopped": [], "gate": None}
+    monkeypatch.setattr(tm.lmp.Backend, "_start", lambda self: _started(self, servers))
+    monkeypatch.setattr(tm.lmp.Backend, "stop", lambda self: _stopped(self))
+    router, app = tm.make(servers, 230, [tm.SMALL])
+
+    async def go():
+        await tm.chat(app, "Small")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8310") as c:
+            page = await c.get("/")
+            series = (await c.get("/api/series", params={"level": "day", "count": 3, "models": "Small"})).json()
+            listed = (await c.get("/api/models")).json()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8300") as c:
+            on_main = (await c.get("/router/series", params={"level": "hour"})).json()
+        return page, series, listed, on_main
+    page, series, listed, on_main = asyncio.run(go())
+    assert page.status_code == 200 and "Model router · cost" in page.text
+    assert series["models"] == ["Small"] and series["rows"][-1]["requests"] == 1 and len(series["rows"]) == 3
+    assert listed["models"] == ["Small"] and listed["loaded"] == ["Small"]
+    assert on_main["rows"][-1]["requests"] == 1
+
+
+def test_a_follower_wakes_when_a_request_is_recorded_and_not_before() -> None:
+    s = rs.Stats(None)
+
+    async def go():
+        start = s.version
+        quiet = await s.wait_for_change(start, 0.05)           # nothing recorded: times out
+        waiter = asyncio.create_task(s.wait_for_change(start, 5))
+        await asyncio.sleep(0.01)
+        assert not waiter.done()
+        s.finish(trace())
+        woke = await asyncio.wait_for(waiter, 1)
+        return start, quiet, woke
+    start, quiet, woke = asyncio.run(go())
+    assert quiet == start and woke == start + 1
+
+
+NETSTAT = """Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
+lo0        16384 <Link#1>                        9000     0     900000     9000     0     900000     0
+en0        1500  <Link#10>   7c:d6:2c:02:67:35       10     0   5000000       20     0    1000000     0
+en0        1500  10/24         10.0.0.132            10     -   5000000       20     -    1000000     -
+en1        1500  <Link#11>   7c:d6:2c:02:67:36        1     0    1000000        2     0     500000     0
+utun4      1280  <Link#30>                          5     0    7777777        5     0    7777777     0
+"""
+
+
+def test_the_macs_network_speed_counts_ethernet_and_wifi_once(monkeypatch) -> None:
+    import subprocess
+    import test_model_router as tm
+    listing = {"out": NETSTAT}
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, listing["out"], ""))
+    assert tm.router_mod.network_bytes() == (6_000_000, 1_500_000)      # en0 and en1 link rows only
+    router, _ = tm.make({"started": [], "stopped": [], "gate": None}, 230, [tm.SMALL])
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(tm.router_mod.time, "time", lambda: clock["t"])
+
+    async def go():
+        await router.read_network()
+        first = router.network_mbs
+        clock["t"] += 2
+        listing["out"] = NETSTAT.replace("5000000", "9000000").replace(" 1000000     0", " 2000000     0", 1)
+        await router.read_network()
+        return first, router.network_mbs
+    first, then = asyncio.run(go())
+    assert first is None and then == (2.0, 0.5)

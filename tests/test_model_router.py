@@ -291,3 +291,40 @@ def test_the_config_must_give_every_model_its_own_ports_and_fit_the_budget(tmp_p
         {"name": "A", "serve": "x", "port": 8190, "backend_port": 8191, "ram_gb": 10, "ramgb": 3}]}))
     with pytest.raises(ValueError, match="unknown keys"):
         router_mod.Config.load(str(p))
+
+
+def test_with_eviction_idle_models_count_as_room_and_busy_ones_do_not(servers):
+    router, app = make(servers, 230, [BIG, MID, SMALL], evict=True)
+
+    async def listed():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8300") as c:
+            return {m["id"]: m for m in (await c.get("/v1/models")).json()["data"]}
+
+    async def go():
+        await chat(app, "Mid")
+        await chat(app, "Small")                      # 155 of 230 held, both idle
+        idle = await listed()
+        servers["gate"] = asyncio.Event()             # replies wait from here on
+        busy = asyncio.create_task(chat(app, "Small"))
+        while not router.models[2].active:
+            await asyncio.sleep(0.01)
+        held = await listed()                         # Small busy: 75 free + Mid's 95 idle = 170 < 190
+        servers["gate"].set()
+        await busy
+        return idle, held
+    idle, held = asyncio.run(go())
+    assert idle["Big"]["can_load"] is True
+    assert held["Big"]["can_load"] is False
+
+
+def test_ports_listen_on_ipv4_and_ipv6_loopback() -> None:
+    import socket as so
+    probe = so.socket(); probe.bind(("127.0.0.1", 0)); port = probe.getsockname()[1]; probe.close()
+    socks = router_mod.sockets([port])
+    try:
+        assert ("127.0.0.1", port) in [s.getsockname()[:2] for s in socks]
+        if any(s.family == so.AF_INET6 for s in socks):
+            assert ("::1", port) in [s.getsockname()[:2] for s in socks]
+    finally:
+        for s in socks:
+            s.close()

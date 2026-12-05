@@ -283,7 +283,7 @@ class TaskManager:
 
         A local OpenCode model that is not loaded and has no room to load
         gives way to the best local model loaded now (`opencode.best_local`):
-        the model router unloads nothing to make room. `note` tells the task."""
+        the model router never unloads a model in use. `note` tells the task."""
         if task.is_todos or task.is_ideation:
             chosen = self.config.planner_model
         else:
