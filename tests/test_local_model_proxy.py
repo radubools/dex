@@ -569,6 +569,20 @@ def test_a_pool_sends_each_request_to_the_least_busy_replica():
     assert (pool.active, pool.waiting) == (2, 1)
 
 
+def test_with_scale_at_a_copy_fills_before_the_next_one_starts():
+    a, b = (proxy.Backend("true", port, "m", sleep_after=0, stop_after=3600) for port in (9001, 9002))
+    pool = proxy.Pool([a, b], scale_at=8)
+    for n in range(8):                           # the first 8 at once: all on the first copy
+        assert pool.pick() is a
+        a.active += 1
+    assert pool.pick() is b                      # the 9th starts the second
+    b.active = 8
+    a.active = 9
+    assert pool.pick() is b                      # every copy full: the least busy
+    a.active = 3                                 # the first has room again: back to it
+    assert pool.pick() is a
+
+
 def test_a_pool_reads_as_one_backend():
     a, b = (proxy.Backend("true", port, "m", sleep_after=0, stop_after=3600) for port in (9001, 9002))
     pool = proxy.Pool([a, b])

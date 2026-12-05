@@ -30,7 +30,9 @@ vLLM never unloads by itself, so this proxy sits on the address dex knows
   (Splash refuses more than 64), half of N at a time so the prompt's start stays cached;
 - `--replicas N` runs N copies of the server (backend port, +1, ...) and sends each request to the
   least busy, for a server that serves one request at a time; `--per-replica M` sends at most M
-  to one copy at once, and the rest wait in the proxy;
+  to one copy at once, and the rest wait in the proxy; `--scale-at M` fills each copy up to M
+  requests before the next one starts (a server that batches, such as Splash: one copy serves
+  up to 8 as well as two would, and a second copy only helps past that);
 - every chat completion it forwards carries the latest snapshot as an extra `dex_machine`
   field: in a stream, on the first `data:` chunk, on any chunk once a newer snapshot exists,
   and on the closing one (a finish reason or usage); in a JSON reply, at its top level.
@@ -498,12 +500,19 @@ class Pool:
     batched schedulers fail for that model, 2026-11-27), N copies serve N at once. `per_replica`
     caps the requests sent to one copy at once; the rest wait in the proxy for a free one (8 copies
     of Inkling with 16 requests ran out of memory: MTPLX refused 4 prompts). Releasing, for a
-    peer, stops them all; idle copies stop on their own. Everything else reads like one Backend."""
+    peer, stops them all; idle copies stop on their own. Everything else reads like one Backend.
 
-    def __init__(self, replicas: list[Backend], per_replica: int = 0) -> None:
+    `scale_at` is for a server that batches: a copy takes requests until it has that many, and
+    only then does the next copy get one (and start, if it is stopped). Splash runs at most 8
+    requests at once; Qwen4 35B-A3B on one copy gave 245 t/s at 8 at once, two copies sharing
+    those 8 gave 277, and spread evenly from the second request two copies were slower than one
+    (144 against 171 t/s at 2), 2026-12-04. Past every copy's share, the least busy one."""
+
+    def __init__(self, replicas: list[Backend], per_replica: int = 0, scale_at: int = 0) -> None:
         if not replicas:
             raise ValueError("a pool needs at least one replica")
         self.replicas = replicas
+        self.scale_at = scale_at
         if per_replica > 0:
             for b in replicas:
                 b.slots = asyncio.Semaphore(per_replica)
@@ -513,6 +522,10 @@ class Pool:
         self.http, self.url = first.http, first.url
 
     def pick(self) -> Backend:
+        if self.scale_at > 0:
+            room = [b for b in self.replicas if b.active + b.waiting < self.scale_at]
+            if room:
+                return min(room, key=lambda b: b.port)
         return min(self.replicas, key=lambda b: (b.active + b.waiting, b.port))
 
     @property
@@ -832,13 +845,16 @@ def main() -> None:
     ap.add_argument("--per-replica", type=int, default=0,
                     help="with --replicas: requests one copy serves at once; the rest wait in the proxy for a "
                          "free copy (default 0, no limit)")
+    ap.add_argument("--scale-at", type=int, default=0,
+                    help="with --replicas: requests a copy takes before the next copy gets one (and starts); for a "
+                         "server that batches, e.g. 8 for Splash. Default 0: each request to the least busy copy")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     def one(port: int) -> Backend:
         return Backend(a.serve, port, a.model, a.sleep_after, a.stop_after, start_timeout=a.start_timeout,
                        peers=a.peer, stop_grace=a.stop_grace, ready_path=a.ready_path)
     backend = one(a.backend_port) if a.replicas <= 1 else Pool([one(a.backend_port + i) for i in range(a.replicas)],
-                                                                   per_replica=a.per_replica)
+                                                                   per_replica=a.per_replica, scale_at=a.scale_at)
     uvicorn.run(app_for(backend, a.power_every, model_gflop_per_token(a.model), a.max_images), host="127.0.0.1", port=a.port, log_level="warning",
                 timeout_graceful_shutdown=max(40, a.stop_grace + 10))
 

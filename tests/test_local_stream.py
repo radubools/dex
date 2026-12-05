@@ -93,7 +93,8 @@ def test_streamed_tokens_become_blocks_and_the_whole_parts_are_not_shown_again(m
         events.append(getattr(m, "event", None) or type(m).__name__)
     kinds = [(e["type"], (e.get("content_block") or e.get("delta") or {}).get("type")) if isinstance(e, dict) else e
              for e in events]
-    assert kinds == [("content_block_start", "thinking"), ("content_block_delta", "thinking_delta"),
+    # A reply's start is a model request the runner times (2a98f04), then its blocks.
+    assert kinds == ["SystemMessage", ("content_block_start", "thinking"), ("content_block_delta", "thinking_delta"),
                      ("content_block_delta", "thinking_delta"), ("content_block_stop", None),
                      ("content_block_start", "text"), ("content_block_delta", "text_delta"),
                      ("content_block_stop", None)]

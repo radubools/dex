@@ -1076,7 +1076,7 @@ class RemoteBridge:
             await self.followup(project, message, body)
             return
         if body.get("kind") == "stop":
-            await self.stop(project, message, body)
+            await self.stop_task(project, message, body)
             return
         request_id = str(body.get("requestId") or "")
         if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
@@ -1265,7 +1265,7 @@ class RemoteBridge:
         if owner != project:
             raise NotHere(root)
 
-    async def stop(self, project: str, message: dict[str, Any], body: dict[str, Any]) -> None:
+    async def stop_task(self, project: str, message: dict[str, Any], body: dict[str, Any]) -> None:
         """Stop a task, from the page: `taskId` is the task as listed. Cancels
         whichever attempts of it are not finished, as dex's own Stop does."""
         assert self.google is not None

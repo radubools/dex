@@ -59,6 +59,12 @@ tasks = [
     "python-calamine>=0.2",
     # `music-packages` writes MIDI.
     "pretty_midi>=0.2.10",
+    # `game-story` and `change-order-model` fit models with scikit-learn.
+    "scikit-learn>=1.5",
+    # The `*-decisions` and `edil-corpus` skills fetch models and tokenize with these
+    # directly (they also arrive with laya-mlx, but only on a machine with that extra).
+    "huggingface_hub>=0.24",
+    "tokenizers>=0.20",
 ]
 # Typed decisions from a local model, for the `laya-decisions` skill. An extra
 # for the same reason manim is: it pulls mlx, which ships arm64 macOS wheels

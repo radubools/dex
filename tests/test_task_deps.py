@@ -515,7 +515,15 @@ async def test_a_free_slot_takes_a_prioritized_paused_task_before_queued_work(ma
     claimed = await manager.tasks.claim("w")
     assert claimed.id == paused.id
     assert claimed.resumed_from == "sess-9" and claimed.finished_at is None
-    assert (await manager.tasks.claim("w")).id == queued.id
+    # Claims skip a row another connection holds (FOR UPDATE SKIP LOCKED), and the
+    # submit's own background work can briefly hold the queued one: a worker would
+    # take it on its next pass, so the test tries again rather than once.
+    for _ in range(50):
+        again = await manager.tasks.claim("w")
+        if again is not None:
+            break
+        await asyncio.sleep(0.02)
+    assert again is not None and again.id == queued.id
 
 
 async def test_a_power_task_runs_in_the_power_thread_as_a_dependency(manager, db):
