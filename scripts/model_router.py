@@ -97,6 +97,8 @@ def maker_of(name: str) -> dict[str, str] | None:
             return {"name": m["name"], "org": m.get("org", ""), "logo": f"logos/{m['logo']}"}
     return None
 CATALOG = "~/.dex/local-models.json"
+#: A request still in flight after this long (it was never logged) no longer counts as active.
+IN_FLIGHT_MAX_S = 4 * 3600
 #: The metrics page's event stream: how often it may say there is something new.
 EVENTS_EVERY_S = 2.0
 WAIT_HEADER = "x-capacity-wait"
@@ -320,6 +322,8 @@ class Router:
                               budgets=s.get("budgets"), flush_s=float(s.get("flush_s", 10)),
                               prices_every_s=float(s.get("prices_every_s", 3600)))
         self.machine_latest: dict[str, Any] | None = None
+        #: The requests being answered now, by id(trace): their API keys are the clients active now.
+        self.in_flight: dict[int, rs.Trace] = {}
         #: The Mac's network speed in and out, in MB/s, over the last sample; and the counters it came from.
         self.network_mbs: tuple[float, float] | None = None
         self._net_last: tuple[float, int, int] | None = None
@@ -541,6 +545,15 @@ class Router:
                 if r:
                     m.history.append((time.time(), r))
 
+    def active_keys(self) -> list[dict[str, Any]]:
+        """The API keys with requests in flight now and how many each, most first. A request is
+        forgotten when it is logged, or after IN_FLIGHT_MAX_S if something kept it from that."""
+        now = time.time()
+        for k in [k for k, t in self.in_flight.items() if now - t.at > IN_FLIGHT_MAX_S]:
+            del self.in_flight[k]
+        counts = collections.Counter(t.api_key for t in self.in_flight.values())
+        return [{"key": k, "running": n} for k, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+
     def now(self) -> dict[str, Any]:
         """What the router is doing this moment, for the page's top bar: the Mac's power draw and
         memory bandwidth (its latest reading, every few seconds, loaded or not), requests running and
@@ -553,6 +566,7 @@ class Router:
                 "dram_gbs": ((machine.get("dram") or {}).get("total") or {}).get("avg_gbs"),
                 "running": sum(c.active for m in self.models for c in m.copies),
                 "waiting": sum(c.waiting for m in self.models for c in m.copies),
+                "keys": self.active_keys(),
                 **{k: round(sum(float(r.get(k) or 0) for r in fresh), 3) for k in ("in_tps", "out_tps", "tflops")}}
 
     async def stop_all(self) -> None:
@@ -648,6 +662,7 @@ def app_for(router: Router, power_every: float = 5.0):
         """The request's row, with what its model, all models and the Mac were doing as it ended."""
         if trace is None:
             return
+        router.in_flight.pop(id(trace), None)
         trace.status, trace.error = status, error
         trace.t_end = trace.t_end or time.perf_counter()
         start, end = trace.at, time.time()
@@ -706,11 +721,32 @@ def app_for(router: Router, power_every: float = 5.0):
         q = request.query_params
         models = [m for m in (q.get("models") or "").split(",") if m]
         try:
+            # `api_keys` (comma-separated) chooses several clients; `api_key` one, as before.
+            keys = [k for k in (q.get("api_keys") or q.get("api_key") or "").split(",") if k] or rs.ALL
             out = await router.stats.series(q.get("level", "day"), models, int(q.get("count", 24)),
-                                            max(0, int(q.get("offset", 0))), q.get("api_key") or rs.ALL)
+                                            max(0, int(q.get("offset", 0))), keys,
+                                            [x for x in (q.get("statuses") or "").split(",") if x])
         except ValueError as e:
             return JSONResponse({"error": {"message": str(e)}}, status_code=400)
         out["budgets"] = router.stats.budget_status()
+        return JSONResponse(out)
+
+    async def logs(request: Request) -> Response:
+        """A page of the logged requests in a window, for the page's Logs tab: `level`, `count`,
+        `offset` as /api/series, or `start` and `end` (ISO times: one bar of a chart), `models`,
+        `api_keys` and `statuses` (comma-separated), `page`, `size`, and `sort` as
+        `column:asc,column:desc` (the first deciding first)."""
+        q = request.query_params
+        split = lambda v: [x for x in (v or "").split(",") if x]  # noqa: E731
+        sort = [(c, d or "asc") for c, _, d in (x.partition(":") for x in split(q.get("sort")))]
+        when = lambda v: datetime.fromisoformat(v).astimezone() if v else None  # noqa: E731
+        try:
+            out = await router.stats.logs(q.get("level", "day"), int(q.get("count", 24)), max(0, int(q.get("offset", 0))),
+                                          split(q.get("models")), split(q.get("api_keys")),
+                                          int(q.get("page", 1)), int(q.get("size", 50)), sort,
+                                          split(q.get("statuses")), when(q.get("start")), when(q.get("end")))
+        except ValueError as e:
+            return JSONResponse({"error": {"message": str(e)}}, status_code=400)
         return JSONResponse(out)
 
     async def model_list(_: Request) -> Response:
@@ -718,6 +754,7 @@ def app_for(router: Router, power_every: float = 5.0):
         names = [m.spec.name for m in router.models] + [m for m in seen if m.lower() not in router.by_name]
         return JSONResponse({"models": names, "loaded": [m.spec.name for m in router.models if m.loaded()],
                              "api_keys": await router.stats.keys_seen(),
+                             "statuses": await router.stats.statuses_seen(),
                              "budgets": router.stats.budget_status(), "prices": router.stats.price_status()})
 
     async def cards(_: Request) -> Response:
@@ -883,6 +920,7 @@ def app_for(router: Router, power_every: float = 5.0):
         if trace is not None:
             trace.bytes_in = received
             trace.api_key = api_key_of(request)
+            router.in_flight[id(trace)] = trace
         if model.spec.split_inputs and request.method == "POST" and path.endswith("/embeddings"):
             parts = lmp.split_embeddings(content, model.spec.split_inputs)
             if parts:
@@ -981,6 +1019,7 @@ def app_for(router: Router, power_every: float = 5.0):
         Route("/api/events", events, methods=["GET"]),
         Route("/api/models", model_list, methods=["GET"]),
         Route("/api/cards", cards, methods=["GET"]),
+        Route("/api/logs", logs, methods=["GET"]),
         Route("/api/requests", requests_, methods=["GET"]),
         Route("/api/budgets", budgets, methods=["GET"]),
         Route("/api/prices", prices, methods=["GET"]),

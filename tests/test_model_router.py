@@ -345,6 +345,19 @@ def test_each_request_is_logged_with_the_key_its_client_sent(servers):
     keys, mine = asyncio.run(go())
     assert sorted(keys) == ["dex-studio-ml", "local", "opencode-studio"]
     assert [r["api_key"] for r in mine] == ["dex-studio-ml"]
+    assert router.in_flight == {}, "a logged request is no longer active"
+
+
+def test_the_summary_names_the_keys_with_requests_in_flight(servers):
+    """The header's key pills: each client answered now, most requests first; a request left
+    unlogged too long stops counting."""
+    router, _ = make(servers, 230, [SMALL])
+    for i, (key, age) in enumerate([("opencode-mba", 5), ("dex-studio-ml", 1), ("opencode-mba", 60),
+                                    ("benchmark", router_mod.IN_FLIGHT_MAX_S + 10)]):
+        router.in_flight[i] = router_mod.rs.Trace(model="Small", endpoint="/v1/chat/completions", t0=0.0,
+                                       api_key=key, at=time.time() - age)
+    assert router.now()["keys"] == [{"key": "opencode-mba", "running": 2}, {"key": "dex-studio-ml", "running": 1}]
+    assert len(router.in_flight) == 3
 
 
 def test_the_summary_is_what_runs_now_and_reads_zero_when_nothing_does(servers, monkeypatch):
@@ -365,7 +378,7 @@ def test_the_summary_is_what_runs_now_and_reads_zero_when_nothing_does(servers, 
     big.history.append((time.time() - 10, {"in_tps": 1.0, "out_tps": 1.0, "tflops": 1.0}))  # stale: not now
     big.history.rotate(1)
     busy = asyncio.run(summary())
-    assert idle == {"running": 0, "waiting": 0, "in_tps": 0, "out_tps": 0, "tflops": 0,
+    assert idle == {"running": 0, "waiting": 0, "keys": [], "in_tps": 0, "out_tps": 0, "tflops": 0,
                     "memory_gb": 179.0, "memory_total_gb": 512.0, "watts": None, "dram_gbs": None}
     assert (busy["watts"], busy["dram_gbs"]) == (130.1, 196.0)
     assert busy["running"] == 3 and busy["waiting"] == 1

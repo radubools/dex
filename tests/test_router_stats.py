@@ -95,8 +95,8 @@ def test_a_row_has_times_speeds_counts_cost_and_budget() -> None:
     assert (row["model_ram_gb"], row["model_ram_held_gb"], row["proxy_ram_gb"], row["proxy_ram_held_gb"]) == \
         (41.5, 60, 190.2, 220)
     roll = rs.rollup([row])
-    day = next(v for (lvl, _, m, k), v in roll.items() if lvl == "day" and m == "Q" and k == rs.ALL)
-    every = next(v for (lvl, _, m, k), v in roll.items() if lvl == "day" and m == rs.ALL and k == rs.ALL)
+    day = next(v for (lvl, _, m, k, st), v in roll.items() if lvl == "day" and m == "Q" and k == rs.ALL and st == rs.ALL)
+    every = next(v for (lvl, _, m, k, st), v in roll.items() if lvl == "day" and m == rs.ALL and k == rs.ALL and st == rs.ALL)
     assert (day["max_ram_gb"], every["max_ram_gb"]) == (41.5, 190.2)
     assert rs.derive(every, None)["avg_ram_gb"] == 190.2
     assert row["cost_total"] == pytest.approx((600 * 0.1 + 400 * 0.05 + 200 * 0.8) / 1e6)
@@ -159,7 +159,8 @@ def test_rows_and_rollups_are_written_in_batches_and_prices_only_when_they_chang
         recent = await s.recent(2)
         n_prices = await s.pool.fetchval("SELECT count(*) FROM prices")
         await s.flush()
-        q = "SELECT model, api_key, bucket, requests, tokens_in, cost_total FROM rollups WHERE level = 'minute' ORDER BY 1, 2, 3"
+        q = ("SELECT model, api_key, bucket, requests, tokens_in, cost_total FROM rollups WHERE level = 'minute' "
+             "AND status = '*' ORDER BY 1, 2, 3")
         async with s.pool.acquire() as c:
             minutes_live = [tuple(r) for r in await c.fetch(q)]
             await c.execute("DELETE FROM rollups WHERE level = 'minute'")
@@ -278,6 +279,109 @@ def test_a_series_fills_empty_buckets_sums_the_chosen_models_and_pages_back() ->
     assert [r["requests"] for r in before["rows"]] == [0] * 6 and before["older"] is False
     with pytest.raises(ValueError):
         asyncio.run(s.series("fortnight"))
+
+
+def test_a_series_sums_the_chosen_keys_and_counts_a_models_ram_once() -> None:
+    """Several API keys at once, as the Metrics page's key dropdown chooses them: their requests
+    add up, while RAM is the model's whichever client asked, so it is not counted per key."""
+    s = rs.Stats(None, budgets=[{"name": "global", "usd": 1000}])
+    now = time.time()
+    for key in ("a", "b", "c"):
+        s.finish(trace(at=now, model="A", api_key=key, model_ram_gb=40.0))
+
+    async def go():
+        return (await s.series("hour", None, 2, api_key=["a", "b"]),
+                await s.series("hour", ["A"], 2, api_key=["a", "b"]),
+                await s.series("hour", None, 2, api_key="c"),
+                await s.series("hour", None, 2))
+    two, two_a, one, every = asyncio.run(go())
+    assert [r["requests"] for r in (two["rows"][-1], two_a["rows"][-1], one["rows"][-1], every["rows"][-1])] == [2, 2, 1, 3]
+    assert two["api_keys"] == ["a", "b"] and every["api_keys"] == ["*"]
+    assert two_a["rows"][-1]["max_ram_gb"] == 40.0
+
+
+def test_buckets_start_at_the_offset_in_force_then_across_daylight_saving(monkeypatch) -> None:
+    """A year back from December in a zone with DST: twelve distinct months, each at local
+    midnight; and the two 1:30s of a fall-back night are two hours of the same day."""
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
+    time.tzset()
+    try:
+        starts = [rs.buckets(datetime.fromisoformat("2026-12-06T08:00:00-08:00").timestamp())["month"]]
+        for _ in range(11):
+            starts.append(rs.buckets(starts[-1].timestamp() - 1)["month"])
+        assert [(d.month, d.hour, d.day) for d in sorted(starts)] == [(m, 0, 1) for m in range(1, 13)]
+        assert sorted(starts)[10].isoformat() == "2026-11-01T00:00:00-07:00"
+        early, late = (rs.buckets(datetime.fromisoformat(f"2026-11-01T01:30:00{z}").timestamp()) for z in ("-07:00", "-08:00"))
+        assert early["day"] == late["day"] and early["hour"] != late["hour"]
+    finally:
+        monkeypatch.delenv("TZ")
+        time.tzset()
+
+
+def _log_traces(s) -> float:
+    now = time.time()
+    for i, (model, key, out, status) in enumerate([("A", "x", 100, 200), ("B", "x", 300, 499), ("A", "y", 300, 200),
+                                                    ("A", "x", 200, 200)]):
+        t = trace(at=now - 60 + i, model=model, api_key=key, status=status)
+        t.usage = {**t.usage, "completion_tokens": out}
+        s.finish(t)
+    s.finish(trace(at=now - 3 * 86400, model="A", api_key="x"))     # before the day's window
+    return now
+
+
+def _check_logs(s, now, start=None) -> None:
+    at = lambda t: datetime.fromtimestamp(t).astimezone()  # noqa: E731
+
+    async def go():
+        if start:
+            await start()
+        failed = await s.logs("hour", 24, statuses=["499"])
+        both = await s.logs("hour", 24, statuses=[200, "499"])
+        bar = await s.logs(start=at(now - 61), end=at(now - 58.5))       # one bar's own window
+        bar_ok = await s.logs(start=at(now - 61), end=at(now - 58.5), statuses=["200"])
+        with pytest.raises(ValueError):
+            await s.logs(start=at(now), end=at(now - 60))
+        minutes = [await s.series("minute", count=5, statuses=st) for st in (None, ["499"], ["200"], ["200", "499"])]
+        x_failed = await s.series("minute", count=5, api_key=["x"], statuses=["499"])
+        seen = await s.statuses_seen()
+        every = await s.logs("hour", 24)
+        a_x = await s.logs("hour", 24, models=["A"], api_keys=["x"])
+        by = await s.logs("hour", 24, sort=[("tokens_out", "desc"), ("model", "asc")], size=2)
+        page2 = await s.logs("hour", 24, sort=[("tokens_out", "desc"), ("model", "asc")], size=2, page=2)
+        week = await s.logs("day", 7)
+        with pytest.raises(ValueError):
+            await s.logs("hour", 24, sort=[("nope; drop table", "asc")])
+        if start:
+            await s.stop()
+        return every, a_x, by, page2, week, failed, both, bar, bar_ok, minutes, x_failed, seen
+    every, a_x, by, page2, week, failed, both, bar, bar_ok, minutes, x_failed, seen = asyncio.run(go())
+    assert failed["total"] == 1 and failed["rows"][0]["model"] == "B" and failed["statuses"] == [499]
+    assert both["total"] == 4
+    assert bar["total"] == 2 and {r["model"] for r in bar["rows"]} == {"A", "B"} and bar["end"] is not None
+    assert bar_ok["total"] == 1 and bar_ok["rows"][0]["model"] == "A"
+    assert [sum(r["requests"] for r in m["rows"]) for m in minutes] == [4, 1, 3, 4]
+    assert [sum(r["errors"] for r in m["rows"]) for m in minutes] == [1, 1, 0, 1]
+    assert minutes[1]["statuses"] == ["499"] and minutes[0]["statuses"] == []
+    assert sum(r["requests"] for r in x_failed["rows"]) == 1
+    assert seen == [200, 499]
+    assert every["total"] == 4 and every["end"] is None and "api_key" in every["columns"]
+    assert [r["tokens_out"] for r in every["rows"]] == [200, 300, 300, 100], "newest first by default"
+    assert a_x["total"] == 2 and {(r["model"], r["api_key"]) for r in a_x["rows"]} == {("A", "x")}
+    assert [(r["tokens_out"], r["model"]) for r in by["rows"] + page2["rows"]] == [(300, "A"), (300, "B"), (200, "A"), (100, "A")]
+    assert (by["pages"], page2["page"], by["total"]) == (2, 2, 4)
+    assert week["total"] == 5
+
+
+def test_the_logs_are_a_window_of_requests_filtered_sorted_and_paged() -> None:
+    """The Logs tab: requests in the same window as the charts, by model and key, sorted by
+    several columns (the first deciding first), a page at a time; in memory."""
+    s = rs.Stats(None, budgets=[{"name": "global", "usd": 1000}])
+    _check_logs(s, _log_traces(s))
+
+
+def test_the_logs_come_the_same_from_the_database(stats_db) -> None:
+    s = rs.Stats(stats_db, budgets=[{"name": "global", "usd": 1000}], flush_s=3600, read_prices=lambda: {})
+    _check_logs(s, _log_traces(s), s.start)
 
 
 def test_the_cost_page_has_a_port_of_its_own(monkeypatch) -> None:
@@ -452,7 +556,8 @@ def test_a_single_token_reply_has_no_decode_speed() -> None:
     assert row["out_tps"] is None and row["in_tps"] == pytest.approx(4000)
     at = datetime(2026, 12, 6, 9).astimezone()
     rows = [{**row, "at": at, "status": 200, "loaded_fresh": False, "model_concurrent": 1, "other_concurrent": 0}]
-    minute = next(v for (lvl, _, m, k), v in rs.rollup(rows).items() if lvl == "minute" and m == "Q" and k == rs.ALL)
+    minute = next(v for (lvl, _, m, k, st), v in rs.rollup(rows).items()
+                  if lvl == "minute" and m == "Q" and k == rs.ALL and st == rs.ALL)
     assert minute["decode_tokens"] == 0
 
 
@@ -488,7 +593,7 @@ def test_requests_are_counted_by_api_key_as_well_as_for_all(stats_db) -> None:
     assert [r["model"] for r in oc] == ["F"] and oc[0]["api_key"] == "opencode-studio"
     assert series["rows"][-1]["requests"] == 2 and series["api_key"] == "dex-studio-ml"
     assert totals["Q"]["requests"] == 3 and totals["F"]["requests"] == 1      # not counted once per key too
-    assert pk == 4
+    assert pk == 5
 
 
 def test_each_request_points_at_its_key_in_api_keys(stats_db) -> None:
@@ -510,7 +615,7 @@ def test_each_request_points_at_its_key_in_api_keys(stats_db) -> None:
         await c.execute("DELETE FROM rollups")
         await rs.rebuild_level(c, "day")
         by_key = {r["api_key"]: r["requests"] for r in await c.fetch(
-            "SELECT api_key, requests FROM rollups WHERE model = '*'")}
+            "SELECT api_key, requests FROM rollups WHERE model = '*' AND status = '*'")}
         await c.close()
         return keys, n_keys, by_key
     keys, n_keys, by_key = asyncio.run(go())

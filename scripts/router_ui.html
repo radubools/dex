@@ -26,7 +26,23 @@ header { flex-wrap: wrap; row-gap: 8px; }
 .rundown .fig { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
   padding: 2px 8px; white-space: nowrap; cursor: default; }
 .rundown .fig b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
-@media (max-width: 900px) { .rundown { order: 10; width: 100%; } }
+@media (max-width: 900px) { .rundown, .budget-pill, .keys { order: 10; } .rundown { width: 100%; } }
+/* The month's spend against the global budget, in dollars: amber past 80%, red past it. */
+.keys { display: flex; gap: 6px; flex-wrap: wrap; }
+.keys .key { font-size: 11px; color: var(--text); border: 1px solid var(--line); border-radius: 999px;
+  padding: 2px 9px; white-space: nowrap; }
+.keys .key small { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 3px; }
+.keys .model { display: inline-flex; align-items: center; gap: 6px; }
+.keys .model::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--add);
+  box-shadow: 0 0 0 2px var(--add-bg); }
+.keys .model.none { color: var(--muted); }
+.keys .model.none::before { background: var(--muted); box-shadow: none; opacity: 0.6; }
+.budget-pill { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
+  padding: 2px 9px; white-space: nowrap; }
+.budget-pill b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.budget-pill.near { border-color: var(--warn); }
+.budget-pill.over { border-color: var(--del); }
+.budget-pill.over b { color: var(--del); }
 .live { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
 .live::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
   background: var(--muted); margin-right: 6px; vertical-align: 1px; }
@@ -38,6 +54,44 @@ main { max-width: 1180px; margin: 0 auto; padding: 16px 18px 48px; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 .error { color: var(--del); }
+/* Logs tab: a table of the logged requests. The page scrolls (no box of its own, which would
+   catch the sticky headings), so the column headings stick right under the page header; a
+   table wider than the window scrolls the page sideways, the header staying put. */
+.logwrap { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); width: max-content; min-width: 100%; }
+.logs { border-collapse: separate; border-spacing: 0; font-size: 12px; font-variant-numeric: tabular-nums; width: 100%; }
+.logs th:first-child { border-top-left-radius: 11px; } .logs th:last-child { border-top-right-radius: 11px; }
+/* A wide table scrolls the whole page sideways; the body grows to its width so the top bar,
+   sticky on both axes, stays in view at the window's width. */
+body.wide { width: max-content; min-width: 100%; }
+body.wide header { left: 0; width: 100vw; box-sizing: border-box; }
+.logs th { position: sticky; top: var(--header-h, 52px); z-index: 2; background: var(--panel-2); color: var(--muted); font-weight: 500;
+  text-align: right; padding: 7px 9px; border-bottom: 1px solid var(--line); white-space: nowrap; cursor: pointer;
+  user-select: none; -webkit-user-select: none; }
+.logs th:hover { color: var(--text); }
+.logs th.sorted { color: var(--text); }
+.logs th .arrow { color: var(--accent); margin-left: 4px; }
+.logs th .arrow small { font-size: 9px; vertical-align: super; margin-left: 1px; }
+.logs td { text-align: right; padding: 5px 9px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
+  white-space: nowrap; }
+.logs td.text, .logs th.text { text-align: left; }
+.logs td.err { color: var(--del); white-space: normal; min-width: 220px; }
+.logs tr.failed td { background: color-mix(in srgb, var(--del) 6%, transparent); }
+.logs .empty { text-align: center; color: var(--muted); padding: 24px; }
+.btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px;
+  font: inherit; font-size: 12px; cursor: pointer; }
+.btn:hover { border-color: var(--accent); }
+.btn:disabled { opacity: 0.4; cursor: default; border-color: var(--line); }
+.pages { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+#logs-view .range { min-width: 0; }
+/* The Logs tab's table is wide: the page takes the window's width there. */
+body.wide main { max-width: none; }
+#logs-view .controls .row { gap: 8px; }
+/* The page is as wide as the table there: the controls keep to the window, wrapping, and stay put
+   when it scrolls sideways. */
+#logs-view .controls { position: sticky; left: 18px; max-width: calc(100vw - 36px); }
+/* Being sticky, the controls stack on their own: above the table's sticky heading row (2), so their
+   dropdowns open over it; below the top bar (5). */
+#logs-view .controls { z-index: 3; }
 .controls { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .segmented { display: inline-flex; background: var(--panel-2); border: 1px solid var(--line);
@@ -46,9 +100,30 @@ main { max-width: 1180px; margin: 0 auto; padding: 16px 18px 48px; }
   border-radius: 999px; cursor: pointer; font: inherit; font-size: 13px; text-transform: capitalize; }
 .segmented button.on { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.keypick { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
-.keypick select { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
-  padding: 5px 8px; font: inherit; font-size: 12px; max-width: 220px; }
+/* The model and API key filters: a button that opens a list of checkboxes, "All" on top. */
+.pick { position: relative; }
+/* A click on a chart's bar sets the Logs tab to it: a note says so, and the tab is marked until opened. */
+#toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 20; max-width: min(560px, 92vw);
+  background: var(--panel-2); border: 1px solid var(--accent); border-radius: 10px; padding: 8px 12px; font-size: 12px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+#toast button { margin-left: 10px; }
+#tabs button.fresh::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%;
+  background: var(--accent); vertical-align: middle; }
+.pick > button { display: inline-flex; align-items: center; gap: 6px; max-width: 300px; background: var(--panel-2);
+  color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; font: inherit;
+  font-size: 12px; cursor: pointer; }
+.pick > button .what { color: var(--muted); }
+.pick > button .chosen { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick > button[aria-expanded="true"] { border-color: var(--accent); }
+.pick .list { position: absolute; z-index: 9; top: calc(100% + 6px); left: 0; min-width: 240px; max-height: 60vh;
+  overflow-y: auto; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 6px;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.45); }
+.pick label { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; font-size: 12px;
+  cursor: pointer; white-space: nowrap; }
+.pick label:hover { background: var(--panel); }
+.pick label.all { border-bottom: 1px solid var(--line); border-radius: 6px 6px 0 0; margin-bottom: 4px; }
+.pick input { accent-color: var(--accent); margin: 0; }
+.pick .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--add); margin-left: auto; flex: none; }
 .chip { border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
   border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
 .chip.on { color: var(--text); border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
@@ -78,6 +153,12 @@ svg { display: block; width: 100%; height: auto; overflow: visible; }
 svg text { fill: var(--muted); font-size: 10px; }
 .tip { position: fixed; z-index: 10; pointer-events: none; background: var(--panel-2); border: 1px solid var(--line);
   border-radius: 10px; padding: 8px 10px; font-size: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.4); min-width: 170px; }
+.pop { position: fixed; z-index: 11; pointer-events: none; max-width: min(320px, 90vw); background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px; font-size: 12px; color: var(--text);
+  box-shadow: 0 8px 24px rgba(0,0,0,0.4); }
+[data-pop] { cursor: help; }
+/* A drag across a chart moves its tooltip rather than selecting text or, sideways, scrolling. */
+.charts svg { touch-action: pan-y; user-select: none; -webkit-user-select: none; }
 .tip b { display: block; margin-bottom: 4px; font-weight: 600; }
 .tip div { display: flex; justify-content: space-between; gap: 14px; }
 .tip i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; }
@@ -133,7 +214,7 @@ svg text { fill: var(--muted); font-size: 10px; }
 .stats3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .stats3 .cell { padding: 6px 8px; }
 .stats3 .value { font-size: 14px; }
-.compare { margin-bottom: 12px; min-width: 0; }
+.compare { margin: 12px 0; min-width: 0; }
 .compare .scroll { overflow-x: auto; }
 .compare .bench th { white-space: normal; overflow-wrap: anywhere; vertical-align: bottom; }
 .compare .bench td:first-child { white-space: nowrap; }
@@ -145,53 +226,100 @@ svg text { fill: var(--muted); font-size: 10px; }
 <body>
 <header>
   <h1>Model router</h1>
-  <div class="segmented" id="tabs"><button data-tab="metrics">Metrics</button><button data-tab="models">Models</button></div>
-  <span class="muted" id="status"></span>
+  <div class="segmented" id="tabs"><button data-tab="metrics">Metrics</button><button data-tab="logs">Logs</button><button data-tab="models">Models</button></div>
   <span class="rundown" id="rundown" hidden></span>
+  <span class="budget-pill" id="budget-pill" hidden></span>
+  <span class="keys" id="keys" aria-label="API keys with requests running now"></span>
+  <span class="keys" id="loaded" aria-label="Models loaded now"></span>
   <span class="spacer"></span>
   <span class="live" id="live" title="Live updates from the router">offline</span>
   <span class="muted small" id="updated"></span>
   <button class="icon-btn" id="refresh" aria-label="Refresh" title="Refresh">↻</button>
 </header>
+<div id="toast" role="status" hidden></div>
 <main>
  <section id="metrics-view">
   <div class="controls">
     <div class="row">
       <div class="segmented" id="levels"></div>
-      <label class="keypick">API key <select id="api-key" aria-label="API key"></select></label>
+      <div class="pick" id="model-pick"></div>
+      <div class="pick" id="key-pick"></div>
+      <div class="pick" id="status-pick"></div>
       <div class="pager">
         <button class="icon-btn" id="older" aria-label="Previous period">‹</button>
         <span class="range" id="range"></span>
         <button class="icon-btn" id="newer" aria-label="Next period">›</button>
       </div>
     </div>
-    <div class="row"><div class="chips" id="models"></div></div>
   </div>
   <p class="error" id="error" hidden></p>
   <div class="grid" id="kpis"></div>
   <div class="charts" id="charts"></div>
  </section>
+ <section id="logs-view" hidden>
+  <div class="controls">
+    <div class="row">
+      <div class="segmented" id="log-levels"></div>
+      <div class="pick" id="log-model-pick"></div>
+      <div class="pick" id="log-key-pick"></div>
+      <div class="pick" id="log-status-pick"></div>
+      <div class="pick" id="log-col-pick"></div>
+      <div class="pager">
+        <button class="icon-btn" id="log-older" aria-label="Previous period">‹</button>
+        <span class="range" id="log-range"></span>
+        <button class="icon-btn" id="log-newer" aria-label="Next period">›</button>
+      </div>
+      <div class="pages" aria-label="Pages">
+        <button class="btn" id="log-first" aria-label="First page" title="First page">«</button>
+        <button class="btn" id="log-prev" aria-label="Previous page" title="Previous page">‹</button>
+        <span id="log-page"></span>
+        <button class="btn" id="log-next" aria-label="Next page" title="Next page">›</button>
+        <button class="btn" id="log-last" aria-label="Last page" title="Last page">»</button>
+      </div>
+      <button class="btn" id="log-reset" title="Back to the last day, every model, key and status, the usual columns, newest first">Reset</button>
+    </div>
+  </div>
+  <div class="logwrap"><table class="logs" id="logs"><thead></thead><tbody></tbody></table></div>
+ </section>
  <section id="models-view" hidden>
-  <div class="controls"><div class="row"><div class="chips" id="card-chips"></div></div></div>
-  <p class="muted small" id="cards-note"></p>
-  <div id="compare"></div>
+  <div class="controls"><div class="row"><div class="pick" id="card-pick"></div></div></div>
   <div class="carousel-bar">
     <button class="icon-btn" id="cards-prev" aria-label="Previous cards">‹</button>
     <button class="icon-btn" id="cards-next" aria-label="Next cards">›</button>
     <span class="range muted small" id="cards-range"></span>
   </div>
   <div class="cards" id="cards"></div>
+  <div id="compare"></div>
  </section>
 </main>
 <div class="tip" id="tip" hidden></div>
+<div class="pop" id="pop" role="tooltip" hidden></div>
 <script>
 // How many buckets each granularity shows, and how a bucket is named on the axis.
+// The windows the page shows, each ending now so the latest point is on the right: the last hour
+// by the minute, the last day (24 hours) by the hour, the last week (7 days) and month (30 days)
+// by the day, the last year (12 months) by the month. ‹ and › step a whole window.
+// `level` in the URL is the window.
 const LEVELS = [
-  { id: 'minute', count: 60 }, { id: 'hour', count: 24 }, { id: 'day', count: 30 }, { id: 'week', count: 12 },
-  { id: 'month', count: 12 }, { id: 'year', count: 5 },
+  { id: 'hour', level: 'minute', count: 60 }, { id: 'day', level: 'hour', count: 24 },
+  { id: 'week', level: 'day', count: 7 }, { id: 'month', level: 'day', count: 30 },
+  { id: 'year', level: 'month', count: 12 },
 ]
+// The Logs tab has a minute too: the requests of the minute now.
+const LOG_LEVELS = [{ id: 'minute', level: 'minute', count: 1 }, ...LEVELS]
+const WINDOW_TITLES = { minute: 'minute', hour: 'hour, by the minute', day: '24 hours, by the hour', week: '7 days, by the day',
+  month: '30 days, by the day', year: '12 months, by the month' }
+// What a chart's bar is: a minute, an hour, a day, a week, a month or a year.
+const BAR_LEVELS = ['minute', 'hour', 'day', 'week', 'month', 'year']
+const STATUS_TEXT = { 200: 'OK', 400: 'bad request', 401: 'unauthorized', 403: 'forbidden', 404: 'not found', 408: 'timeout',
+  413: 'too large', 422: 'unprocessable', 429: 'too many requests', 499: 'client closed', 500: 'server error',
+  502: 'bad gateway', 503: 'unavailable', 504: 'gateway timeout' }
+// The Logs tab's own filters: a window (or one bar of a Metrics chart, `bar`), models, keys and
+// statuses. A click on a bar sets them all from the Metrics tab.
+function logFresh() { return { level: 'day', offset: 0, models: [], apiKeys: [], statuses: [], bar: null } }
 const COLORS = ['#7dd3fc', '#4ade80', '#fbbf24', '#f87171', '#c4b5fd', '#fb923c', '#f9a8d4', '#a3e635', '#67e8f9', '#e879f9']
-const state = Object.assign({ tab: 'metrics', level: 'day', offset: 0, models: [], cards: [], apiKey: '', cardTab: 'general' }, readHash())
+const state = Object.assign({ tab: 'metrics', level: 'day', offset: 0, models: [], cards: [], apiKeys: [], statuses: [],
+  cardTab: 'general', log: logFresh(), logPage: 1, logSort: [], logCols: null }, readHash())
 let catalog = { models: [], loaded: [] }
 let last = null
 
@@ -206,20 +334,46 @@ const fixed = (unit, d = 1) => (n) => n == null ? '–' : `${Number(n).toFixed(d
 function readHash() {
   const q = new URLSearchParams(location.hash.slice(1))
   const out = {}
-  if (q.get('tab') === 'models') out.tab = 'models'
+  if (['models', 'logs'].includes(q.get('tab'))) out.tab = q.get('tab')
+  if (q.get('page')) out.logPage = Math.max(1, parseInt(q.get('page'), 10) || 1)
+  if (q.get('sort')) out.logSort = q.get('sort').split(',').filter(Boolean).map((x) => { const [c, d] = x.split(':'); return [c, d === 'desc' ? 'desc' : 'asc'] })
+  if (q.get('cols')) out.logCols = q.get('cols') === '*' ? [] : q.get('cols').split(',').filter(Boolean)
   if (q.get('cards')) out.cards = q.get('cards').split(',').filter(Boolean)
   if (LEVELS.some((l) => l.id === q.get('level'))) out.level = q.get('level')
   if (q.get('offset')) out.offset = Math.max(0, parseInt(q.get('offset'), 10) || 0)
   if (q.get('models')) out.models = q.get('models').split(',').filter(Boolean)
-  if (q.get('key')) out.apiKey = q.get('key')
+  if (q.get('key')) out.apiKeys = q.get('key').split(',').filter(Boolean)
+  if (q.get('status')) out.statuses = q.get('status').split(',').filter(Boolean)
   if (q.get('ctab')) out.cardTab = q.get('ctab')
+  // The Logs tab's filters, l-prefixed: its window, or one bar (`lbar=hour@<start>`).
+  const log = logFresh()
+  const list = (k) => (q.get(k) || '').split(',').filter(Boolean)
+  if (LOG_LEVELS.some((l) => l.id === q.get('llevel'))) log.level = q.get('llevel')
+  if (q.get('loffset')) log.offset = Math.max(0, parseInt(q.get('loffset'), 10) || 0)
+  log.models = list('lmodels'); log.apiKeys = list('lkey'); log.statuses = list('lstatus')
+  const bar = q.get('lbar') || '', cut = bar.indexOf('@')
+  if (cut > 0 && BAR_LEVELS.includes(bar.slice(0, cut)) && !Number.isNaN(Date.parse(bar.slice(cut + 1)))) {
+    log.bar = { level: bar.slice(0, cut), start: bar.slice(cut + 1) }
+  }
+  out.log = log
   return out
 }
 function writeHash() {
   const q = new URLSearchParams({ level: state.level, offset: String(state.offset) })
   if (state.models.length) q.set('models', state.models.join(','))
-  if (state.apiKey) q.set('key', state.apiKey)
-  if (state.tab === 'models') q.set('tab', 'models')
+  if (state.apiKeys.length) q.set('key', state.apiKeys.join(','))
+  if (state.statuses.length) q.set('status', state.statuses.join(','))
+  if (state.tab !== 'metrics') q.set('tab', state.tab)
+  const L = state.log
+  if (L.level !== 'day') q.set('llevel', L.level)
+  if (L.offset) q.set('loffset', String(L.offset))
+  if (L.models.length) q.set('lmodels', L.models.join(','))
+  if (L.apiKeys.length) q.set('lkey', L.apiKeys.join(','))
+  if (L.statuses.length) q.set('lstatus', L.statuses.join(','))
+  if (L.bar) q.set('lbar', `${L.bar.level}@${L.bar.start}`)
+  if (state.logPage > 1) q.set('page', String(state.logPage))
+  if (state.logSort.length) q.set('sort', state.logSort.map(([c, d]) => `${c}:${d}`).join(','))
+  if (state.logCols) q.set('cols', state.logCols.length ? state.logCols.join(',') : '*')
   if (state.cards.length) q.set('cards', state.cards.join(','))
   if (state.cardTab !== 'general') q.set('ctab', state.cardTab)
   history.replaceState(null, '', '#' + q)
@@ -242,28 +396,71 @@ function renderControls() {
   for (const l of LEVELS) {
     const b = document.createElement('button')
     b.textContent = l.id
+    b.title = `The last ${WINDOW_TITLES[l.id]}`
     b.className = state.level === l.id ? 'on' : ''
     b.onclick = () => { state.level = l.id; state.offset = 0; load() }
     $('levels').append(b)
   }
-  // Every key a request has come with, most used first; "All keys" sums them.
-  const keys = [...new Set([...(catalog.api_keys || []), ...(state.apiKey ? [state.apiKey] : [])])]
-  $('api-key').innerHTML = `<option value="">All keys</option>` +
-    keys.map((k) => `<option value="${escapeHtml(k)}"${k === state.apiKey ? ' selected' : ''}>${escapeHtml(k)}</option>`).join('')
-  $('api-key').value = state.apiKey
-  const box = $('models')
-  box.innerHTML = ''
-  const all = chip('All models', state.models.length === 0, () => { state.models = []; load() })
-  box.append(all)
-  for (const m of catalog.models) {
-    const on = state.models.includes(m)
-    const c = chip(m, on, () => {
-      state.models = on ? state.models.filter((x) => x !== m) : [...state.models, m]
-      load()
-    }, catalog.loaded.includes(m))
-    box.append(c)
-  }
+  // Models and API keys, several of each at once; none chosen is all of them, summed. Models
+  // loaded now carry a green dot; keys come most used first.
+  multiPick($('model-pick'), 'models', 'Models', 'All models', catalog.models.map((m) => ({ value: m, dot: catalog.loaded.includes(m) })),
+    state.models, (chosen) => { state.models = chosen; load() })
+  const keys = [...new Set([...(catalog.api_keys || []), ...state.apiKeys])]
+  multiPick($('key-pick'), 'keys', 'API keys', 'All keys', keys.map((k) => ({ value: k })),
+    state.apiKeys, (chosen) => { state.apiKeys = chosen; state.offset = 0; load() })
+  multiPick($('status-pick'), 'statuses', 'Status', 'All statuses', statusOptions(state.statuses),
+    state.statuses, (chosen) => { state.statuses = chosen; load() })
 }
+// Every HTTP status the router has logged, and any chosen before it was seen, lowest first.
+function statusOptions(chosen) {
+  return [...new Set([...(catalog.statuses || []).map(String), ...chosen])].sort((a, b) => a - b)
+    .map((v) => ({ value: v, text: `${v} ${STATUS_TEXT[v] || ''}`.trim() }))
+}
+
+// A multi-select dropdown: a button naming what is chosen, and a list of checkboxes with "All"
+// (none chosen) on top. Each tick applies at once and the list stays open, until a click
+// outside it or Escape. `openPick` keeps it open while the controls are drawn again.
+let openPick = null
+// `every`: "All" shows as every box ticked, and unticking one leaves the others (the Logs tab's
+// columns); otherwise "All" leaves the boxes empty and a tick picks only that one (the filters).
+function multiPick(box, id, what, allText, options, chosen, change, every = false) {
+  if (every && !chosen.length) chosen = options.map((o) => o.value)
+  const on = new Set(chosen)
+  const all = every ? on.size === options.length : !on.size
+  const named = (v) => options.find((o) => o.value === v)?.text || v
+  const summary = all ? allText : !on.size ? 'none' : on.size === 1 ? named([...on][0]) : `${on.size} chosen`
+  const open = openPick === id
+  const html = `<button type="button" aria-haspopup="listbox" aria-expanded="${open}" title="${escapeHtml(all ? allText : [...on].map(named).join(', '))}">` +
+    `<span class="what">${escapeHtml(what)}:</span><span class="chosen">${escapeHtml(summary)}</span><span aria-hidden="true">▾</span></button>` +
+    (open ? `<div class="list" role="listbox" aria-multiselectable="true" aria-label="${escapeHtml(what)}">` +
+      `<label class="all"><input type="checkbox" data-all aria-label="${escapeHtml(allText)}"${all ? ' checked' : ''}> ${escapeHtml(allText)}</label>` +
+      options.map((o) => `<label><input type="checkbox" value="${escapeHtml(o.value)}"${on.has(o.value) ? ' checked' : ''}> ` +
+        `${escapeHtml(o.text || o.value)}${o.dot ? '<span class="dot" title="loaded now"></span>' : ''}</label>`).join('') + '</div>' : '')
+  // The page redraws its controls on every live update: an unchanged dropdown is left alone, so
+  // an open list keeps its scroll and the box under the pointer.
+  if (box.dataset.html === html) return
+  box.dataset.html = html
+  box.innerHTML = html
+  box.querySelector('button').onclick = () => { openPick = open ? null : id; box.dataset.html = ''; redrawPick() }
+  box.querySelectorAll('input').forEach((input) => {
+    input.onchange = () => {
+      if (input.hasAttribute('data-all')) return change([])
+      // In the order picked (the Models tab shows its cards that way); every one ticked is all.
+      const next = input.checked ? [...chosen.filter((v) => v !== input.value), input.value] : chosen.filter((v) => v !== input.value)
+      if (every && !next.length) { input.checked = true; return }   // a table keeps one column at least
+      change(next.length === options.length ? [] : next)
+    }
+  })
+}
+// Opening or closing a list draws the open tab's controls again.
+function redrawPick() {
+  if (state.tab === 'models') { if (lastCards) renderCards(lastCards) }
+  else if (state.tab === 'logs') renderLogControls()
+  else renderControls()
+}
+function closePick() { openPick = null; redrawPick() }
+document.addEventListener('pointerdown', (e) => { if (openPick && !e.target.closest('.pick')) closePick() })
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && openPick) closePick() })
 function chip(text, on, click, loaded) {
   const b = document.createElement('button')
   b.className = 'chip' + (on ? ' on' : '')
@@ -277,9 +474,8 @@ $('refresh').onclick = async () => {
   const b = $('refresh')
   b.classList.add('spinning')
   b.disabled = true
-  try { await loadCatalog(); await (state.tab === 'models' ? loadCards() : load()) } finally { b.classList.remove('spinning'); b.disabled = false }
+  try { await loadCatalog(); await (state.tab === 'models' ? loadCards() : state.tab === 'logs' ? loadLogs() : load()) } finally { b.classList.remove('spinning'); b.disabled = false }
 }
-$('api-key').onchange = (e) => { state.apiKey = e.target.value; state.offset = 0; load() }
 $('older').onclick = () => { state.offset += 1; load() }
 $('newer').onclick = () => { if (state.offset > 0) { state.offset -= 1; load() } }
 
@@ -296,7 +492,7 @@ async function getJson(url) {
 // prefill and decode tokens a second, all models together. Nothing running reads 0.
 async function loadSummary() {
   if (document.hidden) return
-  try { renderSummary(await getJson('api/summary')) } catch { $('rundown').hidden = true }
+  try { renderSummary(await getJson('api/summary')) } catch { $('rundown').hidden = true; $('keys').innerHTML = '' }
 }
 
 function renderSummary(s) {
@@ -313,24 +509,37 @@ function renderSummary(s) {
     [num(s.out_tps), 'decode t/s', 'Tokens written a second now, all models'],
   ]
   $('rundown').innerHTML = figs.map(([v, label, tip]) =>
-    `<span class="fig" title="${escapeHtml(tip)}"><b>${escapeHtml(String(v))}</b> ${escapeHtml(label)}</span>`).join('')
+    `<span class="fig" data-pop="${escapeHtml(tip)}" data-pop-id="fig-${escapeHtml(label)}" tabindex="0"><b>${escapeHtml(String(v))}</b> ${escapeHtml(label)}</span>`).join('')
   $('rundown').hidden = false
+  // A pill per client answered now (its API key), with its requests when more than one.
+  $('keys').innerHTML = (s.keys || []).map((k) =>
+    `<span class="key" tabindex="0" data-pop-id="key-${escapeHtml(k.key)}" data-pop="${escapeHtml(`Client with API key “${k.key}”: ${k.running} request${k.running === 1 ? '' : 's'} running now`)}">🔑 ${escapeHtml(k.key)}${k.running > 1 ? `<small>×${k.running}</small>` : ''}</span>`).join('')
+  popRendered()
 }
 
+// Loads overlap (a filter changed while a live update's load was on its way): only the latest
+// one draws, so an older answer for the old filters never replaces the newer one.
+let loadSeq = 0
 async function load() {
+  const mine = ++loadSeq
   writeHash()
   renderControls()
-  const level = LEVELS.find((l) => l.id === state.level)
-  const q = new URLSearchParams({ level: level.id, count: String(level.count), offset: String(state.offset) })
+  const win = LEVELS.find((l) => l.id === state.level) || LEVELS[1]
+  const q = new URLSearchParams({ level: win.level, count: String(win.count), offset: String(state.offset) })
   if (state.models.length) q.set('models', state.models.join(','))
-  if (state.apiKey) q.set('api_key', state.apiKey)
+  if (state.apiKeys.length) q.set('api_keys', state.apiKeys.join(','))
+  // One key also as `api_key`, which a router older than `api_keys` still reads.
+  if (state.apiKeys.length === 1) q.set('api_key', state.apiKeys[0])
+  if (state.statuses.length) q.set('statuses', state.statuses.join(','))
   try {
     const data = await getJson('api/series?' + q)
+    if (mine !== loadSeq) return
     last = data
     $('error').hidden = true
     render(data)
     $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
   } catch (e) {
+    if (mine !== loadSeq) return
     $('error').textContent = String(e.message || e)
     $('error').hidden = false
   }
@@ -339,15 +548,45 @@ async function load() {
 async function loadCatalog() {
   try {
     catalog = await getJson('api/models')
-    $('status').textContent = catalog.loaded.length ? `loaded: ${catalog.loaded.join(', ')}` : 'nothing loaded'
+    renderBudgetPill(catalog.budgets || [])
+    renderLoaded(catalog.loaded)
   } catch (e) { /* the chart still loads */ }
+}
+
+// The header's model pills, after the API keys: a green dot and the name of each model loaded
+// now (from /api/models, then the router's live `models` events); a grey one when none is.
+function renderLoaded(loaded) {
+  const pill = (cls, text, tip, id) =>
+    `<span class="key model${cls}" tabindex="0" data-pop-id="${escapeHtml(id)}" data-pop="${escapeHtml(tip)}">${escapeHtml(text)}</span>`
+  $('loaded').innerHTML = (loaded || []).length
+    ? loaded.map((m) => pill('', m, `${m} is loaded now and answers requests at once`, `model-${m}`)).join('')
+    : pill(' none', 'nothing loaded', 'No model is loaded now: the first request for one loads it', 'model-none')
+  popRendered()
+}
+
+// The header's budget pill: this month's spend against the global budget (the one for every
+// model), in dollars. Soft: nothing is refused past it.
+function renderBudgetPill(budgets) {
+  const b = budgets.find((x) => !x.model)
+  const pill = $('budget-pill')
+  if (!b || !b.usd) { pill.hidden = true; return }
+  const usd = (n) => '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const share = b.used_usd / b.usd
+  pill.className = 'budget-pill' + (share >= 1 ? ' over' : share >= 0.8 ? ' near' : '')
+  pill.innerHTML = `💰 <b>${usd(b.used_usd)}</b> / ${usd(b.usd)}`
+  pill.tabIndex = 0
+  pill.dataset.popId = 'budget'
+  pill.dataset.pop = `Spent this month at list prices, against the ${b.name} budget of ${usd(b.usd)} a month (soft: nothing is refused past it)`
+  pill.hidden = false
+  popRendered()
 }
 
 // -------------------------------------------------------------------- render
 
 function render(data) {
   const rows = data.rows
-  $('range').textContent = rows.length ? `${label(rows[0].bucket, data.level, true)} – ${label(rows[rows.length - 1].bucket, data.level, true)}` : ''
+  $('range').textContent = rows.length ? (state.offset ? '' : `Last ${state.level}: `) +
+    `${label(rows[0].bucket, data.level, true)} – ${label(rows[rows.length - 1].bucket, data.level, true)}` : ''
   $('older').disabled = !data.older
   $('newer').disabled = state.offset === 0
 
@@ -403,7 +642,7 @@ function render(data) {
 }
 
 function budgetFor(data) {
-  if (state.apiKey) return null          // budgets are for all clients together
+  if (state.apiKeys.length || state.statuses.length) return null  // budgets are for every request together
   const list = data.budgets || []
   if (state.models.length === 1) return list.find((b) => b.model === state.models[0]) || null
   return state.models.length ? null : list.find((b) => !b.model) || null
@@ -523,22 +762,93 @@ const IDLE_BREAK_MIN = 5
 
 function hover(svg, rows, level, series, fmt, total) {
   const tip = $('tip')
-  svg.addEventListener('mousemove', (e) => {
+  // The tooltip is this chart's, or a chart's the router's updates have since drawn again.
+  const mine = () => tipOwner === svg || !tipOwner?.isConnected
+  // Hover with a mouse, a tap or a drag with a finger or pen: the row under the pointer. It goes
+  // when a mouse leaves the chart, or (popAway) on a press anywhere else, or a scroll.
+  const index = (e) => {
     const box = svg.getBoundingClientRect()
     const x = (e.clientX - box.left) * (W / box.width)
     const i = Math.floor((x - PAD.l) / ((W - PAD.l - PAD.r) / rows.length))
-    if (i < 0 || i >= rows.length) { tip.hidden = true; return }
+    return i < 0 || i >= rows.length ? null : i
+  }
+  const at = (e) => {
+    const i = index(e)
+    if (i == null) { if (mine()) hideTip(); return }
     const r = rows[i]
     const items = series.map((s) => `<div><span><i style="background:${s.color}"></i>${s.name}</span><span>${fmt(val(r, s.of))}</span></div>`)
     if (total && series.length > 1) items.push(`<div><span>Total</span><span>${fmt(series.reduce((a, s) => a + (val(r, s.of) || 0), 0))}</span></div>`)
     tip.innerHTML = `<b>${escapeHtml(label(r.bucket, level, true))}</b>${items.join('')}<div class="muted"><span>Requests</span><span>${count(r.requests)}</span></div>`
+    hidePop()
+    tipOwner = svg
     tip.hidden = false
     const left = Math.min(window.innerWidth - tip.offsetWidth - 8, e.clientX + 14)
-    tip.style.left = `${left}px`
+    tip.style.left = `${Math.max(8, left)}px`
     tip.style.top = `${Math.max(8, e.clientY - tip.offsetHeight - 10)}px`
+  }
+  svg.addEventListener('pointerdown', (e) => {
+    // Keeps a drag that starts here on the chart even when it strays past its edge.
+    // A mouse drag starts no text selection or native drag, which would swallow the moves.
+    if (e.pointerType === 'mouse') e.preventDefault()
+    else try { svg.setPointerCapture(e.pointerId) } catch { /* a pointer already gone */ }
+    pressed = index(e)
+    at(e)
   })
-  svg.addEventListener('mouseleave', () => { tip.hidden = true })
+  // A click or tap on a bar (pressed and let go over the same one) sets the Logs tab to it.
+  let pressed = null
+  svg.addEventListener('pointerup', (e) => {
+    const i = index(e)
+    if (i != null && i === pressed) pinLogs(rows[i], level)
+    pressed = null
+  })
+  svg.addEventListener('pointercancel', () => { pressed = null })
+  svg.addEventListener('pointermove', at)
+  svg.addEventListener('dragstart', (e) => e.preventDefault())
+  svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse' && mine()) hideTip() })
 }
+
+// The two popovers: the chart tooltip (#tip) and the one-liners of the header pills (#pop, from
+// each pill's data-pop). Either shows on hover and on a press (a tap on a phone), and goes when
+// the mouse leaves what opened it, on a press anywhere else, on a scroll, or with Escape.
+let tipOwner = null, popOwner = null
+function hideTip() { $('tip').hidden = true; tipOwner = null }
+function hidePop() { $('pop').hidden = true; popOwner = null }
+function showPop(el) {
+  const pop = $('pop')
+  hideTip()
+  popOwner = el
+  pop.textContent = el.dataset.pop
+  pop.hidden = false
+  const box = el.getBoundingClientRect()
+  pop.style.left = `${Math.max(8, Math.min(window.innerWidth - pop.offsetWidth - 8, box.left + box.width / 2 - pop.offsetWidth / 2))}px`
+  const below = box.bottom + 6
+  pop.style.top = `${below + pop.offsetHeight > window.innerHeight - 8 ? box.top - pop.offsetHeight - 6 : below}px`
+}
+// The header redraws its pills every few seconds: an open one-liner follows its pill's new
+// element (same data-pop-id) with its new text, and goes if the pill went.
+function popRendered() {
+  if (!popOwner || popOwner.isConnected) { if (popOwner) showPop(popOwner); return }
+  const id = popOwner.dataset.popId
+  const again = id && [...document.querySelectorAll('[data-pop-id]')].find((e) => e.dataset.popId === id)
+  if (again) showPop(again); else hidePop()
+}
+const popTarget = (e) => e.target.closest?.('[data-pop]')
+document.addEventListener('pointerover', (e) => { const el = popTarget(e); if (el && e.pointerType === 'mouse') showPop(el) })
+document.addEventListener('pointerout', (e) => {
+  const el = popTarget(e)
+  if (el && e.pointerType === 'mouse' && el === popOwner && !el.contains(e.relatedTarget)) hidePop()
+})
+document.addEventListener('pointerdown', (e) => {
+  const el = popTarget(e)
+  if (el) { showPop(el); return }
+  if (popOwner) hidePop()
+  if (tipOwner && !tipOwner.contains(e.target)) hideTip()
+}, true)
+document.addEventListener('focusin', (e) => { const el = popTarget(e); if (el) showPop(el) })
+document.addEventListener('focusout', (e) => { if (popTarget(e) === popOwner) hidePop() })
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { hidePop(); hideTip() } })
+window.addEventListener('scroll', () => { hidePop(); hideTip() }, true)
+window.addEventListener('resize', () => { hidePop(); hideTip() })
 
 // ----------------------------------------------------------------------- go
 
@@ -555,17 +865,246 @@ async function redraw() {
     if (again) { again = false; redraw() }
   }
 }
+// --------------------------------------------------------------------- logs tab
+
+// The Logs tab: every logged request in a window (the Metrics tab's windows and a minute), or in
+// one bar of a Metrics chart, for the chosen models, keys and statuses: filters of its own, which a
+// click on a bar sets from the Metrics tab's. A page at a time from /api/logs, sorted by the
+// columns clicked. Only what the router logs is there: no prompt or
+// reply content. Each column a request has is offered; LOG_DEFAULT shows at first.
+const LOG_DEFAULT = ['at', 'model', 'api_key', 'endpoint', 'status', 'tokens_in', 'tokens_cached', 'tokens_out',
+  'total_ms', 'prefill_ms', 'decode_ms', 'out_tps', 'cost_total', 'error']
+const LOG_SIZE = 50
+const LOG_LABELS = {
+  id: 'ID', at: 'Time', model: 'Model', api_key: 'API key', endpoint: 'Endpoint', status: 'Status', stream: 'Stream',
+  copy_port: 'Copy port', loaded_fresh: 'Loaded it', tokens_in: 'Tokens in', tokens_cached: 'Cached', tokens_out: 'Tokens out',
+  tokens_reasoning: 'Reasoning', prefill_tokens: 'Prefill tokens', total_ms: 'Total', network_ms: 'Network', wait_ms: 'Waiting',
+  load_ms: 'Loading', prefill_ms: 'Prefill', decode_ms: 'Decode', in_tps: 'Prefill t/s', out_tps: 'Decode t/s',
+  model_in_tps: 'Model prefill t/s', model_out_tps: 'Model decode t/s', global_in_tps: 'All prefill t/s',
+  global_out_tps: 'All decode t/s', model_concurrent: 'Model in flight', other_concurrent: 'Others in flight',
+  model_requests: 'Model requests', global_requests: 'All requests', price_id: 'Price ID', cost_input: 'Cost in',
+  cost_cached: 'Cost cached', cost_reasoning: 'Cost reasoning', cost_output: 'Cost out', cost_total: 'Cost',
+  budget_id: 'Budget ID', budget_used_usd: 'Budget used', budget_pct: 'Budget %', model_budget_id: 'Model budget ID',
+  model_budget_pct: 'Model budget %', watts: 'Watts', dram_gbs: 'DRAM GB/s', tflops: 'TFLOPS', gpu_util: 'GPU %',
+  mem_used_gb: 'Mac RAM', model_ram_gb: 'Model RAM', model_ram_held_gb: 'Model RAM held', proxy_ram_gb: 'Router RAM',
+  proxy_ram_held_gb: 'Router RAM held', bytes_in: 'Bytes in', bytes_out: 'Bytes out', net_in_mbs: 'Net in', net_out_mbs: 'Net out',
+  api_key_id: 'API key ID', error: 'Error',
+}
+const LOG_TEXT = new Set(['at', 'model', 'api_key', 'endpoint', 'error'])
+const num = (d = 0) => (v) => v == null ? '–' : Number(v).toLocaleString([], { maximumFractionDigits: d })
+function logCell(col, v) {
+  if (v == null) return '–'
+  if (col === 'at') return new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })
+  if (typeof v === 'boolean') return v ? '✓' : '–'
+  if (col.endsWith('_ms')) return ms(v)
+  if (col.startsWith('cost_') || col === 'budget_used_usd') return money(v)
+  if (col.endsWith('_pct') || col === 'gpu_util') return `${num(3)(v)}%`
+  if (col.endsWith('_gb')) return gb(v)
+  if (col.startsWith('bytes_')) return bytes(v)
+  if (col.endsWith('_mbs')) return mbs(v)
+  if (col.endsWith('_tps') || col === 'watts' || col === 'dram_gbs') return num(1)(v)
+  if (col === 'tflops') return num(2)(v)
+  if (typeof v === 'number') return num(0)(v)
+  return escapeHtml(String(v))
+}
+
+let logData = null, logSeq = 0, logTimer = null
+function loadLogsSoon() {
+  if (logTimer) return
+  logTimer = setTimeout(() => { logTimer = null; loadLogs() }, 3000)
+}
+async function loadLogs() {
+  const mine = ++logSeq
+  writeHash()
+  renderLogControls()
+  const L = state.log
+  const win = LOG_LEVELS.find((l) => l.id === L.level) || LEVELS[1]
+  const q = new URLSearchParams({ page: String(state.logPage), size: String(LOG_SIZE) })
+  if (L.bar) { q.set('start', L.bar.start); q.set('end', shiftBucket(L.bar.level, L.bar.start, 1).toISOString()) }
+  else { q.set('level', win.level); q.set('count', String(win.count)); q.set('offset', String(L.offset)) }
+  if (L.models.length) q.set('models', L.models.join(','))
+  if (L.apiKeys.length) q.set('api_keys', L.apiKeys.join(','))
+  if (L.statuses.length) q.set('statuses', L.statuses.join(','))
+  if (state.logSort.length) q.set('sort', state.logSort.map(([c, d]) => `${c}:${d}`).join(','))
+  try {
+    const data = await getJson('api/logs?' + q)
+    if (mine !== logSeq) return
+    // A filter that left fewer pages: the last one there is.
+    if (data.page > data.pages) { state.logPage = data.pages; return loadLogs() }
+    logData = data
+    $('error').hidden = true
+    renderLogs(data)
+    $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+  } catch (e) {
+    if (mine !== logSeq) return
+    $('error').textContent = String(e.message || e)
+    $('error').hidden = false
+  }
+}
+
+// The router's columns in table order, the API key's name moved next to the model.
+function logAll() {
+  const cols = (logData?.columns || LOG_DEFAULT).filter((c) => c !== 'api_key')
+  const at = cols.indexOf('model') + 1
+  return [...cols.slice(0, at), 'api_key', ...cols.slice(at)]
+}
+function logColumns() {
+  const all = logAll()
+  const shown = state.logCols == null ? LOG_DEFAULT : state.logCols.length ? state.logCols : all
+  return all.filter((c) => shown.includes(c))
+}
+
+function renderLogControls() {
+  const L = state.log
+  $('log-levels').innerHTML = ''
+  for (const l of LOG_LEVELS) {
+    const b = document.createElement('button')
+    b.textContent = l.id
+    b.title = `The last ${WINDOW_TITLES[l.id]}`
+    b.className = !L.bar && L.level === l.id ? 'on' : ''
+    b.onclick = () => { Object.assign(L, { level: l.id, offset: 0, bar: null }); state.logPage = 1; loadLogs() }
+    $('log-levels').append(b)
+  }
+  const pick = (k) => (chosen) => { L[k] = chosen; state.logPage = 1; loadLogs() }
+  multiPick($('log-model-pick'), 'log-models', 'Models', 'All models', catalog.models.map((m) => ({ value: m, dot: catalog.loaded.includes(m) })),
+    L.models, pick('models'))
+  const keys = [...new Set([...(catalog.api_keys || []), ...L.apiKeys])]
+  multiPick($('log-key-pick'), 'log-keys', 'API keys', 'All keys', keys.map((k) => ({ value: k })), L.apiKeys, pick('apiKeys'))
+  multiPick($('log-status-pick'), 'log-statuses', 'Status', 'All statuses', statusOptions(L.statuses), L.statuses, pick('statuses'))
+  const all = logAll()
+  multiPick($('log-col-pick'), 'log-cols', 'Columns', 'All columns', all.map((c) => ({ value: c, text: LOG_LABELS[c] || c })),
+    state.logCols == null ? LOG_DEFAULT : state.logCols, (chosen) => { state.logCols = chosen; writeHash(); if (logData) renderLogs(logData) }, true)
+}
+
+function renderLogs(data) {
+  renderLogControls()
+  const L = state.log
+  const win = LOG_LEVELS.find((l) => l.id === L.level) || LEVELS[1]
+  const at = (iso) => label(iso, win.level, true)
+  $('log-range').textContent = L.bar ? barText(L.bar)
+    : (L.offset ? '' : `Last ${L.level}: `) + `${at(data.start)} – ${data.end ? at(data.end) : 'now'}`
+  $('log-older').disabled = false
+  $('log-newer').disabled = !logNewer()
+  $('log-page').textContent = `${data.page} / ${data.pages} · ${data.total.toLocaleString()} req`
+  $('log-page').title = `Page ${data.page} of ${data.pages}: ${data.total.toLocaleString()} request${data.total === 1 ? '' : 's'} in this window, ${LOG_SIZE} a page`
+  $('log-first').disabled = $('log-prev').disabled = data.page <= 1
+  $('log-next').disabled = $('log-last').disabled = data.page >= data.pages
+  const cols = logColumns()
+  const rank = new Map(state.logSort.map(([c, d], i) => [c, [d, i + 1]]))
+  $('logs').tHead.innerHTML = '<tr>' + cols.map((c) => {
+    const s = rank.get(c)
+    const arrow = s ? `<span class="arrow">${s[0] === 'asc' ? '▲' : '▼'}${state.logSort.length > 1 ? `<small>${s[1]}</small>` : ''}</span>` : ''
+    return `<th class="${LOG_TEXT.has(c) ? 'text' : ''}${s ? ' sorted' : ''}" data-col="${escapeHtml(c)}" ` +
+      `aria-sort="${s ? (s[0] === 'asc' ? 'ascending' : 'descending') : 'none'}" title="Sort by ${escapeHtml(LOG_LABELS[c] || c)}: ` +
+      `a click adds it to the sort, ascending, then descending, then off">${escapeHtml(LOG_LABELS[c] || c)}${arrow}</th>`
+  }).join('') + '</tr>'
+  $('logs').tBodies[0].innerHTML = data.rows.length ? data.rows.map((r) =>
+    `<tr class="${r.status >= 400 ? 'failed' : ''}">` + cols.map((c) =>
+      `<td class="${c === 'error' ? 'text err' : LOG_TEXT.has(c) ? 'text' : ''}">${logCell(c, r[c])}</td>`).join('') + '</tr>').join('')
+    : `<tr><td class="empty" colspan="${cols.length}">No requests in this window</td></tr>`
+}
+
+// A click on a heading: not sorted, then ascending, then descending, then off again. Columns add
+// up, the first clicked deciding first.
+$('logs').addEventListener('click', (e) => {
+  const th = e.target.closest('th[data-col]')
+  if (!th) return
+  const col = th.dataset.col
+  const at = state.logSort.findIndex(([c]) => c === col)
+  if (at < 0) state.logSort = [...state.logSort, [col, 'asc']]
+  else if (state.logSort[at][1] === 'asc') state.logSort = state.logSort.map((s, i) => i === at ? [col, 'desc'] : s)
+  else state.logSort = state.logSort.filter((_, i) => i !== at)
+  state.logPage = 1
+  loadLogs()
+})
+const logPage = (p) => { state.logPage = Math.max(1, Math.min(p, logData?.pages || 1)); loadLogs() }
+$('log-first').onclick = () => logPage(1)
+$('log-prev').onclick = () => logPage(state.logPage - 1)
+$('log-next').onclick = () => logPage(state.logPage + 1)
+$('log-last').onclick = () => logPage(logData?.pages || 1)
+// ‹ › step a window, or a bar: the bar before or after, as long as it has begun.
+const logNewer = () => state.log.bar ? shiftBucket(state.log.bar.level, state.log.bar.start, 1) <= new Date() : state.log.offset > 0
+function logStep(dir) {
+  const L = state.log
+  if (dir > 0 && !logNewer()) return
+  if (L.bar) L.bar = { ...L.bar, start: shiftBucket(L.bar.level, L.bar.start, dir).toISOString() }
+  else L.offset -= dir
+  state.logPage = 1
+  loadLogs()
+}
+$('log-older').onclick = () => logStep(-1)
+$('log-newer').onclick = () => logStep(1)
+$('log-reset').onclick = () => {
+  Object.assign(state, { log: logFresh(), logPage: 1, logSort: [], logCols: null })
+  openPick = null
+  window.scrollTo(0, 0)
+  loadLogs()
+}
+// The start of the bucket `n` buckets of `level` after the one starting at `iso` (before, when
+// negative), on the local calendar: a day is a calendar day, a month a calendar month.
+function shiftBucket(level, iso, n) {
+  const d = new Date(iso)
+  if (level === 'minute') return new Date(d.getTime() + n * 60000)
+  if (level === 'hour') return new Date(d.getTime() + n * 3600000)
+  if (level === 'day') d.setDate(d.getDate() + n)
+  else if (level === 'week') d.setDate(d.getDate() + 7 * n)
+  else if (level === 'month') d.setMonth(d.getMonth() + n)
+  else d.setFullYear(d.getFullYear() + n)
+  return d
+}
+// A bar as words: "Sat, Dec 6, 2 PM – 3 PM", "Sat, Dec 6, 2026", "December 2026".
+function barText(bar) {
+  if (!['minute', 'hour'].includes(bar.level)) return label(bar.start, bar.level, true)
+  return `${label(bar.start, bar.level, true)} – ${label(shiftBucket(bar.level, bar.start, 1).toISOString(), bar.level)}`
+}
+// A click on a Metrics chart's bar: the Logs tab shows that bar's requests, for the Metrics tab's
+// models, keys and statuses, from its first page. Its sort and columns stay. The tab is not opened:
+// a note says what it now shows, and the tab is marked until it is.
+let logsMarked = false, toastTimer = null
+function pinLogs(row, level) {
+  state.log = { ...state.log, offset: 0, models: [...state.models], apiKeys: [...state.apiKeys],
+    statuses: [...state.statuses], bar: { level, start: row.bucket } }
+  state.logPage = 1
+  logData = null
+  logsMarked = true
+  writeHash()
+  markTabs()
+  const filters = [state.models.length && `${state.models.length === 1 ? state.models[0] : state.models.length + ' models'}`,
+    state.apiKeys.length && `${state.apiKeys.length === 1 ? '🔑 ' + state.apiKeys[0] : state.apiKeys.length + ' keys'}`,
+    state.statuses.length && `status ${state.statuses.join(', ')}`].filter(Boolean)
+  toast(`Logs: ${barText(state.log.bar)}${filters.length ? ' · ' + filters.join(' · ') : ''} (${count(row.requests)} request${row.requests === 1 ? '' : 's'})`)
+}
+function toast(text) {
+  const t = $('toast')
+  t.innerHTML = `${escapeHtml(text)}<button class="btn" type="button">Open Logs</button>`
+  t.querySelector('button').onclick = () => { t.hidden = true; state.tab = 'logs'; show() }
+  t.hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { t.hidden = true }, 5000)
+}
+function markTabs() {
+  for (const b of $('tabs').querySelectorAll('button')) {
+    b.className = (b.dataset.tab === state.tab ? 'on' : '') + (b.dataset.tab === 'logs' && logsMarked ? ' fresh' : '')
+  }
+}
+
+// The column headings stick right under the page header, whatever its height (it wraps on a
+// narrow window).
+new ResizeObserver(([e]) => document.documentElement.style.setProperty('--header-h', `${Math.ceil(e.target.getBoundingClientRect().height)}px`))
+  .observe(document.querySelector('header'))
+
 // ------------------------------------------------------------------- models tab
 
 // Which tab shows: Metrics (the charts) or Models (a card per model, with its benchmark).
 function show() {
-  for (const b of $('tabs').querySelectorAll('button')) {
-    b.className = b.dataset.tab === state.tab ? 'on' : ''
-    b.onclick = () => { state.tab = b.dataset.tab; show() }
-  }
+  if (state.tab === 'logs') logsMarked = false
+  for (const b of $('tabs').querySelectorAll('button')) b.onclick = () => { state.tab = b.dataset.tab; show() }
+  markTabs()
   $('metrics-view').hidden = state.tab !== 'metrics'
   $('models-view').hidden = state.tab !== 'models'
-  if (state.tab === 'models') { writeHash(); loadCards() } else load()
+  $('logs-view').hidden = state.tab !== 'logs'
+  document.body.classList.toggle('wide', state.tab === 'logs')
+  if (state.tab === 'models') { writeHash(); loadCards() } else if (state.tab === 'logs') { loadLogs() } else load()
 }
 
 // Pushes come in bursts while requests run: one reload a few seconds after the first.
@@ -582,7 +1121,8 @@ async function loadCards() {
     renderCards(data)
     $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
   } catch (e) {
-    $('cards-note').textContent = String(e.message || e)
+    $('error').textContent = String(e.message || e)
+    $('error').hidden = false
   }
 }
 
@@ -598,24 +1138,10 @@ function renderCards(data) {
   const names = data.models.map((m) => m.name)
   // A model the router no longer serves stops being chosen.
   state.cards = state.cards.filter((n) => names.includes(n))
-  const box = $('card-chips')
-  box.innerHTML = ''
-  box.append(chip('All models', state.cards.length === 0, () => { state.cards = []; writeHash(); renderCards(lastCards) }))
-  for (const m of data.models) {
-    const on = state.cards.includes(m.name)
-    box.append(chip(m.name, on, () => {
-      state.cards = on ? state.cards.filter((x) => x !== m.name) : [...state.cards, m.name]
-      writeHash()
-      renderCards(lastCards)
-    }, m.loaded > 0))
-  }
+  multiPick($('card-pick'), 'cards', 'Models', 'All models', data.models.map((m) => ({ value: m.name, dot: m.loaded > 0 })),
+    state.cards, (picked) => { state.cards = picked; writeHash(); renderCards(lastCards) })
   // The chosen models in the order they were picked, side by side; none chosen: every model.
   const chosen = state.cards.length ? state.cards.map((n) => data.models.find((m) => m.name === n)) : data.models
-  const benched = data.models.filter((m) => m.benchmark).length
-  $('cards-note').textContent = state.cards.length
-    ? `${chosen.length} of ${data.models.length} models, in the order picked. All models brings back every card.`
-    : `${data.models.length} models · ${benched} benchmarked. Pick models to compare only those. ` +
-      'Chat benchmarks: twice as many 512-token answers as requests at once, from a cold start. Run scripts/bench_router.py to benchmark again.'
   $('compare').innerHTML = chosen.length > 1 ? compare(chosen) : ''
   const row = $('cards')
   const at = row.scrollLeft
@@ -932,27 +1458,35 @@ function follow() {
   }
   events.addEventListener('stats', () => {
     if (state.tab === 'models') loadCardsSoon()
+    else if (state.tab === 'logs') { if (state.logPage === 1 && !logNewer()) loadLogsSoon() }
     else if (state.offset === 0) redraw()
   })
   events.addEventListener('models', (e) => {
     const loaded = JSON.parse(e.data).loaded || []
     catalog.loaded = loaded
-    $('status').textContent = loaded.length ? `loaded: ${loaded.join(', ')}` : 'nothing loaded'
+    renderLoaded(loaded)
     if (state.tab === 'models') loadCardsSoon()
+    else if (state.tab === 'logs') renderLogControls()
     else renderControls()
   })
 }
 follow()
 loadSummary()
 setInterval(loadSummary, 5000)
+// The budget pill's spend: every 30 s, as the stream does not carry it.
+setInterval(() => { if (!document.hidden) loadCatalog() }, 30000)
 document.addEventListener('visibilitychange', loadSummary)
 
-window.addEventListener('hashchange', () => { Object.assign(state, { tab: 'metrics', level: 'day', offset: 0, models: [], cards: [] }, readHash()); show() })
+window.addEventListener('hashchange', () => {
+  Object.assign(state, { tab: 'metrics', level: 'day', offset: 0, models: [], cards: [], apiKeys: [], statuses: [],
+    log: logFresh(), logPage: 1, logSort: [], logCols: null }, readHash())
+  show()
+})
 loadCatalog().then(show)
 // Only while the stream is down: the router's push is otherwise what keeps the page current.
 setInterval(() => {
   if (state.offset === 0 && !document.hidden && events.readyState !== EventSource.OPEN) {
-    loadCatalog().then(() => state.tab === 'models' ? loadCards() : (renderControls(), load()))
+    loadCatalog().then(() => state.tab === 'models' ? loadCards() : state.tab === 'logs' ? loadLogs() : (renderControls(), load()))
   }
   if (events.readyState === EventSource.CLOSED) follow()
 }, 30000)

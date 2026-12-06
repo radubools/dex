@@ -24,6 +24,8 @@ every 5 s, beside what the router's ledger has reserved for them.
   "dex-studio-<project>", the OpenCode app's "opencode-studio", the benchmark's "benchmark"),
   not a secret, as the router checks none. The rollups are kept for all keys ('*') and for
   each, by its name.
+- The rollups are kept for every HTTP status ('*') and for each, as text ("200", "499"), so the
+  page can chart only the failed requests, or only the ones that went through.
 """
 
 from __future__ import annotations
@@ -145,11 +147,12 @@ ALTER TABLE rollups ADD COLUMN IF NOT EXISTS net_in_sum double precision NOT NUL
 ALTER TABLE rollups ADD COLUMN IF NOT EXISTS net_out_sum double precision NOT NULL DEFAULT 0;
 ALTER TABLE rollups ADD COLUMN IF NOT EXISTS net_n bigint NOT NULL DEFAULT 0;
 ALTER TABLE rollups ADD COLUMN IF NOT EXISTS api_key text NOT NULL DEFAULT '*';
+ALTER TABLE rollups ADD COLUMN IF NOT EXISTS status text NOT NULL DEFAULT '*';
 DO $$ BEGIN
     IF (SELECT count(*) FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
-        WHERE i.indrelid = 'rollups'::regclass AND i.indisprimary) = 3 THEN
+        WHERE i.indrelid = 'rollups'::regclass AND i.indisprimary) < 5 THEN
         ALTER TABLE rollups DROP CONSTRAINT rollups_pkey;
-        ALTER TABLE rollups ADD PRIMARY KEY (level, bucket, model, api_key);
+        ALTER TABLE rollups ADD PRIMARY KEY (level, bucket, model, api_key, status);
     END IF;
 END $$;
 CREATE TABLE IF NOT EXISTS benchmarks (
@@ -383,13 +386,45 @@ def same_price(a: dict | None, b: dict | None) -> bool:
 # ------------------------------------------------------------------ buckets
 
 
+def window_of(level: str, count: int, offset: int = 0, now: float | None = None) -> tuple[list[datetime], datetime | None]:
+    """The starts of `count` buckets of `level`, oldest first, ending `offset` windows before the
+    one now runs in; and where the window ends (the next window's first start; None for the
+    current one, which runs until now)."""
+    if level not in LEVELS:
+        raise ValueError(f"level is one of {', '.join(LEVELS)}")
+    starts = [buckets(time.time() if now is None else now)[level]]
+    for _ in range(count * (offset + 1) - 1):
+        starts.append(buckets(starts[-1].timestamp() - 1)[level])
+    ordered = starts[::-1]
+    n = len(ordered)
+    return ordered[n - count * (offset + 1):n - count * offset], (ordered[n - count * offset] if offset else None)
+
+
 def buckets(at: float) -> dict[str, datetime]:
-    """The start of the minute, hour, day, week (Monday), month and year `at` falls in, local time."""
-    t = datetime.fromtimestamp(at).astimezone()
+    """The start of the minute, hour, day, week (Monday), month and year `at` falls in, local time.
+
+    Each start is worked out on the wall clock and only then given its UTC offset, the one in force
+    at that start: across a daylight-saving change a month or day starts at another offset than
+    `at` has (November 1 at 00:00 is PDT even when `at` is in PST)."""
+    t = datetime.fromtimestamp(at)                      # naive, local wall clock
     day = t.replace(hour=0, minute=0, second=0, microsecond=0)
-    return {"minute": t.replace(second=0, microsecond=0), "hour": t.replace(minute=0, second=0, microsecond=0), "day": day,
-            "week": day - timedelta(days=day.weekday()), "month": day.replace(day=1),
-            "year": day.replace(month=1, day=1)}
+    hour = t.replace(minute=0, second=0, microsecond=0)
+    local = {"minute": t.replace(second=0, microsecond=0), "hour": hour, "day": day,
+             "week": day - timedelta(days=day.weekday()), "month": day.replace(day=1),
+             "year": day.replace(month=1, day=1)}
+    out = {k: v.astimezone() for k, v in local.items()}
+    # The hour and minute an instant is in keep its own offset: in the repeated hour of a fall-back
+    # night the wall clock alone cannot tell the two hours apart.
+    own = datetime.fromtimestamp(at).astimezone().tzinfo
+    out["minute"], out["hour"] = (local["minute"].replace(tzinfo=own), hour.replace(tzinfo=own))
+    return out
+
+
+def status_list(statuses: list[str | int] | None) -> list[str]:
+    """HTTP statuses as the rollups keep them (text), '*' and blanks left out; anything not a number
+    is refused."""
+    out = [str(int(x)) for x in (statuses or []) if str(x).strip() and str(x) != ALL]
+    return list(dict.fromkeys(out))
 
 
 def _num(v: Any) -> float | None:
@@ -425,6 +460,8 @@ class Stats:
         self.counts: dict[str, int] = {}
         #: api_keys ids by name, as written.
         self.key_ids: dict[str, int] = {}
+        #: The HTTP statuses requests have ended with, once read (statuses_seen); None until then.
+        self._statuses: set[int | str] | None = None
         self.total = 0
         self.tasks: list[asyncio.Task] = []
         #: Bumped with every request recorded, for pages that follow along (`wait_for_change`).
@@ -470,13 +507,14 @@ class Stats:
             rows = await c.fetch("SELECT id, name, model, usd FROM budgets WHERE name = ANY($1::text[])", names)
             self.budgets = {r["name"]: {"id": r["id"], "model": r["model"], "usd": r["usd"]} for r in rows}
             for r in await c.fetch("SELECT model, sum(requests)::bigint AS n FROM rollups WHERE level = 'year' "
-                                   "AND api_key = '*' GROUP BY model"):
+                                   "AND api_key = '*' AND status = '*' GROUP BY model"):
                 if r["model"] == ALL:
                     self.total = int(r["n"])
                 else:
                     self.counts[r["model"]] = int(r["n"])
             month = buckets(time.time())["month"]
-            for r in await c.fetch("SELECT model, cost_total FROM rollups WHERE level = 'month' AND bucket = $1 AND api_key = '*'",
+            for r in await c.fetch("SELECT model, cost_total FROM rollups WHERE level = 'month' AND bucket = $1 AND api_key = '*' "
+                                   "AND status = '*'",
                                    month):
                 self.spent[r["model"]] = (month, float(r["cost_total"]))
             for r in await c.fetch("SELECT DISTINCT ON (model) * FROM prices ORDER BY model, id DESC"):
@@ -676,7 +714,7 @@ class Stats:
                     await c.executemany(
                         f"""INSERT INTO rollups ({', '.join(keys)})
                             VALUES ({', '.join(f'${i}' for i in range(1, len(keys) + 1))})
-                            ON CONFLICT (level, bucket, model, api_key) DO UPDATE SET {sets},
+                            ON CONFLICT (level, bucket, model, api_key, status) DO UPDATE SET {sets},
                               max_concurrent = GREATEST(rollups.max_concurrent, EXCLUDED.max_concurrent),
                               max_ram_gb = GREATEST(rollups.max_ram_gb, EXCLUDED.max_ram_gb)""",
                         [tuple(v[k] for k in keys) for v in roll.values()])
@@ -684,6 +722,8 @@ class Stats:
                 self.buffer[:0] = rows
                 raise
             self.key_ids.update(ids)       # known to exist once the transaction is in
+            if self._statuses is not None:
+                self._statuses.update(r["status"] for r in rows)
             return len(rows)
 
     # --------------------------------------------------------------- reads
@@ -694,13 +734,14 @@ class Stats:
             raise ValueError(f"level is one of {', '.join(LEVELS)}")
         if self.pool is None:
             rows = list(rollup(self.buffer).values())
-            rows = [r for r in rows if r["level"] == level and r["model"] == model and r["api_key"] == api_key]
+            rows = [r for r in rows if r["level"] == level and r["model"] == model and r["api_key"] == api_key
+                    and r["status"] == ALL]
             rows.sort(key=lambda r: r["bucket"], reverse=True)
         else:
             await self.flush()
             rows = [dict(r) for r in await self.pool.fetch(
                 """SELECT * FROM rollups WHERE level = $1 AND model = $2 AND ($3::timestamptz IS NULL OR bucket >= $3)
-                   AND api_key = $5 ORDER BY bucket DESC LIMIT $4""", level, model, since, limit, api_key)]
+                   AND api_key = $5 AND status = '*' ORDER BY bucket DESC LIMIT $4""", level, model, since, limit, api_key)]
         budget = next((b for b in self.budgets.values() if not b.get("model") and model == ALL), None) or \
             next((b for b in self.budgets.values() if b.get("model") == model), None)
         return [derive(r, budget if level == "month" else None) for r in rows[:limit]]
@@ -719,33 +760,103 @@ class Stats:
                 model, limit, api_key)]
         return [_jsonable(r) for r in rows]
 
-    async def series(self, level: str, models: list[str] | None = None, count: int = 24,
-                     offset: int = 0, api_key: str = ALL) -> dict[str, Any]:
-        """`count` buckets of `level`, ending `offset` windows before the current one, each the sum
-        of the chosen models' rollups (all models: the '*' rollup), empty buckets as zeros."""
-        if level not in LEVELS:
-            raise ValueError(f"level is one of {', '.join(LEVELS)}")
-        count = max(1, min(count, 400))
-        starts = [buckets(time.time())[level]]
-        for _ in range(count * (offset + 1) - 1):
-            starts.append(buckets(starts[-1].timestamp() - 1)[level])
-        window = sorted(starts[count * offset:count * (offset + 1)])
-        names = [m for m in (models or []) if m and m != ALL] or [ALL]
+    async def logs(self, level: str = "day", count: int = 24, offset: int = 0,
+                   models: list[str] | None = None, api_keys: list[str] | None = None,
+                   page: int = 1, size: int = 50, sort: list[tuple[str, str]] | None = None,
+                   statuses: list[str | int] | None = None, start: datetime | None = None,
+                   end: datetime | None = None) -> dict[str, Any]:
+        """The logged requests inside the window `series` draws for the same level, count and offset
+        (or from `start` to `end`, when given: one bar of a chart), for the chosen models, API keys
+        and HTTP statuses (none: all), a page of `size` rows. `sort` is a list of (column, "asc" |
+        "desc"), the first deciding first; newest first after them. Every column of `requests` is
+        given, with the key's name as `api_key`; an unknown sort column is refused."""
+        if start is None:
+            window, end = window_of(level, max(1, min(count, 400)), offset)
+            start = window[0]
+        elif end is not None and end <= start:
+            raise ValueError("end comes before start")
+        size, page = max(1, min(size, 500)), max(1, page)
+        models = [m for m in (models or []) if m and m != ALL]
+        keys = [k for k in (api_keys or []) if k and k != ALL]
+        codes = [int(x) for x in status_list(statuses)]
+        sort = [(c, "desc" if d == "desc" else "asc") for c, d in (sort or [])]
         if self.pool is None:
-            found = [v for (lvl, _, m, k), v in rollup(self.buffer).items() if lvl == level and m in names and k == api_key]
+            rows = [r for r in self.buffer if r["at"] >= start and (end is None or r["at"] < end)
+                    and (not models or r["model"] in models) and (not keys or r["api_key"] in keys)
+                    and (not codes or r["status"] in codes)]
+            columns = list(rows[0]) if rows else ["id", "at", "model", "api_key"]
+            for c, _ in sort:
+                if c not in columns:
+                    raise ValueError(f"no column {c}")
+            rows.sort(key=lambda r: (r["at"], r.get("id") or 0), reverse=True)
+            for c, d in reversed(sort):        # stable: the last key first, the first decides
+                present = [r for r in rows if r.get(c) is not None]
+                present.sort(key=lambda r: r[c], reverse=d == "desc")
+                rows = present + [r for r in rows if r.get(c) is None]
+            total, rows = len(rows), rows[(page - 1) * size:page * size]
+        else:
+            await self.flush()
+            columns = await self.log_columns()
+            order = []
+            for c, d in sort:
+                if c not in columns:
+                    raise ValueError(f"no column {c}")
+                expr = f"coalesce(k.name, '{DEFAULT_KEY}')" if c == "api_key" else f'r."{c}"'
+                order.append(f"{expr} {d.upper()} NULLS LAST")
+            where = (f"r.at >= $1 AND ($2::timestamptz IS NULL OR r.at < $2) "
+                     f"AND (cardinality($3::text[]) = 0 OR r.model = ANY($3)) "
+                     f"AND (cardinality($4::text[]) = 0 OR coalesce(k.name, '{DEFAULT_KEY}') = ANY($4)) "
+                     f"AND (cardinality($7::int[]) = 0 OR r.status = ANY($7))")
+            frm = "FROM requests r LEFT JOIN api_keys k ON k.id = r.api_key_id"
+            # $5 and $6 (the page) are in the rows' query only: the count's take only what it uses.
+            total = await self.pool.fetchval(f"SELECT count(*) {frm} WHERE {where.replace('$7', '$5')}",
+                                             start, end, models, keys, codes)
+            rows = [dict(r) for r in await self.pool.fetch(
+                f"SELECT r.*, coalesce(k.name, '{DEFAULT_KEY}') AS api_key {frm} WHERE {where} "
+                f"ORDER BY {', '.join([*order, 'r.at DESC', 'r.id DESC'])} LIMIT $5 OFFSET $6",
+                start, end, models, keys, size, (page - 1) * size, codes)]
+        return {"level": level, "count": count, "offset": offset, "start": start.isoformat(),
+                "end": end.isoformat() if end else None, "page": page, "size": size, "total": total,
+                "pages": max(1, -(-total // size)), "sort": [list(x) for x in sort], "columns": columns,
+                "statuses": codes,
+                "rows": [_jsonable(r) for r in rows]}
+
+    async def log_columns(self) -> list[str]:
+        """The columns a log row has: every one of `requests`, in table order, and `api_key`."""
+        if not getattr(self, "_log_columns", None):
+            names = [r["column_name"] for r in await self.pool.fetch(
+                "SELECT column_name FROM information_schema.columns WHERE table_name = 'requests' "
+                "AND table_schema = current_schema() ORDER BY ordinal_position")]
+            self._log_columns = names + ["api_key"]
+        return self._log_columns
+
+    async def series(self, level: str, models: list[str] | None = None, count: int = 24,
+                     offset: int = 0, api_key: str | list[str] = ALL,
+                     statuses: list[str | int] | None = None) -> dict[str, Any]:
+        """`count` buckets of `level`, ending `offset` windows before the current one, each the sum
+        of the chosen models' rollups (all models: the '*' rollup) for the chosen API keys (one, a
+        list, or all: '*') and HTTP statuses (none: all), empty buckets as zeros."""
+        count = max(1, min(count, 400))
+        window, _ = window_of(level, count, offset)
+        names = [m for m in (models or []) if m and m != ALL] or [ALL]
+        keys = [k for k in ([api_key] if isinstance(api_key, str) else api_key or []) if k and k != ALL] or [ALL]
+        sts = status_list(statuses) or [ALL]
+        if self.pool is None:
+            found = [v for (lvl, _, m, k, st), v in rollup(self.buffer).items()
+                     if lvl == level and m in names and k in keys and st in sts]
             earliest = min((v["bucket"] for v in found), default=None)
         else:
             await self.flush()
             found = [dict(r) for r in await self.pool.fetch(
                 "SELECT * FROM rollups WHERE level = $1 AND model = ANY($2::text[]) AND bucket >= $3 AND bucket <= $4 "
-                "AND api_key = $5", level, names, window[0], window[-1], api_key)]
+                "AND api_key = ANY($5::text[]) AND status = ANY($6::text[])", level, names, window[0], window[-1], keys, sts)]
             earliest = await self.pool.fetchval(
-                "SELECT min(bucket) FROM rollups WHERE level = $1 AND model = ANY($2::text[]) AND api_key = $3",
-                level, names, api_key)
+                "SELECT min(bucket) FROM rollups WHERE level = $1 AND model = ANY($2::text[]) AND api_key = ANY($3::text[]) "
+                "AND status = ANY($4::text[])", level, names, keys, sts)
         by_bucket: dict[float, list[dict[str, Any]]] = {}
         for r in found:
             by_bucket.setdefault(r["bucket"].timestamp(), []).append(r)
-        if len(names) == 1 and api_key == ALL:      # budgets are for every client together
+        if len(names) == 1 and keys == [ALL] and sts == [ALL]:   # budgets are for every request together
             budget = next((b for b in self.budgets.values()
                            if (b.get("model") or ALL) == names[0]), None)
         else:
@@ -758,14 +869,22 @@ class Stats:
             for part in parts:
                 for k in SUMS:
                     total[k] += part.get(k) or 0
-                # Several models side by side: their peaks add up (at most), as their RAM does.
+                # Several models or keys side by side: their peaks add up (at most).
                 total["max_concurrent"] += part.get("max_concurrent") or 0
-                total["max_ram_gb"] += part.get("max_ram_gb") or 0
+            # RAM is a model's, whichever client asked: one figure per model (its keys' requests
+            # averaged together, its peak the highest), added up over the models.
+            per_model: dict[str, list[dict[str, Any]]] = {}
+            for part in parts:
+                per_model.setdefault(part["model"], []).append(part)
+            total["max_ram_gb"] = sum(max(p.get("max_ram_gb") or 0 for p in ps) for ps in per_model.values())
             if len(parts) > 1:
-                total["ram_gb_sum"] = sum((p["ram_gb_sum"] / p["ram_n"]) if p.get("ram_n") else 0 for p in parts)
+                total["ram_gb_sum"] = sum(
+                    sum(p.get("ram_gb_sum") or 0 for p in ps) / n
+                    for ps in per_model.values() if (n := sum(p.get("ram_n") or 0 for p in ps)))
                 total["ram_n"] = 1 if total["ram_gb_sum"] else 0
             rows.append(derive(total, budget if level == "month" else None))
-        return {"level": level, "models": names, "api_key": api_key, "count": count, "offset": offset,
+        return {"level": level, "models": names, "api_key": ",".join(keys), "api_keys": keys,
+                "statuses": [] if sts == [ALL] else sts, "count": count, "offset": offset,
                 "earliest": earliest.astimezone().isoformat() if earliest else None,
                 "older": bool(earliest and earliest < window[0]), "rows": rows}
 
@@ -773,7 +892,7 @@ class Stats:
         if self.pool is None:
             return sorted({r["model"] for r in self.buffer})
         return [r["model"] for r in await self.pool.fetch(
-            "SELECT DISTINCT model FROM rollups WHERE level = 'year' AND model <> '*' AND api_key = '*' ORDER BY model")]
+            "SELECT DISTINCT model FROM rollups WHERE level = 'year' AND model <> '*' AND api_key = '*' AND status = '*' ORDER BY model")]
 
     async def keys_seen(self) -> list[str]:
         """Every API key a request has come with, most used first."""
@@ -781,8 +900,21 @@ class Stats:
             return sorted({r["api_key"] for r in self.buffer})
         await self.flush()
         return [r["api_key"] for r in await self.pool.fetch(
-            "SELECT api_key FROM rollups WHERE level = 'year' AND model = '*' AND api_key <> '*' "
+            "SELECT api_key FROM rollups WHERE level = 'year' AND model = '*' AND api_key <> '*' AND status = '*' "
             "GROUP BY api_key ORDER BY sum(requests) DESC, api_key")]
+
+    async def statuses_seen(self) -> list[int]:
+        """Every HTTP status a request has ended with, lowest first: read from the requests once, then
+        kept up as rows come in (Stats.finish)."""
+        if self._statuses is None:
+            self._statuses = set()
+            if self.pool is not None:
+                self._statuses.update(r["status"] for r in await self.pool.fetch(
+                    "SELECT DISTINCT status FROM rollups WHERE level = 'year' AND model = '*' AND api_key = '*' "
+                    "AND status <> '*'"))
+                if not self._statuses:            # rollups from before statuses: the requests
+                    self._statuses.update(r["status"] for r in await self.pool.fetch("SELECT DISTINCT status FROM requests"))
+        return sorted({int(x) for x in self._statuses} | {r["status"] for r in self.buffer})
 
     def budget_status(self) -> list[dict[str, Any]]:
         month = buckets(time.time())["month"]
@@ -798,12 +930,13 @@ class Stats:
     async def totals(self) -> dict[str, dict[str, Any]]:
         """Each model's all-time sums (its year rollups together), derived like any rollup."""
         if self.pool is None:
-            rows = [v for (lvl, _, m, k), v in rollup(self.buffer).items() if lvl == "year" and m != ALL and k == ALL]
+            rows = [v for (lvl, _, m, k, st), v in rollup(self.buffer).items()
+                    if lvl == "year" and m != ALL and k == ALL and st == ALL]
         else:
             rows = [dict(r) for r in await self.pool.fetch(
                 f"SELECT model, {', '.join(f'sum({k})::double precision AS {k}' for k in SUMS)}, "
                 "max(max_concurrent) AS max_concurrent, max(max_ram_gb) AS max_ram_gb "
-                "FROM rollups WHERE level = 'year' AND model <> '*' AND api_key = '*' GROUP BY model")]
+                "FROM rollups WHERE level = 'year' AND model <> '*' AND api_key = '*' AND status = '*' GROUP BY model")]
         out = {}
         for r in rows:
             d = derive({**r, "level": "all", "bucket": None}, None)
@@ -908,7 +1041,8 @@ MIN_DECODE_TOKENS = 2
 
 def rollup(rows: list[dict[str, Any]]) -> dict[tuple, dict[str, Any]]:
     """The rows summed into each level's bucket, per model and for all, for all API keys and for
-    the request's own: keyed (level, bucket, model, api_key)."""
+    the request's own, for every status and for the request's own: keyed (level, bucket, model,
+    api_key, status), the status as text."""
     out: dict[tuple, dict[str, Any]] = {}
     for r in rows:
         ok = 200 <= r["status"] < 400
@@ -930,12 +1064,13 @@ def rollup(rows: list[dict[str, Any]]) -> dict[tuple, dict[str, Any]]:
         }
         conc = (r["model_concurrent"] or 0, (r["model_concurrent"] or 0) + (r["other_concurrent"] or 0))
         ram = (r.get("model_ram_gb"), r.get("proxy_ram_gb"))   # a model's own; for all, the proxy's
-        own = r.get("api_key") or DEFAULT_KEY
+        own, status = r.get("api_key") or DEFAULT_KEY, str(r["status"])
         for level, bucket in buckets(r["at"].timestamp()).items():
-            for (model, c, gb), key in product(((r["model"], conc[0], ram[0]), (ALL, conc[1], ram[1])), (ALL, own)):
-                v = out.setdefault((level, bucket, model, key), {"level": level, "bucket": bucket, "model": model,
-                                                                 "api_key": key, **dict.fromkeys(SUMS, 0),
-                                                                 "max_concurrent": 0, "max_ram_gb": 0.0})
+            for (model, c, gb), key, st in product(((r["model"], conc[0], ram[0]), (ALL, conc[1], ram[1])),
+                                                   (ALL, own), (ALL, status)):
+                v = out.setdefault((level, bucket, model, key, st), {
+                    "level": level, "bucket": bucket, "model": model, "api_key": key, "status": st,
+                    **dict.fromkeys(SUMS, 0), "max_concurrent": 0, "max_ram_gb": 0.0})
                 for k, x in add.items():
                     v[k] += x
                 if gb is not None:
@@ -962,7 +1097,7 @@ async def key_ids(c: Any, names: set[str], known: dict[str, int]) -> dict[str, i
     return out
 
 
-ROLLUP_KEYS = ("level", "bucket", "model", "api_key", *SUMS, "max_concurrent", "max_ram_gb")
+ROLLUP_KEYS = ("level", "bucket", "model", "api_key", "status", *SUMS, "max_concurrent", "max_ram_gb")
 
 
 async def rebuild_level(c: Any, level: str, write: bool = True) -> tuple[int, int]:
