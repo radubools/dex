@@ -442,3 +442,15 @@ def test_dataset_jobs_sort_by_bucket_then_concurrency() -> None:
     assert [(j["job"], j["concurrency"]) for j in q["jobs"]] == [
         (b, n) for b in ("small", "medium", "large") for n in (1, 2, 8, 16)]
     assert q["chat"] == []
+
+
+def test_a_single_token_reply_has_no_decode_speed() -> None:
+    s = rs.Stats(None)
+    one = trace(usage={"prompt_tokens": 8000, "completion_tokens": 1},
+                metrics={"prefill": {"tokens": 8000}, "request_latency": {"ttft_ms": 2000, "first_token_to_done_ms": 0.02}})
+    row = s.finish(one)
+    assert row["out_tps"] is None and row["in_tps"] == pytest.approx(4000)
+    at = datetime(2026, 12, 6, 9).astimezone()
+    rows = [{**row, "at": at, "status": 200, "loaded_fresh": False, "model_concurrent": 1, "other_concurrent": 0}]
+    minute = next(v for (lvl, _, m), v in rs.rollup(rows).items() if lvl == "minute" and m == "Q")
+    assert minute["decode_tokens"] == 0

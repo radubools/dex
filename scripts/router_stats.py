@@ -549,7 +549,9 @@ class Stats:
         if prefill_tokens is None and tokens_in is not None:
             prefill_tokens = tokens_in - (cached or 0)
         in_tps = prefill_tokens / (prefill / 1000) if prefill and prefill_tokens else None
-        out_tps = out / (decode / 1000) if out and decode else None
+        # One token out (a prefill benchmark's max_tokens=1) has nothing to decode: its "decode
+        # time" is a few microseconds, which would make it tens of thousands of tokens a second.
+        out_tps = out / (decode / 1000) if out and out >= MIN_DECODE_TOKENS and decode else None
 
         ok = 200 <= t.status < 400
         if ok:
@@ -854,6 +856,10 @@ def job_order(d: dict[str, Any]) -> tuple:
     return (size, d.get("concurrency", 1))
 
 
+#: Fewest output tokens for a request's decode speed to mean anything (see Stats.record).
+MIN_DECODE_TOKENS = 2
+
+
 def rollup(rows: list[dict[str, Any]]) -> dict[tuple, dict[str, Any]]:
     """The rows summed into each level's bucket, per model and for all."""
     out: dict[tuple, dict[str, Any]] = {}
@@ -864,7 +870,7 @@ def rollup(rows: list[dict[str, Any]]) -> dict[tuple, dict[str, Any]]:
             "tokens_in": r["tokens_in"] or 0, "tokens_cached": r["tokens_cached"] or 0,
             "tokens_out": r["tokens_out"] or 0, "tokens_reasoning": r["tokens_reasoning"] or 0,
             "prefill_tokens": (r["prefill_tokens"] or 0) if r["prefill_ms"] else 0,
-            "decode_tokens": (r["tokens_out"] or 0) if r["decode_ms"] else 0,
+            "decode_tokens": (r["tokens_out"] or 0) if r["decode_ms"] and (r["tokens_out"] or 0) >= MIN_DECODE_TOKENS else 0,
             **{k: r[k] or 0.0 for k in ("cost_input", "cost_cached", "cost_reasoning", "cost_output", "cost_total",
                                          "total_ms", "network_ms", "wait_ms", "load_ms", "prefill_ms", "decode_ms")},
             "watts_sum": r["watts"] or 0.0, "watts_n": 1 if r["watts"] is not None else 0,
