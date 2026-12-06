@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-06
 
+- A local-model task's machine popup shows the whole Mac's power draw again (🔌, e.g. "48.3 W for the whole Mac (power supply output)" on a Studio). The proxy has sent it all along as `watts`, but the runner kept only `power`, `dram`, `gpu` and `tokens` from each reading, and the web store dropped `watts` too. On a Mac without a battery, where the proxy reads no `power`, the adapter (⚡) and battery (🔋) lines are left out instead of showing a dash. The browser test now covers a Studio and lists the popup's current lines (SMC power, prefill and decode were missing from it).
+  Files: `src/dex/runner.py`, `web/src/store.ts`, `web/src/machine.ts`, `tests/test_machine_metrics.py`, `web/e2e/machine.spec.ts`
+
 - New skill `imessage`, enabled on every project (algorithms, construction, games, investments, mail, ml, music, power, romans, traduceri, yoga). Tasks text the operator with `<python> -m utils.imessage "text"` or `imessage.send(text)`. The number is `DEX_IMESSAGE_TO`, else `notify.imessage` in `~/.dex/router.json`. It sends through Messages.app with `osascript` (30 s timeout; returns False with the reason when it can't). Its SKILL.md says when to send one: asked to, a long run finished or failed, or blocked on the operator; one or two per task at most. AGENTS.md has a section on it. On the other instance, copy the skill directory and enable it on each project (Skills page, or `POST /api/skills/imessage/projects/<slug>?version=d30f7a`). The first send from dex's own process may need macOS's permission to control Messages.
   Files: `skills/imessage/d30f7a/` (new: `SKILL.md`, `skill.json`, `utils/imessage.py`, `utils/API.md`), `AGENTS.md`, `assets/*/skills.json` (not in the repo: written by enabling)
 

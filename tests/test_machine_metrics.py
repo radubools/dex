@@ -23,6 +23,7 @@ SNAP = {"at": 1795316952, "power": {"adapter_w": 72.1, "wall_w": 74.2, "battery_
         "dram": {"read": {"avg_gbs": 109.1, "p95_gbs": 224.0}, "write": {"avg_gbs": 26.5, "p95_gbs": 96.0},
                  "total": {"avg_gbs": 127.3, "p95_gbs": 256.0}},
         "gpu": {"active": 0.995, "mhz": 1182, "ceiling_tflops": 12.1, "busy_ceiling_tflops": 12.0},
+        "watts": {"system_w": 48.3, "source": "power supply output"},
         "tokens": {"in_tps": 0.0, "out_tps": 43.2, "tflops": 0.58}}
 
 
@@ -78,7 +79,7 @@ async def test_the_runner_records_the_snapshot_at_most_every_few_seconds(run, mo
     clock[0] += runner_mod.MACHINE_EVERY_S
     run._observe(SystemMessage(subtype="machine", data={"power": SNAP["power"]}))
     assert [k for k, _ in sent] == ["machine", "machine"]
-    assert sent[0][1] == {k: SNAP[k] for k in ("power", "dram", "gpu", "tokens")}  # only what the panel shows
+    assert sent[0][1] == {k: SNAP[k] for k in ("power", "watts", "dram", "gpu", "tokens")}  # only what the panel shows
     assert sent[1][1] == {"power": SNAP["power"]}  # a partial snapshot as it is
 
 

@@ -313,7 +313,7 @@ function applyEvent(state: State, event: DexEvent): State {
     // The machine's latest reading while a local model runs; not a feed entry.
     case 'machine':
       return next({
-        machine: { ts: event.ts, power: event.power, dram: event.dram, gpu: event.gpu, tokens: event.tokens },
+        machine: { ts: event.ts, power: event.power, watts: event.watts, dram: event.dram, gpu: event.gpu, tokens: event.tokens },
       })
 
     // Cost ticks up while the task runs; it is not a feed entry.

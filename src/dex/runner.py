@@ -65,7 +65,7 @@ log = logging.getLogger("dex.runner")
 #: The parts of the local model proxy's machine snapshot a `machine` event keeps
 #: (scripts/local_model_proxy.py): power draw, DRAM bandwidth, the GPU's busy
 #: share and clock, and the server's tokens per second with their TFLOPS.
-MACHINE_KEYS = ("power", "dram", "gpu", "tokens")
+MACHINE_KEYS = ("power", "watts", "dram", "gpu", "tokens")
 #: Fewest seconds between two `machine` events of one run.
 MACHINE_EVERY_S = 5.0
 

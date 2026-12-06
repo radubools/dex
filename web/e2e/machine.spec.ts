@@ -16,6 +16,7 @@ const base = {
 const tasks = [
   { ...base, id: 'cloud', title: 'Cloud task', slug: 'cloud', outputDir: 'alpha/cloud', outputSlug: 'cloud', model: 'claude-opus-5-5' },
   { ...base, id: 'local', title: 'Local task', slug: 'local', outputDir: 'alpha/local', outputSlug: 'local', model: 'oc:local/qwen3.8-flash-next' },
+  { ...base, id: 'studio', title: 'Studio task', slug: 'studio', outputDir: 'alpha/studio', outputSlug: 'studio', model: 'oc:local/qwen3.8-flash-next' },
   { ...base, id: 'bare', title: 'Bare task', slug: 'bare', outputDir: 'alpha/bare', outputSlug: 'bare', model: 'claude-opus-5-5' },
 ]
 // One task a thread: a thread's running tasks fold into one chip.
@@ -31,6 +32,13 @@ const events: Record<string, unknown[]> = {
     type: 'machine', taskId: 'local', seq: 2, ts: now - 3,
     power: { adapter_w: 86.9, wall_w: 89.5, battery_w: 13.1, fresh_s: 30 },
     gpu: { active: 1, mhz: 1119, ceiling_tflops: 11.4, busy_ceiling_tflops: 11.4 },
+    tokens: null,
+  }],
+  // A Mac with no battery (a Studio): no `power`, its whole draw from the power supply.
+  studio: [cost('studio', 1), {
+    type: 'machine', taskId: 'studio', seq: 2, ts: now - 3,
+    watts: { system_w: 48.3, source: 'power supply output' },
+    gpu: { active: 0.5, mhz: 1400, ceiling_tflops: 30.5, busy_ceiling_tflops: 28.1 },
     tokens: null,
   }],
   bare: [],
@@ -95,11 +103,14 @@ test('a local model shows every line, a dash for each missing one, until a click
   const want: [string, RegExp][] = [
     ['power', /⚡.*86\.9 W from the adapter \(~89\.5 W at the wall\)/],
     ['battery', /🔋.*charging 13\.1 W/],
+    ['system', /🔌.*—/],
     ['dram', /🧠.*—/],
     ['gpu', /🎮.*GPU 100% busy @ 1119 MHz \(ceiling 11\.4 TFLOPS\)/],
     ['in', /📥.*in 400 t\/s/],
     ['out', /📤.*out 34 t\/s/],
     ['server', /🖥️.*—/],
+    ['prefill', /⏩.*—/],
+    ['decode', /✍️.*—/],
     ['work', /🧮.*—/],
     ['age', /⏱️.*read \d+ s ago · power 30 s older/],
   ]
@@ -108,7 +119,7 @@ test('a local model shows every line, a dash for each missing one, until a click
     await expect(lines(page).nth(i)).toHaveAttribute('data-key', key)
     await expect(lines(page).nth(i)).toHaveText(text)
   }
-  await expect(pop(page).locator('.machine-line.missing')).toHaveCount(3)
+  await expect(pop(page).locator('.machine-line.missing')).toHaveCount(6)
   await page.screenshot({ path: process.env.MACHINE_SHOT ?? 'test-results/machine-popup.png' })
   // Opened by a click: moving away keeps it; a click outside closes it.
   await page.mouse.move(5, 790)
@@ -120,6 +131,16 @@ test('a local model shows every line, a dash for each missing one, until a click
   await expect(pop(page)).toBeVisible()
   await button(page).click()
   await expect(pop(page)).toBeHidden()
+})
+
+test('a Mac without a battery shows its whole draw, and no adapter or battery lines', async ({ page }) => {
+  await open(page, 'Studio task')
+  await button(page).click()
+  await expect(pop(page)).toBeVisible()
+  await expect(pop(page).locator('[data-key="power"], [data-key="battery"]')).toHaveCount(0)
+  await expect(lines(page).nth(0)).toHaveAttribute('data-key', 'system')
+  await expect(lines(page).nth(0)).toHaveText(/🔌.*48\.3 W for the whole Mac \(power supply output\)/)
+  await expect(lines(page).last()).toHaveText(/⏱️.*read \d+ s ago$/)
 })
 
 test('a task with nothing to show has no button', async ({ page }) => {

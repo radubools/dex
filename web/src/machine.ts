@@ -7,6 +7,7 @@
  * a gap is seen rather than the line moving. A cloud model (Claude, Gemini,
  * OpenCode Go) has no machine to read: its popup has only the lines with a
  * value, which is its tokens per second, and no popup at all without them.
+ * A Mac without a battery has no adapter or battery lines, only the SMC's.
  */
 import { formatRate } from './throughput'
 import type { MachineReading } from './types'
@@ -97,5 +98,8 @@ export function machineLines(
       text: machine ? `read ${ago(now - machine.ts)}${num(p?.fresh_s) && p.fresh_s > 0 ? ` · power ${p.fresh_s} s older` : ''}` : null,
     },
   ]
-  return isLocal(model) ? lines : lines.filter((l) => l.text != null)
+  // The adapter and battery lines are a laptop's: a Mac with no battery (a Studio, a mini) reads
+  // no `power` at all, and its whole draw is the SMC line.
+  const own = p ? lines : lines.filter((l) => l.key !== 'power' && l.key !== 'battery')
+  return isLocal(model) ? own : own.filter((l) => l.text != null)
 }
