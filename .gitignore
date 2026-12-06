@@ -300,3 +300,6 @@ blob-report/
 # every install and belongs to nobody.
 widgets/index.json
 /ideas/
+
+# Each machine's own OpenCode configs (tailnet addresses): copies of opencode/*.example.json
+opencode-studio-*.json

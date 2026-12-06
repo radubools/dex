@@ -1,0 +1,251 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "studio-qwen38": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Studio Qwen3.8 Flash-Next 8-bit (Splash)",
+      "options": {
+        "baseURL": "http://127.0.0.1:8190/v1",
+        "apiKey": "opencode-studio"
+      },
+      "models": {
+        "splash-qwen3.8-flash-next-q8": {
+          "id": "Qwen3.8-Flash-Next-Q8_0",
+          "name": "Local Qwen3.8 Flash-Next 8-bit (Splash)",
+          "tool_call": true,
+          "reasoning": true,
+          "temperature": false,
+          "attachment": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000,
+            "output": 20480
+          },
+          "variants": {
+            "none": {
+              "thinking_budget_tokens": 0,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 8192,
+              "reasoning_effort": "none",
+              "thinking_token_budget": 0
+            },
+            "minimal": {
+              "thinking_budget_tokens": 512,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 8704,
+              "reasoning_effort": "minimal",
+              "thinking_token_budget": 512
+            },
+            "low": {
+              "thinking_budget_tokens": 1024,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 9216,
+              "reasoning_effort": "low",
+              "thinking_token_budget": 1024
+            },
+            "medium": {
+              "thinking_budget_tokens": 2048,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 10240,
+              "reasoning_effort": "medium",
+              "thinking_token_budget": 2048
+            },
+            "high": {
+              "thinking_budget_tokens": 4096,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 12288,
+              "reasoning_effort": "high",
+              "thinking_token_budget": 4096
+            },
+            "xhigh": {
+              "thinking_budget_tokens": 8192,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 16384,
+              "reasoning_effort": "xhigh",
+              "thinking_token_budget": 8192
+            },
+            "max": {
+              "thinking_budget_tokens": 12288,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 20480,
+              "reasoning_effort": "max",
+              "thinking_token_budget": 12288
+            }
+          }
+        }
+      }
+    },
+    "studio-qwen4": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Studio Qwen4 35B-A3B 8-bit (Splash)",
+      "options": {
+        "baseURL": "http://127.0.0.1:8200/v1",
+        "apiKey": "opencode-studio"
+      },
+      "models": {
+        "splash-qwen4-35b-a3b-q8": {
+          "id": "Qwen4-35B-A3B-Q8_0",
+          "name": "Local Qwen4 35B-A3B 8-bit (Splash)",
+          "tool_call": true,
+          "reasoning": true,
+          "temperature": false,
+          "attachment": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 1000000,
+            "output": 20480
+          },
+          "variants": {
+            "none": {
+              "thinking_budget_tokens": 0,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 8192,
+              "reasoning_effort": "none",
+              "thinking_token_budget": 0
+            },
+            "minimal": {
+              "thinking_budget_tokens": 512,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 8704,
+              "reasoning_effort": "minimal",
+              "thinking_token_budget": 512
+            },
+            "low": {
+              "thinking_budget_tokens": 1024,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 9216,
+              "reasoning_effort": "low",
+              "thinking_token_budget": 1024
+            },
+            "medium": {
+              "thinking_budget_tokens": 2048,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 10240,
+              "reasoning_effort": "medium",
+              "thinking_token_budget": 2048
+            },
+            "high": {
+              "thinking_budget_tokens": 4096,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 12288,
+              "reasoning_effort": "high",
+              "thinking_token_budget": 4096
+            },
+            "xhigh": {
+              "thinking_budget_tokens": 8192,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 16384,
+              "reasoning_effort": "xhigh",
+              "thinking_token_budget": 8192
+            },
+            "max": {
+              "thinking_budget_tokens": 12288,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 20480,
+              "reasoning_effort": "max",
+              "thinking_token_budget": 12288
+            }
+          }
+        }
+      }
+    },
+    "studio-qwen36": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Studio Qwen3.6 35B-A3B 8-bit (Splash)",
+      "options": {
+        "baseURL": "http://127.0.0.1:8220/v1",
+        "apiKey": "opencode-studio"
+      },
+      "models": {
+        "splash-qwen3.6-35b-a3b-q8": {
+          "id": "Qwen3.6-35B-A3B-Q8_0",
+          "name": "Local Qwen3.6 35B-A3B 8-bit (Splash)",
+          "tool_call": true,
+          "reasoning": true,
+          "temperature": false,
+          "attachment": true,
+          "modalities": {
+            "input": [
+              "text",
+              "image"
+            ],
+            "output": [
+              "text"
+            ]
+          },
+          "limit": {
+            "context": 262144,
+            "output": 20480
+          },
+          "variants": {
+            "none": {
+              "thinking_budget_tokens": 0,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 8192,
+              "reasoning_effort": "none",
+              "thinking_token_budget": 0
+            },
+            "minimal": {
+              "thinking_budget_tokens": 512,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 8704,
+              "reasoning_effort": "minimal",
+              "thinking_token_budget": 512
+            },
+            "low": {
+              "thinking_budget_tokens": 1024,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 9216,
+              "reasoning_effort": "low",
+              "thinking_token_budget": 1024
+            },
+            "medium": {
+              "thinking_budget_tokens": 2048,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 10240,
+              "reasoning_effort": "medium",
+              "thinking_token_budget": 2048
+            },
+            "high": {
+              "thinking_budget_tokens": 4096,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 12288,
+              "reasoning_effort": "high",
+              "thinking_token_budget": 4096
+            },
+            "xhigh": {
+              "thinking_budget_tokens": 8192,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 16384,
+              "reasoning_effort": "xhigh",
+              "thinking_token_budget": 8192
+            },
+            "max": {
+              "thinking_budget_tokens": 12288,
+              "reasoning_budget_message": "\n\nThinking budget reached. Stop deliberating and act now: make the next tool call (write the file, run the command), and refine it in later steps.\n",
+              "max_completion_tokens": 20480,
+              "reasoning_effort": "max",
+              "thinking_token_budget": 12288
+            }
+          }
+        }
+      }
+    }
+  }
+}

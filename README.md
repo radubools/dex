@@ -285,6 +285,37 @@ launchctl kickstart gui/$(id -u)/com.dex.backup-assets
 
 Check `.pm2-logs/backup-assets.log` for a `copied:` line rather than `FAILED:`.
 
+## OpenCode configs for the local models
+
+`opencode/` holds example configs for the [OpenCode](https://opencode.ai) app
+that point it at the local models this Mac serves. They are examples, not
+working configs: **every maintainer copies one and edits the copy** for
+the machine it runs on. The copy is never committed.
+
+| File | |
+| --- | --- |
+| `opencode/studio-router.example.json` | every model through the model router (`:8300`), Qwen4 the default |
+| `opencode/studio-qwens.example.json` | three Qwen engines directly, each on its own port (`:8190`, `:8200`, `:8220`), bypassing the router |
+
+Both use `http://127.0.0.1`, so they work as they are only on the Mac that
+runs the models. To use one:
+
+1. Copy it to `~/.config/opencode/opencode.json`, or to an
+   `opencode-studio-<name>.json` in the repo root, which `.gitignore` leaves
+   out.
+2. From another computer, replace `http://127.0.0.1` in every `baseURL` with
+   the serving Mac's address, for example its Tailscale name
+   (`https://<mac>.<tailnet>.ts.net`).
+3. Set `apiKey` to a name for that machine, for example `opencode-mba`. The
+   router checks no key. It uses the key to tell clients apart on its Metrics
+   page (the API key filter).
+4. Run `opencode service restart`. The background service reads its config
+   only when it starts.
+
+`opencode models --standalone | grep studio` lists the models it sees.
+dex's own runs don't read these files. They build their config from
+`~/.dex/local-models.json` (`src/dex/opencode.py`).
+
 ## Where things live
 
 | Path | |

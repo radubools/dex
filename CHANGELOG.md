@@ -4,6 +4,11 @@ Changes to dex itself, newest first: one line per feature or change, then the
 files it touched. No line numbers or code. This is the list for porting the same
 changes to destiny, the other dex instance.
 
+## 2026-12-06
+
+- Example OpenCode configs for the local models are in the repository, with localhost addresses: `opencode/studio-router.example.json` (every model through the router on :8300) and `opencode/studio-qwens.example.json` (three Qwen engines directly on :8190, :8200, :8220). The README's "OpenCode configs for the local models" section says each maintainer copies one, puts in the serving Mac's address and a key naming their machine. `.gitignore` leaves out the local copies (`opencode-studio-*.json` in the repo root).
+  Files: `opencode/studio-router.example.json`, `opencode/studio-qwens.example.json`, `README.md`, `.gitignore`
+
 ## 2026-12-05
 
 - The router benchmark takes `--concurrency` (e.g. `--concurrency 2 4`): how many requests at once its decode and dataset-jobs phases send, in place of the defaults (decode 1, 2, 4, 8, 16; jobs 1, 2, 8, 16), for a shorter run. With `--examples large=0` a run leaves the InfiniteBench books out.
