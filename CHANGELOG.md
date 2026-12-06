@@ -6,6 +6,8 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-06
 
+- The router page's Models carousel (and the model dropdowns) list Qwen4-35B-A3B, Qwen3.8-Flash-Next, Qwen3.6-35B-A3B and inkling-2-mini first, then the rest as before. The order is the `models` list of the router config, so this is a config change only: reorder `models` in `~/.dex/router.json` on the other instance and restart the router. The router's behaviour doesn't depend on the order (eviction goes by last use). The same order is in bools-ai/llm-proxy's example config.
+  Files: `~/.dex/router.json` (outside the repo)
 - The router page's title (browser tab and header) reads "LLM Proxy" instead of "Model router". Page only: no router restart. The same change is in bools-ai/llm-proxy.
   Files: `scripts/router_ui.html`, `tests/test_router_stats.py`
 - The router page's header no longer has the live indicator (live, reconnecting, polling) or the "updated …" time. The page still follows the router's stream and polls when it is down, as before. Page only: no router restart. The same change is in bools-ai/llm-proxy.
