@@ -462,6 +462,8 @@ class Stats:
         self.key_ids: dict[str, int] = {}
         #: The HTTP statuses requests have ended with, once read (statuses_seen); None until then.
         self._statuses: set[int | str] | None = None
+        #: The endpoints requests have been sent to, once read (endpoints_seen); None until then.
+        self._endpoints: set[str] | None = None
         self.total = 0
         self.tasks: list[asyncio.Task] = []
         #: Bumped with every request recorded, for pages that follow along (`wait_for_change`).
@@ -724,6 +726,8 @@ class Stats:
             self.key_ids.update(ids)       # known to exist once the transaction is in
             if self._statuses is not None:
                 self._statuses.update(r["status"] for r in rows)
+            if self._endpoints is not None:
+                self._endpoints.update(r["endpoint"] for r in rows)
             return len(rows)
 
     # --------------------------------------------------------------- reads
@@ -764,10 +768,10 @@ class Stats:
                    models: list[str] | None = None, api_keys: list[str] | None = None,
                    page: int = 1, size: int = 50, sort: list[tuple[str, str]] | None = None,
                    statuses: list[str | int] | None = None, start: datetime | None = None,
-                   end: datetime | None = None) -> dict[str, Any]:
+                   end: datetime | None = None, endpoints: list[str] | None = None) -> dict[str, Any]:
         """The logged requests inside the window `series` draws for the same level, count and offset
-        (or from `start` to `end`, when given: one bar of a chart), for the chosen models, API keys
-        and HTTP statuses (none: all), a page of `size` rows. `sort` is a list of (column, "asc" |
+        (or from `start` to `end`, when given: one bar of a chart), for the chosen models, API keys,
+        HTTP statuses and endpoints (none: all), a page of `size` rows. `sort` is a list of (column, "asc" |
         "desc"), the first deciding first; newest first after them. Every column of `requests` is
         given, with the key's name as `api_key`; an unknown sort column is refused."""
         if start is None:
@@ -779,11 +783,12 @@ class Stats:
         models = [m for m in (models or []) if m and m != ALL]
         keys = [k for k in (api_keys or []) if k and k != ALL]
         codes = [int(x) for x in status_list(statuses)]
+        paths = [e for e in (endpoints or []) if e and e != ALL]
         sort = [(c, "desc" if d == "desc" else "asc") for c, d in (sort or [])]
         if self.pool is None:
             rows = [r for r in self.buffer if r["at"] >= start and (end is None or r["at"] < end)
                     and (not models or r["model"] in models) and (not keys or r["api_key"] in keys)
-                    and (not codes or r["status"] in codes)]
+                    and (not codes or r["status"] in codes) and (not paths or r["endpoint"] in paths)]
             columns = list(rows[0]) if rows else ["id", "at", "model", "api_key"]
             for c, _ in sort:
                 if c not in columns:
@@ -806,19 +811,20 @@ class Stats:
             where = (f"r.at >= $1 AND ($2::timestamptz IS NULL OR r.at < $2) "
                      f"AND (cardinality($3::text[]) = 0 OR r.model = ANY($3)) "
                      f"AND (cardinality($4::text[]) = 0 OR coalesce(k.name, '{DEFAULT_KEY}') = ANY($4)) "
-                     f"AND (cardinality($7::int[]) = 0 OR r.status = ANY($7))")
+                     f"AND (cardinality($7::int[]) = 0 OR r.status = ANY($7)) "
+                     f"AND (cardinality($8::text[]) = 0 OR r.endpoint = ANY($8))")
             frm = "FROM requests r LEFT JOIN api_keys k ON k.id = r.api_key_id"
-            # $5 and $6 (the page) are in the rows' query only: the count's take only what it uses.
-            total = await self.pool.fetchval(f"SELECT count(*) {frm} WHERE {where.replace('$7', '$5')}",
-                                             start, end, models, keys, codes)
+            # $5 and $6 (the page) are in the rows' query only: the count takes only what it uses.
+            total = await self.pool.fetchval(f"SELECT count(*) {frm} WHERE {where.replace('$7', '$5').replace('$8', '$6')}",
+                                             start, end, models, keys, codes, paths)
             rows = [dict(r) for r in await self.pool.fetch(
                 f"SELECT r.*, coalesce(k.name, '{DEFAULT_KEY}') AS api_key {frm} WHERE {where} "
                 f"ORDER BY {', '.join([*order, 'r.at DESC', 'r.id DESC'])} LIMIT $5 OFFSET $6",
-                start, end, models, keys, size, (page - 1) * size, codes)]
+                start, end, models, keys, size, (page - 1) * size, codes, paths)]
         return {"level": level, "count": count, "offset": offset, "start": start.isoformat(),
                 "end": end.isoformat() if end else None, "page": page, "size": size, "total": total,
                 "pages": max(1, -(-total // size)), "sort": [list(x) for x in sort], "columns": columns,
-                "statuses": codes,
+                "statuses": codes, "endpoints": paths,
                 "rows": [_jsonable(r) for r in rows]}
 
     async def log_columns(self) -> list[str]:
@@ -915,6 +921,15 @@ class Stats:
                 if not self._statuses:            # rollups from before statuses: the requests
                     self._statuses.update(r["status"] for r in await self.pool.fetch("SELECT DISTINCT status FROM requests"))
         return sorted({int(x) for x in self._statuses} | {r["status"] for r in self.buffer})
+
+    async def endpoints_seen(self) -> list[str]:
+        """Every endpoint a request has been sent to, in order: read from the requests once, then
+        kept up as rows are written."""
+        if self._endpoints is None:
+            self._endpoints = set()
+            if self.pool is not None:
+                self._endpoints.update(r["endpoint"] for r in await self.pool.fetch("SELECT DISTINCT endpoint FROM requests"))
+        return sorted(self._endpoints | {r["endpoint"] for r in self.buffer})
 
     def budget_status(self) -> list[dict[str, Any]]:
         month = buckets(time.time())["month"]

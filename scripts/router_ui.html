@@ -74,8 +74,22 @@ body.wide header { left: 0; width: 100vw; box-sizing: border-box; }
 .logs td { text-align: right; padding: 5px 9px; border-bottom: 1px solid color-mix(in srgb, var(--line) 50%, transparent);
   white-space: nowrap; }
 .logs td.text, .logs th.text { text-align: left; }
-.logs td.err { color: var(--del); white-space: normal; min-width: 220px; }
+.logs td.err { color: var(--del); }
+/* An error shows its first ERR_CHARS characters, small and monospaced; a click opens all of it. */
+.logs td.err button { all: unset; cursor: pointer; font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--del); white-space: nowrap; }
+.logs td.err button:hover, .logs td.err button:focus-visible { text-decoration: underline; }
+#err-dialog { width: min(860px, 94vw); max-height: 86vh; padding: 0; border: 1px solid var(--line); border-radius: 12px;
+  background: var(--panel); color: var(--text); box-shadow: 0 16px 48px rgba(0,0,0,.5); }
+#err-dialog::backdrop { background: rgba(0,0,0,.5); }
+#err-dialog .head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+#err-dialog .head b { font-size: 13px; font-weight: 600; }
+#err-dialog .head .muted { font-size: 12px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#err-dialog pre { margin: 0; padding: 14px; max-height: calc(86vh - 52px); overflow: auto; white-space: pre-wrap;
+  overflow-wrap: anywhere; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--del); }
+/* Red only where something went wrong: a row with an error message, and a failed status's code. */
 .logs tr.failed td { background: color-mix(in srgb, var(--del) 6%, transparent); }
+.logs td.bad { color: var(--del); }
 .logs .empty { text-align: center; color: var(--muted); padding: 24px; }
 .btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px;
   font: inherit; font-size: 12px; cursor: pointer; }
@@ -237,6 +251,11 @@ svg text { fill: var(--muted); font-size: 10px; }
   <button class="icon-btn" id="refresh" aria-label="Refresh" title="Refresh">↻</button>
 </header>
 <div id="toast" role="status" hidden></div>
+<dialog id="err-dialog" aria-labelledby="err-title">
+  <div class="head"><b id="err-title">Error</b><span class="muted" id="err-meta"></span>
+    <button class="btn" id="err-copy" type="button">Copy</button><button class="btn" id="err-close" type="button" aria-label="Close">✕</button></div>
+  <pre id="err-text"></pre>
+</dialog>
 <main>
  <section id="metrics-view">
   <div class="controls">
@@ -263,6 +282,7 @@ svg text { fill: var(--muted); font-size: 10px; }
       <div class="pick" id="log-model-pick"></div>
       <div class="pick" id="log-key-pick"></div>
       <div class="pick" id="log-status-pick"></div>
+      <div class="pick" id="log-endpoint-pick"></div>
       <div class="pick" id="log-col-pick"></div>
       <div class="pager">
         <button class="icon-btn" id="log-older" aria-label="Previous period">‹</button>
@@ -276,7 +296,7 @@ svg text { fill: var(--muted); font-size: 10px; }
         <button class="btn" id="log-next" aria-label="Next page" title="Next page">›</button>
         <button class="btn" id="log-last" aria-label="Last page" title="Last page">»</button>
       </div>
-      <button class="btn" id="log-reset" title="Back to the last day, every model, key and status, the usual columns, newest first">Reset</button>
+      <button class="btn" id="log-reset" title="Back to the last day, every model, key, status and endpoint, the usual columns, newest first">Reset</button>
     </div>
   </div>
   <div class="logwrap"><table class="logs" id="logs"><thead></thead><tbody></tbody></table></div>
@@ -314,9 +334,10 @@ const BAR_LEVELS = ['minute', 'hour', 'day', 'week', 'month', 'year']
 const STATUS_TEXT = { 200: 'OK', 400: 'bad request', 401: 'unauthorized', 403: 'forbidden', 404: 'not found', 408: 'timeout',
   413: 'too large', 422: 'unprocessable', 429: 'too many requests', 499: 'client closed', 500: 'server error',
   502: 'bad gateway', 503: 'unavailable', 504: 'gateway timeout' }
-// The Logs tab's own filters: a window (or one bar of a Metrics chart, `bar`), models, keys and
-// statuses. A click on a bar sets them all from the Metrics tab.
-function logFresh() { return { level: 'day', offset: 0, models: [], apiKeys: [], statuses: [], bar: null } }
+// The Logs tab's own filters: a window (or one bar of a Metrics chart, `bar`), models, keys,
+// statuses and endpoints. A click on a bar sets them from the Metrics tab, which has no endpoints:
+// all of them.
+function logFresh() { return { level: 'day', offset: 0, models: [], apiKeys: [], statuses: [], endpoints: [], bar: null } }
 const COLORS = ['#7dd3fc', '#4ade80', '#fbbf24', '#f87171', '#c4b5fd', '#fb923c', '#f9a8d4', '#a3e635', '#67e8f9', '#e879f9']
 const state = Object.assign({ tab: 'metrics', level: 'day', offset: 0, models: [], cards: [], apiKeys: [], statuses: [],
   cardTab: 'general', log: logFresh(), logPage: 1, logSort: [], logCols: null }, readHash())
@@ -350,7 +371,7 @@ function readHash() {
   const list = (k) => (q.get(k) || '').split(',').filter(Boolean)
   if (LOG_LEVELS.some((l) => l.id === q.get('llevel'))) log.level = q.get('llevel')
   if (q.get('loffset')) log.offset = Math.max(0, parseInt(q.get('loffset'), 10) || 0)
-  log.models = list('lmodels'); log.apiKeys = list('lkey'); log.statuses = list('lstatus')
+  log.models = list('lmodels'); log.apiKeys = list('lkey'); log.statuses = list('lstatus'); log.endpoints = list('lendpoint')
   const bar = q.get('lbar') || '', cut = bar.indexOf('@')
   if (cut > 0 && BAR_LEVELS.includes(bar.slice(0, cut)) && !Number.isNaN(Date.parse(bar.slice(cut + 1)))) {
     log.bar = { level: bar.slice(0, cut), start: bar.slice(cut + 1) }
@@ -370,6 +391,7 @@ function writeHash() {
   if (L.models.length) q.set('lmodels', L.models.join(','))
   if (L.apiKeys.length) q.set('lkey', L.apiKeys.join(','))
   if (L.statuses.length) q.set('lstatus', L.statuses.join(','))
+  if (L.endpoints.length) q.set('lendpoint', L.endpoints.join(','))
   if (L.bar) q.set('lbar', `${L.bar.level}@${L.bar.start}`)
   if (state.logPage > 1) q.set('page', String(state.logPage))
   if (state.logSort.length) q.set('sort', state.logSort.map(([c, d]) => `${c}:${d}`).join(','))
@@ -925,6 +947,7 @@ async function loadLogs() {
   if (L.models.length) q.set('models', L.models.join(','))
   if (L.apiKeys.length) q.set('api_keys', L.apiKeys.join(','))
   if (L.statuses.length) q.set('statuses', L.statuses.join(','))
+  if (L.endpoints.length) q.set('endpoints', L.endpoints.join(','))
   if (state.logSort.length) q.set('sort', state.logSort.map(([c, d]) => `${c}:${d}`).join(','))
   try {
     const data = await getJson('api/logs?' + q)
@@ -971,6 +994,9 @@ function renderLogControls() {
   const keys = [...new Set([...(catalog.api_keys || []), ...L.apiKeys])]
   multiPick($('log-key-pick'), 'log-keys', 'API keys', 'All keys', keys.map((k) => ({ value: k })), L.apiKeys, pick('apiKeys'))
   multiPick($('log-status-pick'), 'log-statuses', 'Status', 'All statuses', statusOptions(L.statuses), L.statuses, pick('statuses'))
+  const endpoints = [...new Set([...(catalog.endpoints || []), ...L.endpoints])].sort()
+  multiPick($('log-endpoint-pick'), 'log-endpoints', 'Endpoint', 'All endpoints', endpoints.map((e) => ({ value: e })),
+    L.endpoints, pick('endpoints'))
   const all = logAll()
   multiPick($('log-col-pick'), 'log-cols', 'Columns', 'All columns', all.map((c) => ({ value: c, text: LOG_LABELS[c] || c })),
     state.logCols == null ? LOG_DEFAULT : state.logCols, (chosen) => { state.logCols = chosen; writeHash(); if (logData) renderLogs(logData) }, true)
@@ -998,11 +1024,43 @@ function renderLogs(data) {
       `aria-sort="${s ? (s[0] === 'asc' ? 'ascending' : 'descending') : 'none'}" title="Sort by ${escapeHtml(LOG_LABELS[c] || c)}: ` +
       `a click adds it to the sort, ascending, then descending, then off">${escapeHtml(LOG_LABELS[c] || c)}${arrow}</th>`
   }).join('') + '</tr>'
-  $('logs').tBodies[0].innerHTML = data.rows.length ? data.rows.map((r) =>
-    `<tr class="${r.status >= 400 ? 'failed' : ''}">` + cols.map((c) =>
-      `<td class="${c === 'error' ? 'text err' : LOG_TEXT.has(c) ? 'text' : ''}">${logCell(c, r[c])}</td>`).join('') + '</tr>').join('')
+  $('logs').tBodies[0].innerHTML = data.rows.length ? data.rows.map((r, i) =>
+    `<tr class="${r.error ? 'failed' : ''}">` + cols.map((c) => c === 'error' && r.error
+      ? `<td class="text err"><button type="button" data-row="${i}" title="Show the whole error">${escapeHtml(clip(r.error))}</button></td>`
+      : `<td class="${LOG_TEXT.has(c) ? 'text' : ''}${c === 'status' && r.status >= 400 ? ' bad' : ''}">${logCell(c, r[c])}</td>`).join('') + '</tr>').join('')
     : `<tr><td class="empty" colspan="${cols.length}">No requests in this window</td></tr>`
 }
+
+// An error in the table: its first ERR_CHARS characters, on one line. A click opens all of it in
+// a dialog, as it was logged: newlines kept, and any JSON in it laid out.
+const ERR_CHARS = 100
+const clip = (text) => { const one = text.replace(/\s+/g, ' ').trim(); return one.length > ERR_CHARS ? one.slice(0, ERR_CHARS) + '…' : one }
+function prettyError(text) {
+  const at = text.search(/[{[]/), end = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'))
+  if (at < 0 || end <= at) return text
+  try { return text.slice(0, at) + JSON.stringify(JSON.parse(text.slice(at, end + 1)), null, 2) + text.slice(end + 1) } catch { return text }
+}
+$('logs').tBodies[0].addEventListener('click', (e) => {
+  const b = e.target.closest('td.err button')
+  const r = b && logData?.rows[+b.dataset.row]
+  if (!r) return
+  $('err-title').textContent = `Error · ${r.status}${STATUS_TEXT[r.status] ? ' ' + STATUS_TEXT[r.status] : ''}`
+  $('err-meta').textContent = [logCell('at', r.at), r.model, r.api_key, r.endpoint].filter(Boolean).join(' · ')
+  $('err-text').textContent = prettyError(r.error)
+  $('err-copy').textContent = 'Copy'
+  hidePop(); hideTip()
+  $('err-dialog').showModal()
+  $('err-text').scrollTop = 0
+})
+$('err-close').onclick = () => $('err-dialog').close()
+$('err-copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('err-text').textContent); $('err-copy').textContent = 'Copied' } catch { $('err-copy').textContent = 'Copy failed' }
+}
+// A click on the backdrop (outside the box) closes it too; Escape does by itself.
+$('err-dialog').addEventListener('click', (e) => {
+  const box = $('err-dialog').getBoundingClientRect()
+  if (e.target === $('err-dialog') && !(e.clientX >= box.left && e.clientX <= box.right && e.clientY >= box.top && e.clientY <= box.bottom)) $('err-dialog').close()
+})
 
 // A click on a heading: not sorted, then ascending, then descending, then off again. Columns add
 // up, the first clicked deciding first.
@@ -1063,7 +1121,7 @@ function barText(bar) {
 let logsMarked = false, toastTimer = null
 function pinLogs(row, level) {
   state.log = { ...state.log, offset: 0, models: [...state.models], apiKeys: [...state.apiKeys],
-    statuses: [...state.statuses], bar: { level, start: row.bucket } }
+    statuses: [...state.statuses], endpoints: [], bar: { level, start: row.bucket } }
   state.logPage = 1
   logData = null
   logsMarked = true

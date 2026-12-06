@@ -6,6 +6,10 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-06
 
+- The router page's Logs tab has an Endpoint filter: a dropdown of every endpoint requests have been sent to (`/v1/chat/completions`, `/v1/embeddings`, ...), several at once, none for all, kept in the URL as `lendpoint=`. A click on a Metrics bar clears it (the charts count every endpoint), and Reset does too. `/api/logs` takes `endpoints` (comma-separated), `Stats.logs` an `endpoints` list, and `/api/models` gives `endpoints` (`Stats.endpoints_seen`, read once, then kept up as rows are written). Restart the router to load it. The same change is in bools-ai/llm-proxy.
+  Files: `scripts/router_ui.html`, `scripts/router_stats.py`, `scripts/model_router.py`, `tests/test_router_stats.py`
+- On the router page's Logs tab, an error shows only its first 100 characters, on one line, small and monospaced, instead of the whole text stretching the table. A click opens the whole error in a dialog: newlines kept, any JSON in it laid out, a Copy button, closed by ✕, Escape or a click outside, with the request's status, time, model, key and endpoint on top. Only a row with an error message is tinted red (before, every status of 400 or more was), an empty error cell is not red, and a failed status's code shows in red. Page only: no router restart. The same change is in bools-ai/llm-proxy.
+  Files: `scripts/router_ui.html`
 - The router page's tabs are in the order Metrics, Logs, Models. Page only: no router restart. The same change is in bools-ai/llm-proxy.
   Files: `scripts/router_ui.html`
 - On the router page's Logs tab, the filter and column dropdowns open over the table's heading row instead of behind it: the sticky controls are stacked above the sticky headings (`z-index: 3`, under the top bar's 5). Page only: no router restart. The same change is in bools-ai/llm-proxy.

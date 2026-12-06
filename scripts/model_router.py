@@ -734,7 +734,7 @@ def app_for(router: Router, power_every: float = 5.0):
     async def logs(request: Request) -> Response:
         """A page of the logged requests in a window, for the page's Logs tab: `level`, `count`,
         `offset` as /api/series, or `start` and `end` (ISO times: one bar of a chart), `models`,
-        `api_keys` and `statuses` (comma-separated), `page`, `size`, and `sort` as
+        `api_keys`, `statuses` and `endpoints` (comma-separated), `page`, `size`, and `sort` as
         `column:asc,column:desc` (the first deciding first)."""
         q = request.query_params
         split = lambda v: [x for x in (v or "").split(",") if x]  # noqa: E731
@@ -744,7 +744,8 @@ def app_for(router: Router, power_every: float = 5.0):
             out = await router.stats.logs(q.get("level", "day"), int(q.get("count", 24)), max(0, int(q.get("offset", 0))),
                                           split(q.get("models")), split(q.get("api_keys")),
                                           int(q.get("page", 1)), int(q.get("size", 50)), sort,
-                                          split(q.get("statuses")), when(q.get("start")), when(q.get("end")))
+                                          split(q.get("statuses")), when(q.get("start")), when(q.get("end")),
+                                          split(q.get("endpoints")))
         except ValueError as e:
             return JSONResponse({"error": {"message": str(e)}}, status_code=400)
         return JSONResponse(out)
@@ -755,6 +756,7 @@ def app_for(router: Router, power_every: float = 5.0):
         return JSONResponse({"models": names, "loaded": [m.spec.name for m in router.models if m.loaded()],
                              "api_keys": await router.stats.keys_seen(),
                              "statuses": await router.stats.statuses_seen(),
+                             "endpoints": await router.stats.endpoints_seen(),
                              "budgets": router.stats.budget_status(), "prices": router.stats.price_status()})
 
     async def cards(_: Request) -> Response:

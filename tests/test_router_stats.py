@@ -322,7 +322,8 @@ def _log_traces(s) -> float:
     now = time.time()
     for i, (model, key, out, status) in enumerate([("A", "x", 100, 200), ("B", "x", 300, 499), ("A", "y", 300, 200),
                                                     ("A", "x", 200, 200)]):
-        t = trace(at=now - 60 + i, model=model, api_key=key, status=status)
+        t = trace(at=now - 60 + i, model=model, api_key=key, status=status,
+                  endpoint="/v1/completions" if model == "B" else "/v1/chat/completions")
         t.usage = {**t.usage, "completion_tokens": out}
         s.finish(t)
     s.finish(trace(at=now - 3 * 86400, model="A", api_key="x"))     # before the day's window
@@ -344,6 +345,9 @@ def _check_logs(s, now, start=None) -> None:
         minutes = [await s.series("minute", count=5, statuses=st) for st in (None, ["499"], ["200"], ["200", "499"])]
         x_failed = await s.series("minute", count=5, api_key=["x"], statuses=["499"])
         seen = await s.statuses_seen()
+        plain = await s.logs("hour", 24, endpoints=["/v1/completions"])
+        chat_ok = await s.logs("hour", 24, endpoints=["/v1/chat/completions"], statuses=["200"])
+        paths = await s.endpoints_seen()
         every = await s.logs("hour", 24)
         a_x = await s.logs("hour", 24, models=["A"], api_keys=["x"])
         by = await s.logs("hour", 24, sort=[("tokens_out", "desc"), ("model", "asc")], size=2)
@@ -353,8 +357,12 @@ def _check_logs(s, now, start=None) -> None:
             await s.logs("hour", 24, sort=[("nope; drop table", "asc")])
         if start:
             await s.stop()
-        return every, a_x, by, page2, week, failed, both, bar, bar_ok, minutes, x_failed, seen
-    every, a_x, by, page2, week, failed, both, bar, bar_ok, minutes, x_failed, seen = asyncio.run(go())
+        return every, a_x, by, page2, week, failed, both, bar, bar_ok, minutes, x_failed, seen, plain, chat_ok, paths
+    (every, a_x, by, page2, week, failed, both, bar, bar_ok, minutes, x_failed, seen,
+     plain, chat_ok, paths) = asyncio.run(go())
+    assert plain["total"] == 1 and plain["rows"][0]["model"] == "B" and plain["endpoints"] == ["/v1/completions"]
+    assert chat_ok["total"] == 3
+    assert paths == ["/v1/chat/completions", "/v1/completions"]
     assert failed["total"] == 1 and failed["rows"][0]["model"] == "B" and failed["statuses"] == [499]
     assert both["total"] == 4
     assert bar["total"] == 2 and {r["model"] for r in bar["rows"]} == {"A", "B"} and bar["end"] is not None
