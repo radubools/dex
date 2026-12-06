@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Model router</title>
+<title>LLM Proxy</title>
 <style>
 /* dex's palette and controls (web/src/styles.css), so the two read as one. */
 :root {
@@ -43,11 +43,6 @@ header { flex-wrap: wrap; row-gap: 8px; }
 .budget-pill.near { border-color: var(--warn); }
 .budget-pill.over { border-color: var(--del); }
 .budget-pill.over b { color: var(--del); }
-.live { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
-.live::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--muted); margin-right: 6px; vertical-align: 1px; }
-.live.on { color: var(--text); }
-.live.on::before { background: var(--add); box-shadow: 0 0 6px var(--add); }
 #refresh.spinning { animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 main { max-width: 1180px; margin: 0 auto; padding: 16px 18px 48px; }
@@ -239,15 +234,13 @@ svg text { fill: var(--muted); font-size: 10px; }
 </head>
 <body>
 <header>
-  <h1>Model router</h1>
+  <h1>LLM Proxy</h1>
   <div class="segmented" id="tabs"><button data-tab="metrics">Metrics</button><button data-tab="logs">Logs</button><button data-tab="models">Models</button></div>
   <span class="rundown" id="rundown" hidden></span>
   <span class="budget-pill" id="budget-pill" hidden></span>
   <span class="keys" id="keys" aria-label="API keys with requests running now"></span>
   <span class="keys" id="loaded" aria-label="Models loaded now"></span>
   <span class="spacer"></span>
-  <span class="live" id="live" title="Live updates from the router">offline</span>
-  <span class="muted small" id="updated"></span>
   <button class="icon-btn" id="refresh" aria-label="Refresh" title="Refresh">↻</button>
 </header>
 <div id="toast" role="status" hidden></div>
@@ -559,7 +552,6 @@ async function load() {
     last = data
     $('error').hidden = true
     render(data)
-    $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
   } catch (e) {
     if (mine !== loadSeq) return
     $('error').textContent = String(e.message || e)
@@ -893,9 +885,13 @@ async function redraw() {
 // one bar of a Metrics chart, for the chosen models, keys and statuses: filters of its own, which a
 // click on a bar sets from the Metrics tab's. A page at a time from /api/logs, sorted by the
 // columns clicked. Only what the router logs is there: no prompt or
-// reply content. Each column a request has is offered; LOG_DEFAULT shows at first.
-const LOG_DEFAULT = ['at', 'model', 'api_key', 'endpoint', 'status', 'tokens_in', 'tokens_cached', 'tokens_out',
+// reply content. Every column a request has shows at first but its own ID (LOG_HIDDEN); an id
+// pointing elsewhere comes as what it points at (the key's name, the price, the budget's name).
+const LOG_HIDDEN = ['id']
+// The columns until the router has said which it has.
+const LOG_FIRST = ['at', 'model', 'api_key', 'endpoint', 'status', 'tokens_in', 'tokens_cached', 'tokens_out',
   'total_ms', 'prefill_ms', 'decode_ms', 'out_tps', 'cost_total', 'error']
+const logDefault = () => logAll().filter((c) => !LOG_HIDDEN.includes(c))
 const LOG_SIZE = 50
 const LOG_LABELS = {
   id: 'ID', at: 'Time', model: 'Model', api_key: 'API key', endpoint: 'Endpoint', status: 'Status', stream: 'Stream',
@@ -904,20 +900,21 @@ const LOG_LABELS = {
   load_ms: 'Loading', prefill_ms: 'Prefill', decode_ms: 'Decode', in_tps: 'Prefill t/s', out_tps: 'Decode t/s',
   model_in_tps: 'Model prefill t/s', model_out_tps: 'Model decode t/s', global_in_tps: 'All prefill t/s',
   global_out_tps: 'All decode t/s', model_concurrent: 'Model in flight', other_concurrent: 'Others in flight',
-  model_requests: 'Model requests', global_requests: 'All requests', price_id: 'Price ID', cost_input: 'Cost in',
+  model_requests: 'Model requests', global_requests: 'All requests', price: 'Price', cost_input: 'Cost in',
   cost_cached: 'Cost cached', cost_reasoning: 'Cost reasoning', cost_output: 'Cost out', cost_total: 'Cost',
-  budget_id: 'Budget ID', budget_used_usd: 'Budget used', budget_pct: 'Budget %', model_budget_id: 'Model budget ID',
+  budget: 'Budget', budget_used_usd: 'Budget used', budget_pct: 'Budget %', model_budget: 'Model budget',
   model_budget_pct: 'Model budget %', watts: 'Watts', dram_gbs: 'DRAM GB/s', tflops: 'TFLOPS', gpu_util: 'GPU %',
   mem_used_gb: 'Mac RAM', model_ram_gb: 'Model RAM', model_ram_held_gb: 'Model RAM held', proxy_ram_gb: 'Router RAM',
   proxy_ram_held_gb: 'Router RAM held', bytes_in: 'Bytes in', bytes_out: 'Bytes out', net_in_mbs: 'Net in', net_out_mbs: 'Net out',
-  api_key_id: 'API key ID', error: 'Error',
+  error: 'Error',
 }
-const LOG_TEXT = new Set(['at', 'model', 'api_key', 'endpoint', 'error'])
+const LOG_TEXT = new Set(['at', 'model', 'api_key', 'endpoint', 'error', 'price', 'budget', 'model_budget'])
 const num = (d = 0) => (v) => v == null ? '–' : Number(v).toLocaleString([], { maximumFractionDigits: d })
 function logCell(col, v) {
   if (v == null) return '–'
   if (col === 'at') return new Date(v).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit' })
   if (typeof v === 'boolean') return v ? '✓' : '–'
+  if (col === 'copy_port' || col === 'id') return String(v)   // names, not amounts: no thousands separator
   if (col.endsWith('_ms')) return ms(v)
   if (col.startsWith('cost_') || col === 'budget_used_usd') return money(v)
   if (col.endsWith('_pct') || col === 'gpu_util') return `${num(3)(v)}%`
@@ -957,7 +954,6 @@ async function loadLogs() {
     logData = data
     $('error').hidden = true
     renderLogs(data)
-    $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
   } catch (e) {
     if (mine !== logSeq) return
     $('error').textContent = String(e.message || e)
@@ -967,13 +963,13 @@ async function loadLogs() {
 
 // The router's columns in table order, the API key's name moved next to the model.
 function logAll() {
-  const cols = (logData?.columns || LOG_DEFAULT).filter((c) => c !== 'api_key')
+  const cols = (logData?.columns || LOG_FIRST).filter((c) => c !== 'api_key')
   const at = cols.indexOf('model') + 1
   return [...cols.slice(0, at), 'api_key', ...cols.slice(at)]
 }
 function logColumns() {
   const all = logAll()
-  const shown = state.logCols == null ? LOG_DEFAULT : state.logCols.length ? state.logCols : all
+  const shown = state.logCols == null ? logDefault() : state.logCols.length ? state.logCols : all
   return all.filter((c) => shown.includes(c))
 }
 
@@ -999,7 +995,7 @@ function renderLogControls() {
     L.endpoints, pick('endpoints'))
   const all = logAll()
   multiPick($('log-col-pick'), 'log-cols', 'Columns', 'All columns', all.map((c) => ({ value: c, text: LOG_LABELS[c] || c })),
-    state.logCols == null ? LOG_DEFAULT : state.logCols, (chosen) => { state.logCols = chosen; writeHash(); if (logData) renderLogs(logData) }, true)
+    state.logCols == null ? logDefault() : state.logCols, (chosen) => { state.logCols = chosen; writeHash(); if (logData) renderLogs(logData) }, true)
 }
 
 function renderLogs(data) {
@@ -1177,7 +1173,6 @@ async function loadCards() {
     const data = await getJson('api/cards')
     $('error').hidden = true
     renderCards(data)
-    $('updated').textContent = 'updated ' + new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
   } catch (e) {
     $('error').textContent = String(e.message || e)
     $('error').hidden = false
@@ -1506,14 +1501,9 @@ function sparkBars(rows) {
 let events = null
 function follow() {
   events = new EventSource('api/events')
-  events.onopen = () => { $('live').textContent = 'live'; $('live').classList.add('on') }
-  // The browser retries a dropped stream by itself (reconnecting); a refused one (an older router
-  // without /api/events, or the router down) is closed for good, and the page polls instead, trying
-  // the stream again with each poll.
-  events.onerror = () => {
-    $('live').textContent = events.readyState === EventSource.CLOSED ? 'polling' : 'reconnecting'
-    $('live').classList.remove('on')
-  }
+  // The browser retries a dropped stream by itself; a refused one (an older router without
+  // /api/events, or the router down) is closed for good, and the page polls instead, trying the
+  // stream again with each poll.
   events.addEventListener('stats', () => {
     if (state.tab === 'models') loadCardsSoon()
     else if (state.tab === 'logs') { if (state.logPage === 1 && !logNewer()) loadLogsSoon() }

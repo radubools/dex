@@ -420,6 +420,27 @@ def buckets(at: float) -> dict[str, datetime]:
     return out
 
 
+#: A log row's ids that point at another table, each shown as what it points at, in its place.
+LOG_DISPLAY = {"api_key_id": "api_key", "price_id": "price", "budget_id": "budget", "model_budget_id": "model_budget"}
+#: How the logs sort by those (the rest by their own column).
+SORT_AS = {"api_key": f"coalesce(k.name, '{DEFAULT_KEY}')", "price": "p.source", "budget": "b.name",
+           "model_budget": "mb.name"}
+
+
+def log_columns(names: list[str]) -> list[str]:
+    """`requests` columns as the logs give them: each id in LOG_DISPLAY replaced by its display column."""
+    return [LOG_DISPLAY.get(n, n) for n in names]
+
+
+def price_text(p: dict[str, Any] | None) -> str | None:
+    """A price as a log shows it: where it is listed, and its dollars per million tokens."""
+    if not p:
+        return None
+    usd = lambda v: "–" if v is None else f"${v:g}"  # noqa: E731
+    cached = p.get("cache_read") if p.get("cache_read") is not None else p.get("input")
+    return f"{p['source']} · {usd(p.get('input'))} in, {usd(cached)} cached, {usd(p.get('output'))} out /M"
+
+
 def status_list(statuses: list[str | int] | None) -> list[str]:
     """HTTP statuses as the rollups keep them (text), '*' and blanks left out; anything not a number
     is refused."""
@@ -773,7 +794,8 @@ class Stats:
         (or from `start` to `end`, when given: one bar of a chart), for the chosen models, API keys,
         HTTP statuses and endpoints (none: all), a page of `size` rows. `sort` is a list of (column, "asc" |
         "desc"), the first deciding first; newest first after them. Every column of `requests` is
-        given, with the key's name as `api_key`; an unknown sort column is refused."""
+        given, an id pointing at another table as what it points at (LOG_DISPLAY: the key's name as
+        `api_key`, the price as `price`, the budgets' names); an unknown sort column is refused."""
         if start is None:
             window, end = window_of(level, max(1, min(count, 400)), offset)
             start = window[0]
@@ -789,7 +811,11 @@ class Stats:
             rows = [r for r in self.buffer if r["at"] >= start and (end is None or r["at"] < end)
                     and (not models or r["model"] in models) and (not keys or r["api_key"] in keys)
                     and (not codes or r["status"] in codes) and (not paths or r["endpoint"] in paths)]
-            columns = list(rows[0]) if rows else ["id", "at", "model", "api_key"]
+            columns = log_columns(["id", *COLUMNS])
+            prices = {pid: p for pid, p in self.prices.values() if pid is not None}
+            names = {b["id"]: name for name, b in self.budgets.items() if b.get("id") is not None}
+            rows = [{**r, "price": price_text(prices.get(r.get("price_id"))), "budget": names.get(r.get("budget_id")),
+                     "model_budget": names.get(r.get("model_budget_id"))} for r in rows]
             for c, _ in sort:
                 if c not in columns:
                     raise ValueError(f"no column {c}")
@@ -806,21 +832,27 @@ class Stats:
             for c, d in sort:
                 if c not in columns:
                     raise ValueError(f"no column {c}")
-                expr = f"coalesce(k.name, '{DEFAULT_KEY}')" if c == "api_key" else f'r."{c}"'
+                expr = SORT_AS.get(c, f'r."{c}"')
                 order.append(f"{expr} {d.upper()} NULLS LAST")
             where = (f"r.at >= $1 AND ($2::timestamptz IS NULL OR r.at < $2) "
                      f"AND (cardinality($3::text[]) = 0 OR r.model = ANY($3)) "
                      f"AND (cardinality($4::text[]) = 0 OR coalesce(k.name, '{DEFAULT_KEY}') = ANY($4)) "
                      f"AND (cardinality($7::int[]) = 0 OR r.status = ANY($7)) "
                      f"AND (cardinality($8::text[]) = 0 OR r.endpoint = ANY($8))")
-            frm = "FROM requests r LEFT JOIN api_keys k ON k.id = r.api_key_id"
+            frm = ("FROM requests r LEFT JOIN api_keys k ON k.id = r.api_key_id LEFT JOIN prices p ON p.id = r.price_id "
+                   "LEFT JOIN budgets b ON b.id = r.budget_id LEFT JOIN budgets mb ON mb.id = r.model_budget_id")
             # $5 and $6 (the page) are in the rows' query only: the count takes only what it uses.
             total = await self.pool.fetchval(f"SELECT count(*) {frm} WHERE {where.replace('$7', '$5').replace('$8', '$6')}",
                                              start, end, models, keys, codes, paths)
             rows = [dict(r) for r in await self.pool.fetch(
-                f"SELECT r.*, coalesce(k.name, '{DEFAULT_KEY}') AS api_key {frm} WHERE {where} "
+                f"SELECT r.*, coalesce(k.name, '{DEFAULT_KEY}') AS api_key, b.name AS budget, mb.name AS model_budget, "
+                f"p.source AS price_source, p.input AS price_input, p.cache_read AS price_cache_read, "
+                f"p.output AS price_output {frm} WHERE {where} "
                 f"ORDER BY {', '.join([*order, 'r.at DESC', 'r.id DESC'])} LIMIT $5 OFFSET $6",
                 start, end, models, keys, size, (page - 1) * size, codes, paths)]
+            for r in rows:
+                parts = {k: r.pop(f"price_{k}") for k in ("source", "input", "cache_read", "output")}
+                r["price"] = price_text(parts if parts["source"] else None)
         return {"level": level, "count": count, "offset": offset, "start": start.isoformat(),
                 "end": end.isoformat() if end else None, "page": page, "size": size, "total": total,
                 "pages": max(1, -(-total // size)), "sort": [list(x) for x in sort], "columns": columns,
@@ -828,12 +860,12 @@ class Stats:
                 "rows": [_jsonable(r) for r in rows]}
 
     async def log_columns(self) -> list[str]:
-        """The columns a log row has: every one of `requests`, in table order, and `api_key`."""
+        """The columns a log row has: every one of `requests`, in table order, an id pointing at
+        another table as what it points at."""
         if not getattr(self, "_log_columns", None):
-            names = [r["column_name"] for r in await self.pool.fetch(
+            self._log_columns = log_columns([r["column_name"] for r in await self.pool.fetch(
                 "SELECT column_name FROM information_schema.columns WHERE table_name = 'requests' "
-                "AND table_schema = current_schema() ORDER BY ordinal_position")]
-            self._log_columns = names + ["api_key"]
+                "AND table_schema = current_schema() ORDER BY ordinal_position")])
         return self._log_columns
 
     async def series(self, level: str, models: list[str] | None = None, count: int = 24,

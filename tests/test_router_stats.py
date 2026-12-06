@@ -373,6 +373,10 @@ def _check_logs(s, now, start=None) -> None:
     assert sum(r["requests"] for r in x_failed["rows"]) == 1
     assert seen == [200, 499]
     assert every["total"] == 4 and every["end"] is None and "api_key" in every["columns"]
+    # Ids pointing elsewhere come as what they point at; only the request's own id stays an id.
+    assert {"price", "budget", "model_budget"} <= set(every["columns"])
+    assert [c for c in every["columns"] if c.endswith("_id") or c == "id"] == ["id"]
+
     assert [r["tokens_out"] for r in every["rows"]] == [200, 300, 300, 100], "newest first by default"
     assert a_x["total"] == 2 and {(r["model"], r["api_key"]) for r in a_x["rows"]} == {("A", "x")}
     assert [(r["tokens_out"], r["model"]) for r in by["rows"] + page2["rows"]] == [(300, "A"), (300, "B"), (200, "A"), (100, "A")]
@@ -392,6 +396,24 @@ def test_the_logs_come_the_same_from_the_database(stats_db) -> None:
     _check_logs(s, _log_traces(s), s.start)
 
 
+def test_a_logged_requests_ids_come_as_what_they_point_at(stats_db) -> None:
+    """The logs give a request's price and budgets as words, not ids."""
+    s = rs.Stats(stats_db, budgets=[{"name": "global", "usd": 1000}], flush_s=3600,
+                 prices={"Q": ["opencode-go/flash"]}, read_prices=lambda: LISTED)
+
+    async def go():
+        await s.start()
+        await s.refresh_prices()
+        s.finish(trace(api_key="opencode-mba"))
+        out = await s.logs("hour", 24, sort=[("price", "asc"), ("budget", "desc")])
+        await s.stop()
+        return out
+    out = asyncio.run(go())
+    row = out["rows"][0]
+    assert (row["api_key"], row["budget"], row["model_budget"]) == ("opencode-mba", "global", None)
+    assert row["price"].startswith("opencode-go/flash · $0.4 in, $0.04 cached, $1.6 out")
+
+
 def test_the_cost_page_has_a_port_of_its_own(monkeypatch) -> None:
     import test_model_router as tm
     servers = {"started": [], "stopped": [], "gate": None}
@@ -409,7 +431,7 @@ def test_the_cost_page_has_a_port_of_its_own(monkeypatch) -> None:
             on_main = (await c.get("/router/series", params={"level": "hour"})).json()
         return page, series, listed, on_main
     page, series, listed, on_main = asyncio.run(go())
-    assert page.status_code == 200 and "<title>Model router</title>" in page.text and "Metrics" in page.text
+    assert page.status_code == 200 and "<title>LLM Proxy</title>" in page.text and "Metrics" in page.text
     assert series["models"] == ["Small"] and series["rows"][-1]["requests"] == 1 and len(series["rows"]) == 3
     assert listed["models"] == ["Small"] and listed["loaded"] == ["Small"]
     assert on_main["rows"][-1]["requests"] == 1
