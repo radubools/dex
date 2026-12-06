@@ -359,8 +359,13 @@ function readHash() {
   const out = {}
   if (['models', 'logs'].includes(q.get('tab'))) out.tab = q.get('tab')
   if (q.get('page')) out.logPage = Math.max(1, parseInt(q.get('page'), 10) || 1)
-  if (q.get('sort')) out.logSort = q.get('sort').split(',').filter(Boolean).map((x) => { const [c, d] = x.split(':'); return [c, d === 'desc' ? 'desc' : 'asc'] })
-  if (q.get('cols')) out.logCols = q.get('cols') === '*' ? [] : q.get('cols').split(',').filter(Boolean)
+  // Columns an older address may name, under their names now (the ids came to show what they point at).
+  const col = (c) => ({ price_id: 'price', budget_id: 'budget', model_budget_id: 'model_budget', api_key_id: 'api_key' })[c] || c
+  if (q.get('sort')) {
+    out.logSort = q.get('sort').split(',').filter(Boolean).map((x) => { const [c, d] = x.split(':'); return [col(c), d === 'desc' ? 'desc' : 'asc'] })
+      .filter(([c], i, all) => all.findIndex(([o]) => o === c) === i)
+  }
+  if (q.get('cols')) out.logCols = q.get('cols') === '*' ? [] : [...new Set(q.get('cols').split(',').filter(Boolean).map(col))]
   if (q.get('cards')) out.cards = q.get('cards').split(',').filter(Boolean)
   if (LEVELS.some((l) => l.id === q.get('level'))) out.level = q.get('level')
   if (q.get('offset')) out.offset = Math.max(0, parseInt(q.get('offset'), 10) || 0)

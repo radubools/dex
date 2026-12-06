@@ -6,6 +6,8 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-06
 
+- The router page's Logs tab loads from an address saved before the id columns were renamed: `sort=` and `cols=` naming `price_id`, `budget_id`, `model_budget_id` or `api_key_id` are read as `price`, `budget`, `model_budget` and `api_key`. Before, such a sort made `/api/logs` answer 400 and the table stayed empty. Page only: no router restart. The same change is in bools-ai/llm-proxy.
+  Files: `scripts/router_ui.html`
 - On the router page's Metrics and Logs tabs, the window beside the ‹ › arrows is short: no "Last day:" and no weekdays, a date only when it isn't today's or the start's, "now" for a window still running, and another year's months as "Jan '25" (for example "Dec 5, 12 PM – now", "9:08 AM – 10:07 AM", "Nov 23 – Nov 29", "Jan '25 – Dec '25"). Hovering it shows the long form. A bar picked into the Logs tab, and its note, read the same way ("9 AM – 10 AM", "Dec 5", "Dec"). Page only: no router restart. The same change is in bools-ai/llm-proxy.
   Files: `scripts/router_ui.html`
 - On the router page's Metrics and Logs tabs, the period switch is as tall as the dropdowns beside it (29px: smaller padding and 12px text) and its buttons read Min, Hr, Day, Wk, Mo, Yr; each tooltip still names the full period. The header's tab switch keeps its size. Page only: no router restart. The same change is in bools-ai/llm-proxy.
