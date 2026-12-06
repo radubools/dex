@@ -6,6 +6,8 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-06
 
+- On the router page's Metrics and Logs tabs, the window beside the ‹ › arrows is short: no "Last day:" and no weekdays, a date only when it isn't today's or the start's, "now" for a window still running, and another year's months as "Jan '25" (for example "Dec 5, 12 PM – now", "9:08 AM – 10:07 AM", "Nov 23 – Nov 29", "Jan '25 – Dec '25"). Hovering it shows the long form. A bar picked into the Logs tab, and its note, read the same way ("9 AM – 10 AM", "Dec 5", "Dec"). Page only: no router restart. The same change is in bools-ai/llm-proxy.
+  Files: `scripts/router_ui.html`
 - On the router page's Metrics and Logs tabs, the period switch is as tall as the dropdowns beside it (29px: smaller padding and 12px text) and its buttons read Min, Hr, Day, Wk, Mo, Yr; each tooltip still names the full period. The header's tab switch keeps its size. Page only: no router restart. The same change is in bools-ai/llm-proxy.
   Files: `scripts/router_ui.html`
 - The router page's Metrics tab has a Reset button after the period arrows: back to the last day, every model, key and status. Both Reset buttons (Metrics and Logs) are red while anything is off its default (on Logs: the window or a chosen bar, any filter, the page, the sort or the columns), and greyed out and disabled when there is nothing to reset. Page only: no router restart. The same change is in bools-ai/llm-proxy.

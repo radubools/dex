@@ -620,10 +620,29 @@ function renderBudgetPill(budgets) {
 
 // -------------------------------------------------------------------- render
 
+// A window or bar beside the ‹ › arrows, short: "Dec 5, 12 PM – now", "Nov 30 – Dec 6", "Jan '25 – Dec '25".
+// A time shows its date only when it isn't today's, or the start's.
+function shortAt(iso, level, after) {
+  const d = new Date(iso), now = new Date()
+  const sameDay = (a, b) => a.toDateString() === b.toDateString()
+  const date = d.toLocaleDateString([], { month: 'short', day: 'numeric', ...(d.getFullYear() !== now.getFullYear() ? { year: '2-digit' } : {}) })
+  if (level === 'minute' || level === 'hour') {
+    const time = d.toLocaleTimeString([], { hour: 'numeric', ...(level === 'minute' || d.getMinutes() ? { minute: '2-digit' } : {}) })
+    return sameDay(d, after ? new Date(after) : now) ? time : `${date}, ${time}`
+  }
+  if (level === 'month' || level === 'year') {
+    const month = d.toLocaleDateString([], { month: 'short' })
+    return d.getFullYear() !== now.getFullYear() ? `${month} '${String(d.getFullYear()).slice(2)}` : month
+  }
+  return date
+}
+const shortSpan = (start, end, level) => `${shortAt(start, level)} – ${end ? shortAt(end, level, start) : 'now'}`
+
 function render(data) {
   const rows = data.rows
-  $('range').textContent = rows.length ? (state.offset ? '' : `Last ${state.level}: `) +
-    `${label(rows[0].bucket, data.level, true)} – ${label(rows[rows.length - 1].bucket, data.level, true)}` : ''
+  // The current window runs until now; an earlier one ends at its last bar.
+  $('range').textContent = rows.length ? shortSpan(rows[0].bucket, state.offset ? rows[rows.length - 1].bucket : null, data.level) : ''
+  $('range').title = rows.length ? `${label(rows[0].bucket, data.level, true)} – ${state.offset ? label(rows[rows.length - 1].bucket, data.level, true) : 'now'}` : ''
   $('older').disabled = !data.older
   $('newer').disabled = state.offset === 0
 
@@ -1027,8 +1046,8 @@ function renderLogs(data) {
   const L = state.log
   const win = LOG_LEVELS.find((l) => l.id === L.level) || LEVELS[1]
   const at = (iso) => label(iso, win.level, true)
-  $('log-range').textContent = L.bar ? barText(L.bar)
-    : (L.offset ? '' : `Last ${L.level}: `) + `${at(data.start)} – ${data.end ? at(data.end) : 'now'}`
+  $('log-range').textContent = L.bar ? barText(L.bar) : shortSpan(data.start, data.end, win.level)
+  $('log-range').title = L.bar ? '' : `${at(data.start)} – ${data.end ? at(data.end) : 'now'}`
   $('log-older').disabled = false
   $('log-newer').disabled = !logNewer()
   $('log-page').textContent = `${data.page} / ${data.pages} · ${data.total.toLocaleString()} req`
@@ -1130,10 +1149,10 @@ function shiftBucket(level, iso, n) {
   else d.setFullYear(d.getFullYear() + n)
   return d
 }
-// A bar as words: "Sat, Dec 6, 2 PM – 3 PM", "Sat, Dec 6, 2026", "December 2026".
+// A bar as words, short: "Dec 6, 2 PM – 3 PM", "Dec 6", "Dec".
 function barText(bar) {
-  if (!['minute', 'hour'].includes(bar.level)) return label(bar.start, bar.level, true)
-  return `${label(bar.start, bar.level, true)} – ${label(shiftBucket(bar.level, bar.start, 1).toISOString(), bar.level)}`
+  if (!['minute', 'hour'].includes(bar.level)) return bar.level === 'week' ? `wk of ${shortAt(bar.start, 'day')}` : shortAt(bar.start, bar.level)
+  return shortSpan(bar.start, shiftBucket(bar.level, bar.start, 1).toISOString(), bar.level)
 }
 // A click on a Metrics chart's bar: the Logs tab shows that bar's requests, for the Metrics tab's
 // models, keys and statuses, from its first page. Its sort and columns stay. The tab is not opened:
