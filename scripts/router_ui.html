@@ -90,6 +90,9 @@ body.wide header { left: 0; width: 100vw; box-sizing: border-box; }
   font: inherit; font-size: 12px; cursor: pointer; }
 .btn:hover { border-color: var(--accent); }
 .btn:disabled { opacity: 0.4; cursor: default; border-color: var(--line); }
+/* A Reset button is red while a filter is off its default, and greyed out when there is nothing to reset. */
+.btn.reset:not(:disabled) { color: var(--del); border-color: color-mix(in srgb, var(--del) 60%, transparent); }
+.btn.reset:not(:disabled):hover { border-color: var(--del); }
 .pages { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 #logs-view .range { min-width: 0; }
 /* The Logs tab's table is wide: the page takes the window's width there. */
@@ -262,6 +265,7 @@ svg text { fill: var(--muted); font-size: 10px; }
         <span class="range" id="range"></span>
         <button class="icon-btn" id="newer" aria-label="Next period">›</button>
       </div>
+      <button class="btn reset" id="reset" title="Back to the last day, every model, key and status">Reset</button>
     </div>
   </div>
   <p class="error" id="error" hidden></p>
@@ -289,7 +293,7 @@ svg text { fill: var(--muted); font-size: 10px; }
         <button class="btn" id="log-next" aria-label="Next page" title="Next page">›</button>
         <button class="btn" id="log-last" aria-label="Last page" title="Last page">»</button>
       </div>
-      <button class="btn" id="log-reset" title="Back to the last day, every model, key, status and endpoint, the usual columns, newest first">Reset</button>
+      <button class="btn reset" id="log-reset" title="Back to the last day, every model, key, status and endpoint, the usual columns, newest first">Reset</button>
     </div>
   </div>
   <div class="logwrap"><table class="logs" id="logs"><thead></thead><tbody></tbody></table></div>
@@ -406,7 +410,21 @@ function label(iso, level, long = false) {
 
 // ------------------------------------------------------------------ controls
 
+// Whether each tab's filters are where Reset puts them.
+const metricsDefault = () => state.level === 'day' && !state.offset && !state.models.length && !state.apiKeys.length && !state.statuses.length
+function logsDefault() {
+  const L = state.log, F = logFresh()
+  return L.level === F.level && !L.offset && !L.bar && !L.models.length && !L.apiKeys.length && !L.statuses.length &&
+    !L.endpoints.length && state.logPage === 1 && !state.logSort.length && state.logCols == null
+}
+$('reset').onclick = () => {
+  Object.assign(state, { level: 'day', offset: 0, models: [], apiKeys: [], statuses: [] })
+  openPick = null
+  load()
+}
+
 function renderControls() {
+  $('reset').disabled = metricsDefault()
   $('levels').innerHTML = ''
   for (const l of LEVELS) {
     const b = document.createElement('button')
@@ -974,6 +992,7 @@ function logColumns() {
 }
 
 function renderLogControls() {
+  $('log-reset').disabled = logsDefault()
   const L = state.log
   $('log-levels').innerHTML = ''
   for (const l of LOG_LEVELS) {
