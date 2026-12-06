@@ -92,6 +92,8 @@ class Project:
     #: Counts filled in by the store for the picker.
     threads: int = 0
     tasks: int = 0
+    #: Tasks of the project running now, for the picker's green dot.
+    running: int = 0
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -102,6 +104,7 @@ class Project:
             "updatedAt": self.updated_at,
             "threads": self.threads,
             "tasks": self.tasks,
+            "running": self.running,
         }
 
 
@@ -128,7 +131,9 @@ class ProjectStore:
                       extract(epoch from p.created_at)::float8 AS created_at,
                       extract(epoch from p.updated_at)::float8 AS updated_at,
                       (SELECT count(*) FROM threads t WHERE t.project = p.slug) AS threads,
-                      (SELECT count(*) FROM tasks k WHERE k.project = p.slug) AS tasks
+                      (SELECT count(*) FROM tasks k WHERE k.project = p.slug) AS tasks,
+                      (SELECT count(*) FROM tasks k
+                        WHERE k.project = p.slug AND k.state = 'running') AS running
                FROM projects p
                ORDER BY CASE WHEN $1 THEN COALESCE(p.last_viewed_at, p.created_at) END
                             DESC NULLS LAST,

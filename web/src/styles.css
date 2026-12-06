@@ -1250,7 +1250,13 @@ body.resizing iframe { pointer-events: none; }
   background: none; border: 1px solid transparent;
 }
 .project-row.on { background: var(--panel-2); border-color: var(--accent); }
-.project-name { font-size: 13px; }
+.project-name { font-size: 13px; display: flex; align-items: center; gap: 7px; }
+/* Green while a task of the project runs, grey otherwise. */
+.run-dot {
+  flex: none; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--muted); opacity: 0.55;
+}
+.run-dot.on { background: var(--add); opacity: 1; box-shadow: 0 0 0 3px var(--add-bg); }
 .project-meta { font-size: 11px; color: var(--muted); }
 .new-project { padding: 8px 4px 4px; border-top: 1px solid var(--line); margin-top: 4px; }
 

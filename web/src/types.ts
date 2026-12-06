@@ -518,6 +518,8 @@ export type Project = {
   updatedAt: number
   threads: number
   tasks: number
+  /** Its tasks running now (the picker's green dot). */
+  running: number
 }
 
 export type ProjectsResponse = { projects: Project[]; default: string }

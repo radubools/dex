@@ -13,9 +13,15 @@ export function ProjectPicker({
   onSelect,
   onCreate,
   canCreate = true,
+  running,
+  onOpen,
 }: {
   projects: Project[]
   current: string | null
+  /** The projects with a task running now: a green dot, the rest grey. */
+  running: Set<string>
+  /** The menu opened: a chance to fetch the counts again. */
+  onOpen?: () => void
   onSelect: (slug: string) => void
   onCreate: (name: string) => Promise<void>
   /** False for a role that cannot create projects — only an admin can. */
@@ -84,7 +90,10 @@ export function ProjectPicker({
               setOpen(false)
             }}
           >
-            <span className="project-name">{project.name}</span>
+            <span className="project-name">
+              <RunDot on={running.has(project.slug)} />
+              {project.name}
+            </span>
             <span className="project-meta">
               {project.threads} threads · {project.tasks} tasks
             </span>
@@ -115,14 +124,24 @@ export function ProjectPicker({
         className="menu-trigger project-trigger"
         aria-expanded={open}
         aria-haspopup="dialog"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          if (!open) onOpen?.()
+          setOpen((v) => !v)
+        }}
         title="Switch project"
       >
         <span className="project-label">Project:</span>
+        {selected && <RunDot on={running.has(selected.slug)} />}
         <span className="project-current">{selected?.name ?? '…'}</span>
         <span aria-hidden="true">▾</span>
       </button>
       {open && createPortal(menu, document.body)}
     </div>
   )
+}
+
+/** Green while something in the project runs, grey otherwise. */
+function RunDot({ on }: { on: boolean }) {
+  const label = on ? 'Running' : 'Nothing running'
+  return <span className={`run-dot ${on ? 'on' : ''}`} role="img" aria-label={label} title={label} />
 }

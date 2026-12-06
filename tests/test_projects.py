@@ -285,3 +285,20 @@ async def test_a_derived_slug_still_avoids_collisions(db, config: Config):
     await projects.create("Algorithms", slug="algorithms")
     second = await projects.create("Algorithms")
     assert second.slug == "algorithms-2"
+
+
+async def test_the_list_counts_each_projects_running_tasks(db, config: Config):
+    """The picker's green dot: tasks running now, not queued or finished ones."""
+    projects = ProjectStore(db, config.assets_dir)
+    await projects.create("Busy")
+    await projects.create("Idle")
+    for i, (project, state) in enumerate([("busy", "running"), ("busy", "running"),
+                                          ("busy", "queued"), ("idle", "succeeded")]):
+        await db.pool.execute(
+            "INSERT INTO tasks (id, title, slug, problem, state, project) VALUES ($1, 't', $1, 'p', $2, $3)",
+            f"run-count-{i}", state, project)
+
+    listed = {p.slug: p for p in await projects.list()}
+    assert (listed["busy"].running, listed["busy"].tasks) == (2, 3)
+    assert listed["idle"].running == 0
+    assert listed["busy"].to_json()["running"] == 2

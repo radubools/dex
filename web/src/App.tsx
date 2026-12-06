@@ -1,4 +1,4 @@
-import { Suspense, lazy, useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import {
   can, confirmPlan, logout, projectSkills, tieThread, createProject, createThread, deleteThread, getHealth, getMe, getSettings,
@@ -198,6 +198,31 @@ export default function App() {
   // Notices name their task and tell a root task from a child step by these.
   const { seedTasks, nameThreads } = notices
   useEffect(() => seedTasks(Object.values(state.tasks).map((v) => v.task)), [state.tasks, seedTasks])
+
+  // The project picker's dots: green for a project with a task running now.
+  // The tasks this page holds are live (the stream); the server's count covers
+  // the rest, and is fetched again whenever a task here starts or stops, when
+  // the picker opens, and every 30 s.
+  const runningIds = Object.values(state.tasks)
+    .filter((v) => v.task.state === 'running')
+    .map((v) => v.task.id)
+    .sort()
+    .join(' ')
+  const refreshProjects = useCallback(() => {
+    listProjects().then((r) => setProjects(r.projects)).catch(() => {})
+  }, [])
+  useEffect(() => {
+    refreshProjects()
+    const every = window.setInterval(() => !document.hidden && refreshProjects(), 30_000)
+    return () => window.clearInterval(every)
+  }, [runningIds, refreshProjects])
+  const runningProjects = useMemo(() => {
+    const on = new Set(projects.filter((p) => p.running > 0).map((p) => p.slug))
+    for (const v of Object.values(state.tasks)) {
+      if (v.task.state === 'running' && v.task.project) on.add(v.task.project)
+    }
+    return on
+  }, [projects, state.tasks])
   useEffect(() => nameThreads(threads), [threads, nameThreads])
 
   useEffect(() => {
@@ -705,6 +730,8 @@ export default function App() {
             setProject(created.slug)
           }}
           canCreate={mayManageProjects}
+          running={runningProjects}
+          onOpen={refreshProjects}
         />
         </div>
         <nav className="side-menu" aria-label="Main menu">

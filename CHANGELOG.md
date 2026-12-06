@@ -6,6 +6,8 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-06
 
+- The project picker shows a small dot before each project's name, and before the current one's in the trigger: green while one of its tasks is running, grey otherwise (`.run-dot`, the theme's `--add` green). `/api/projects` gives each project a `running` count (tasks in state `running`; `Project.running` in `ProjectStore.list`). The page counts a project as running if the server's count says so or a task it holds from the stream is running. It fetches the list again whenever one of those tasks starts or stops, when the picker opens, and every 30 s while visible.
+  Files: `src/dex/projects.py`, `tests/test_projects.py`, `web/src/types.ts`, `web/src/components/ProjectPicker.tsx`, `web/src/App.tsx`, `web/src/styles.css`, `web/e2e/project-dots.spec.ts`
 - Example OpenCode configs for the local models are in the repository, with localhost addresses: `opencode/studio-router.example.json` (every model through the router on :8300) and `opencode/studio-qwens.example.json` (three Qwen engines directly on :8190, :8200, :8220). The README's "OpenCode configs for the local models" section says each maintainer copies one, puts in the serving Mac's address and a key naming their machine. `.gitignore` leaves out the local copies (`opencode-studio-*.json` in the repo root).
   Files: `opencode/studio-router.example.json`, `opencode/studio-qwens.example.json`, `README.md`, `.gitignore`
 
