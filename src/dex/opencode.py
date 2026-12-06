@@ -436,7 +436,17 @@ def local_variant(effort: str | None) -> str:
     return effort if effort in LOCAL_THINKING else "medium"
 
 
-def local_provider(entry: dict[str, Any]) -> dict[str, Any]:
+#: The API key dex's runs send the local models, which names the client on the model router's
+#: Metrics page (the router checks none): one per project, so its use can be told apart.
+LOCAL_KEY_PREFIX = "dex-studio"
+
+
+def local_api_key(project: str | None) -> str:
+    """The key a run of `project` sends the local models: "dex-studio-<project>"."""
+    return f"{LOCAL_KEY_PREFIX}-{project}" if project else LOCAL_KEY_PREFIX
+
+
+def local_provider(entry: dict[str, Any], api_key: str = LOCAL_KEY_PREFIX) -> dict[str, Any]:
     """OpenCode's config for a local model's server: an OpenAI-compatible provider.
 
     `temperature: false` keeps OpenCode from sending one, so the server's own
@@ -445,11 +455,12 @@ def local_provider(entry: dict[str, Any]) -> dict[str, Any]:
     Its variants, one per effort, put the thinking budget and the reply cap in
     every request's body (`local/<id>#<effort>`). Every request asks the model
     router (scripts/model_router.py) to wait up to LOCAL_CAPACITY_WAIT_S for room
-    to load the model, rather than fail at once while other models hold the memory."""
+    to load the model, rather than fail at once while other models hold the memory,
+    and carries `api_key` (see local_api_key), by which the router counts the run's project."""
     images = bool(entry.get("images"))
     budgets = local_budgets(entry)
     return {"npm": "@ai-sdk/openai-compatible", "name": "Local",
-            "options": {"baseURL": str(entry["url"]).rstrip("/"), "apiKey": "local",
+            "options": {"baseURL": str(entry["url"]).rstrip("/"), "apiKey": api_key,
                         "headers": {"X-Capacity-Wait": f"{LOCAL_CAPACITY_WAIT_S:g}"}},
             "models": {entry["id"]: {
                 "id": entry.get("served") or entry["id"], "name": entry.get("name") or entry["id"],
@@ -623,8 +634,11 @@ class OpencodeClient:
     A turn is one process, so an interrupt ends it and the session stays.
     """
 
-    def __init__(self, options: Any, *, notice: Callable[[str], None] | None = None) -> None:
+    def __init__(self, options: Any, *, notice: Callable[[str], None] | None = None,
+                 project: str | None = None) -> None:
         self.options = options
+        #: The task's project, named by the key a local model is sent (local_api_key).
+        self.project = project
         self.cwd = Path(options.cwd or ".")
         self.model = str(options.model)[len(PREFIX):] if is_oc(options.model) else str(options.model)
         self.effort = getattr(options, "effort", None)
@@ -709,7 +723,7 @@ class OpencodeClient:
             for name in self._bridge.servers}}}
         entry = _local(self.model) if is_local(self.model) else None
         if entry:
-            provider = local_provider(entry)
+            provider = local_provider(entry, local_api_key(self.project))
             if self._bridge.relay and self._bridge.port:
                 provider["options"]["baseURL"] = self._bridge.url("llm")
             config["provider"] = {"local": provider}

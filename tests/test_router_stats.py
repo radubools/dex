@@ -95,8 +95,8 @@ def test_a_row_has_times_speeds_counts_cost_and_budget() -> None:
     assert (row["model_ram_gb"], row["model_ram_held_gb"], row["proxy_ram_gb"], row["proxy_ram_held_gb"]) == \
         (41.5, 60, 190.2, 220)
     roll = rs.rollup([row])
-    day = next(v for (lvl, _, m), v in roll.items() if lvl == "day" and m == "Q")
-    every = next(v for (lvl, _, m), v in roll.items() if lvl == "day" and m == rs.ALL)
+    day = next(v for (lvl, _, m, k), v in roll.items() if lvl == "day" and m == "Q" and k == rs.ALL)
+    every = next(v for (lvl, _, m, k), v in roll.items() if lvl == "day" and m == rs.ALL and k == rs.ALL)
     assert (day["max_ram_gb"], every["max_ram_gb"]) == (41.5, 190.2)
     assert rs.derive(every, None)["avg_ram_gb"] == 190.2
     assert row["cost_total"] == pytest.approx((600 * 0.1 + 400 * 0.05 + 200 * 0.8) / 1e6)
@@ -126,7 +126,7 @@ def stats_db():
             c = await asyncpg.connect(DSN)
         except (OSError, asyncpg.PostgresError) as e:
             pytest.skip(f"no stats test database: {e}")
-        await c.execute("DROP TABLE IF EXISTS requests, rollups, prices, budgets CASCADE")
+        await c.execute("DROP TABLE IF EXISTS requests, rollups, prices, budgets, api_keys CASCADE")
         await c.close()
     asyncio.run(reset())
     return DSN
@@ -159,7 +159,7 @@ def test_rows_and_rollups_are_written_in_batches_and_prices_only_when_they_chang
         recent = await s.recent(2)
         n_prices = await s.pool.fetchval("SELECT count(*) FROM prices")
         await s.flush()
-        q = "SELECT model, bucket, requests, tokens_in, cost_total FROM rollups WHERE level = 'minute' ORDER BY 1, 2"
+        q = "SELECT model, api_key, bucket, requests, tokens_in, cost_total FROM rollups WHERE level = 'minute' ORDER BY 1, 2, 3"
         async with s.pool.acquire() as c:
             minutes_live = [tuple(r) for r in await c.fetch(q)]
             await c.execute("DELETE FROM rollups WHERE level = 'minute'")
@@ -452,5 +452,68 @@ def test_a_single_token_reply_has_no_decode_speed() -> None:
     assert row["out_tps"] is None and row["in_tps"] == pytest.approx(4000)
     at = datetime(2026, 12, 6, 9).astimezone()
     rows = [{**row, "at": at, "status": 200, "loaded_fresh": False, "model_concurrent": 1, "other_concurrent": 0}]
-    minute = next(v for (lvl, _, m), v in rs.rollup(rows).items() if lvl == "minute" and m == "Q")
+    minute = next(v for (lvl, _, m, k), v in rs.rollup(rows).items() if lvl == "minute" and m == "Q" and k == rs.ALL)
     assert minute["decode_tokens"] == 0
+
+
+def test_requests_are_counted_by_api_key_as_well_as_for_all(stats_db) -> None:
+    import asyncpg
+
+    async def go():
+        # A rollups table from before keys: its primary key gains the key, its rows are all keys'.
+        c = await asyncpg.connect(stats_db)
+        await c.execute(rs.SCHEMA)
+        await c.execute("ALTER TABLE rollups DROP CONSTRAINT rollups_pkey, DROP COLUMN api_key, "
+                        "ADD PRIMARY KEY (level, bucket, model)")
+        await c.execute("ALTER TABLE requests DROP COLUMN api_key_id")
+        await c.close()
+        s = rs.Stats(stats_db, flush_s=3600, read_prices=dict)
+        await s.start()
+        s.finish(trace(api_key="dex-studio-ml"))
+        s.finish(trace(api_key="dex-studio-ml"))
+        s.finish(trace())                                    # sent no key: "local"
+        s.finish(trace(model="F", api_key="opencode-studio"))
+        await s.flush()
+        out = (await s.aggregates("day"), await s.aggregates("day", api_key="dex-studio-ml"),
+               await s.aggregates("day", "Q", api_key="local"), await s.keys_seen(),
+               await s.recent(10, api_key="opencode-studio"),
+               await s.series("day", ["Q", "F"], count=1, api_key="dex-studio-ml"), await s.totals(),
+               await s.pool.fetchval("SELECT count(*) FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid "
+                                     "AND a.attnum = ANY(i.indkey) WHERE i.indrelid = 'rollups'::regclass AND i.indisprimary"))
+        await s.stop()
+        return out
+    every, ml, local, keys, oc, series, totals, pk = asyncio.run(go())
+    assert every[0]["requests"] == 4 and ml[0]["requests"] == 2 and local[0]["requests"] == 1
+    assert keys == ["dex-studio-ml", "local", "opencode-studio"]
+    assert [r["model"] for r in oc] == ["F"] and oc[0]["api_key"] == "opencode-studio"
+    assert series["rows"][-1]["requests"] == 2 and series["api_key"] == "dex-studio-ml"
+    assert totals["Q"]["requests"] == 3 and totals["F"]["requests"] == 1      # not counted once per key too
+    assert pk == 4
+
+
+def test_each_request_points_at_its_key_in_api_keys(stats_db) -> None:
+    import asyncpg
+
+    async def go():
+        s = rs.Stats(stats_db, flush_s=3600, read_prices=dict)
+        await s.start()
+        s.finish(trace(api_key="benchmark"))
+        await s.flush()
+        s.finish(trace(api_key="benchmark"))
+        s.finish(trace())
+        await s.flush()
+        await s.stop()
+        c = await asyncpg.connect(stats_db)
+        keys = [tuple(r) for r in await c.fetch("SELECT name, count(*) FROM requests r JOIN api_keys k ON k.id = "
+                                                 "r.api_key_id GROUP BY name ORDER BY name")]
+        n_keys = await c.fetchval("SELECT count(*) FROM api_keys")
+        await c.execute("DELETE FROM rollups")
+        await rs.rebuild_level(c, "day")
+        by_key = {r["api_key"]: r["requests"] for r in await c.fetch(
+            "SELECT api_key, requests FROM rollups WHERE model = '*'")}
+        await c.close()
+        return keys, n_keys, by_key
+    keys, n_keys, by_key = asyncio.run(go())
+    assert keys == [("benchmark", 2), ("local", 1)] and n_keys == 2
+    assert by_key == {"*": 3, "benchmark": 2, "local": 1}         # rebuilt from the requests' keys
+

@@ -23,6 +23,9 @@ by this client:
   books, each set sent 1, 2, 8 and 16 at once and answered at its natural length: prefill and decode speed, each request's time,
   and the tokens a second of all of them together.
 
+Every request sends the API key "benchmark", by which the router's Metrics page tells them apart.
+A request the engine cannot answer (502-504: it crashed and is restarting) waits for it and is
+sent again (RETRY_FOR_S); a jobs line counts them (`retried`, `retries`).
 Each line also carries the Mac's readings over its requests (`sys`: watts, GPU busy %, DRAM
 GB/s and TFLOPS on average, the model's RAM at most), from the router's log of each request.
 
@@ -62,6 +65,8 @@ JOB_EXAMPLES = {"small": 64, "medium": 64, "large": 16}
 #: The sizes each bucket stands for, for its label: (prompt tokens, output tokens), about.
 JOB_SIZES = {"small": (1000, 100), "medium": (10000, 1000), "large": (100000, 10000)}
 BATCHES = [128, 256, 512, 1024]
+#: The API key every request of a benchmark sends: how the router's log tells them apart.
+API_KEY = "benchmark"
 MAX_TOKENS = 512
 TOPICS = ["TCP congestion control", "B-trees", "photosynthesis", "the French revolution", "GPU memory hierarchies",
           "garbage collection", "plate tectonics", "public-key cryptography", "the Krebs cycle", "compilers",
@@ -70,10 +75,13 @@ TOPICS = ["TCP congestion control", "B-trees", "photosynthesis", "the French rev
 
 class Run:
     def __init__(self, router: str, out: str | None, conn: asyncpg.Connection | None, run: str,
-                 jobs: dict[str, list[dict]] | None = None, phases: set[str] | None = None) -> None:
+                 jobs: dict[str, list[dict]] | None = None, phases: set[str] | None = None,
+                 levels: list[int] | None = None) -> None:
         self.router, self.out, self.conn, self.run = router, out, conn, run
         self.jobs = jobs or {}
         self.phases = phases or {"prefill", "decode", "jobs"}
+        #: How many requests at once the decode and jobs phases send (default LEVELS, JOB_LEVELS).
+        self.levels, self.job_levels = levels or LEVELS, levels or JOB_LEVELS
         self.rows: list[dict] = []
 
     async def emit(self, row: dict) -> None:
@@ -111,8 +119,29 @@ def long_prompt(tokens: int) -> str:
     return head + body + "\n\nIn one word, what is this document about?"
 
 
+#: An engine that crashed restarts and reloads its weights (minutes, for a big model off a USB
+#: drive), answering 502-504 meanwhile: a request waits this long for it, trying every RETRY_EVERY_S.
+RETRY_FOR_S = 900
+RETRY_EVERY_S = 15
+
+
 async def one_chat(c: httpx.AsyncClient, router: str, model: str, n: int, prompt: str | None = None,
                    max_tokens: int = MAX_TOKENS, effort: dict | None = None, wait: int = 600) -> dict:
+    """One request; one the engine could not answer (it crashed and is restarting) is sent again
+    once it is back, holding its place meanwhile so the rest do not fail in a burst. `retries`
+    says how many times."""
+    deadline = time.monotonic() + RETRY_FOR_S
+    retries = 0
+    while True:
+        r = await chat_once(c, router, model, n, prompt, max_tokens, effort, wait)
+        if r["status"] not in (502, 503, 504) or time.monotonic() > deadline:
+            return {**r, "retries": retries}
+        retries += 1
+        await asyncio.sleep(RETRY_EVERY_S)
+
+
+async def chat_once(c: httpx.AsyncClient, router: str, model: str, n: int, prompt: str | None = None,
+                    max_tokens: int = MAX_TOKENS, effort: dict | None = None, wait: int = 600) -> dict:
     content = prompt or f"Request {n}: explain {TOPICS[n % len(TOPICS)]} in detail, with examples. ({time.time()})"
     body = {"model": model, "max_tokens": max_tokens, "stream": True, "stream_options": {"include_usage": True},
             "messages": [{"role": "user", "content": content}], **(effort or {})}
@@ -123,7 +152,7 @@ async def one_chat(c: httpx.AsyncClient, router: str, model: str, n: int, prompt
         if r.status_code in (400, 422) and effort:
             # An engine that does not take the reasoning fields is asked again without them.
             await r.aread()
-            return {**await one_chat(c, router, model, n, prompt, max_tokens, None, wait), "effort_sent": False}
+            return {**await chat_once(c, router, model, n, prompt, max_tokens, None, wait), "effort_sent": False}
         if r.status_code != 200:
             return {"status": r.status_code}
         async for line in r.aiter_lines():
@@ -221,7 +250,7 @@ async def bench_chat(c: httpx.AsyncClient, run: Run, model: str) -> None:
                             "prefill_s": avg(logs, "prefill_ms", 0.001), "prefill_tps": avg(logs, "in_tps"),
                             "agg_prefill_tps": round(prompt / wall, 1), "sys": system(logs)})
 
-    for level in LEVELS if "decode" in run.phases else []:
+    for level in run.levels if "decode" in run.phases else []:
         got, logs, wall = await at_once(c, run, model, 2 * level, level)
         ok = [r for r in got if r["status"] == 200]
         out = sum(r["out"] for r in ok)
@@ -234,7 +263,7 @@ async def bench_chat(c: httpx.AsyncClient, run: Run, model: str) -> None:
 
     for bucket in JOB_BUCKETS if "jobs" in run.phases else []:
         jobs = run.jobs.get(bucket) or []
-        for level in JOB_LEVELS if jobs else []:
+        for level in run.job_levels if jobs else []:
             await run.emit(await job_level(c, run, model, bucket, jobs, level))
 
 
@@ -266,6 +295,8 @@ async def job_level(c: httpx.AsyncClient, run: Run, model: str, bucket: str, job
             "out_max": max((r["out"] for r in ok), default=0),
             "reasoning_tokens": round(sum(reasoning) / len(reasoning)) if reasoning else None,
             "capped": sum(1 for r in ok if r.get("stopped")),
+            "retries": sum(r.get("retries", 0) for r in got),
+            "retried": sum(1 for r in got if r.get("retries")),
             "ttft_s": round(sum(r["ttft"] for r in ok) / n, 2), "total_s": round(sum(r["total"] for r in ok) / n, 1),
             "prefill_s": avg(logs, "prefill_ms", 0.001), "prefill_tps": avg(logs, "in_tps"),
             "decode_s": avg(logs, "decode_ms", 0.001), "decode_tps": avg(logs, "out_tps"),
@@ -315,6 +346,9 @@ async def main() -> None:
                          "at most 128)")
     ap.add_argument("--phases", nargs="*", default=["prefill", "decode", "jobs"],
                     help="which of prefill, decode and jobs to run after the load (default: all)")
+    ap.add_argument("--concurrency", nargs="*", type=int, default=None,
+                    help="requests at once for the decode and jobs phases, e.g. 2 4 "
+                         f"(default: decode {' '.join(map(str, LEVELS))}, jobs {' '.join(map(str, JOB_LEVELS))})")
     a = ap.parse_args()
     config = json.loads(Path(a.config).expanduser().read_text())
     dsn = None if a.no_db else (a.dsn or rs.config_dsn(config.get("stats") or {}))
@@ -337,9 +371,10 @@ async def main() -> None:
         if "jobs" in a.phases and not jobs:
             print(f"no jobs phase: {jobs_file} is missing (scripts/bench_datasets.py builds it)", file=sys.stderr)
         run = Run(a.router, a.out, conn, a.run or datetime.now().astimezone().isoformat(timespec="seconds"),
-                  jobs, set(a.phases))
+                  jobs, set(a.phases), sorted(set(a.concurrency)) if a.concurrency else None)
         specs = [m for m in config["models"] if not a.models or m["name"] in a.models]
-        async with httpx.AsyncClient(timeout=httpx.Timeout(1900)) as c:
+        # Its requests carry the "benchmark" key, so the Metrics page can tell them from real use.
+        async with httpx.AsyncClient(timeout=httpx.Timeout(1900), headers={"Authorization": f"Bearer {API_KEY}"}) as c:
             for spec in specs:
                 try:
                     await (bench_embed if spec.get("split_inputs") else bench_chat)(c, run, spec["name"])

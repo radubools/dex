@@ -51,7 +51,9 @@ locals {
     json = "application/json", svg = "image/svg+xml", png = "image/png",
     ico  = "image/x-icon", woff2 = "font/woff2", map = "application/json", txt = "text/plain",
   }
-  web_files = fileset(var.web_dist, "**")
+  # config.json is its own object below (`config`), written from the Firebase settings: a copy
+  # in the build (deploy.sh puts one in web/public for `npm run dev`) is not uploaded too.
+  web_files = setsubtract(fileset(var.web_dist, "**"), ["config.json"])
 }
 
 resource "google_storage_bucket_object" "web" {

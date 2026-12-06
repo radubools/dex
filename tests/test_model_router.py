@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import json
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -328,3 +329,60 @@ def test_ports_listen_on_ipv4_and_ipv6_loopback() -> None:
     finally:
         for s in socks:
             s.close()
+
+
+def test_each_request_is_logged_with_the_key_its_client_sent(servers):
+    router, app = make(servers, 230, [SMALL])
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8300") as c:
+            for headers in ({"authorization": "Bearer dex-studio-ml"}, {"x-api-key": "opencode-studio"}, {}):
+                await c.post("/v1/chat/completions", json={"model": "Small", "messages": []}, headers=headers)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8310") as c:
+            keys = (await c.get("/api/models")).json()["api_keys"]
+            mine = (await c.get("/api/requests", params={"api_key": "dex-studio-ml"})).json()["requests"]
+        return keys, mine
+    keys, mine = asyncio.run(go())
+    assert sorted(keys) == ["dex-studio-ml", "local", "opencode-studio"]
+    assert [r["api_key"] for r in mine] == ["dex-studio-ml"]
+
+
+def test_the_summary_is_what_runs_now_and_reads_zero_when_nothing_does(servers, monkeypatch):
+    router, app = make(servers, 230, [SMALL, BIG])
+    monkeypatch.setattr(router_mod, "system_memory", lambda: {"used_gb": 179.0, "total_gb": 512.0})
+
+    async def summary():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8310") as c:
+            return (await c.get("/api/summary")).json()
+    idle = asyncio.run(summary())
+    router.machine_latest = {"watts": {"system_w": 130.1}, "dram": {"total": {"avg_gbs": 196.0}}}
+    small, big = router.models
+    for m, r in ((small, {"in_tps": 3000.0, "out_tps": 40.0, "tflops": 12.0}),
+                 (big, {"in_tps": 500.0, "out_tps": 20.0, "tflops": 3.5})):
+        m.copies[0].proc, m.copies[0].state, m.copies[0].held = FakeProc(), "awake", True
+        m.history.append((time.time(), r))
+    small.copies[0].active, small.copies[0].waiting, big.copies[0].active = 2, 1, 1
+    big.history.append((time.time() - 10, {"in_tps": 1.0, "out_tps": 1.0, "tflops": 1.0}))  # stale: not now
+    big.history.rotate(1)
+    busy = asyncio.run(summary())
+    assert idle == {"running": 0, "waiting": 0, "in_tps": 0, "out_tps": 0, "tflops": 0,
+                    "memory_gb": 179.0, "memory_total_gb": 512.0, "watts": None, "dram_gbs": None}
+    assert (busy["watts"], busy["dram_gbs"]) == (130.1, 196.0)
+    assert busy["running"] == 3 and busy["waiting"] == 1
+    assert (busy["in_tps"], busy["out_tps"], busy["tflops"]) == (3500, 60, 15.5)
+
+
+def test_each_card_names_its_maker_and_the_page_serves_only_listed_logos(servers):
+    router, app = make(servers, 230, [dict(SMALL, name="Qwen4-35B-A3B-Q8_0"), dict(BIG, name="Mystery-1")])
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8310") as c:
+            cards = (await c.get("/api/cards")).json()["models"]
+            logo = await c.get("/" + cards[0]["maker"]["logo"])
+            other = await c.get("/logos/makers.json")
+            sneaky = await c.get("/logos/..%2Frouter_ui.html")
+        return cards, logo, other, sneaky
+    cards, logo, other, sneaky = asyncio.run(go())
+    assert cards[0]["maker"]["org"] == "Qwen" and cards[1]["maker"] is None
+    assert logo.status_code == 200 and logo.headers["content-type"] == "image/webp" and logo.content[:4] == b"RIFF"
+    assert other.status_code == 404 and sneaky.status_code == 404

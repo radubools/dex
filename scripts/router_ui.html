@@ -20,6 +20,13 @@ header { position: sticky; top: 0; z-index: 5; display: flex; align-items: cente
 header h1 { font-size: 15px; font-weight: 600; margin: 0; }
 header .muted { font-size: 12px; }
 header .spacer { flex: 1; }
+header { flex-wrap: wrap; row-gap: 8px; }
+/* The top bar's rundown: RAM, watts, DRAM bandwidth, TFLOPS, requests running, prefill and decode, now. */
+.rundown { display: flex; gap: 6px; flex-wrap: wrap; }
+.rundown .fig { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px;
+  padding: 2px 8px; white-space: nowrap; cursor: default; }
+.rundown .fig b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+@media (max-width: 900px) { .rundown { order: 10; width: 100%; } }
 .live { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; }
 .live::before { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%;
   background: var(--muted); margin-right: 6px; vertical-align: 1px; }
@@ -39,6 +46,9 @@ main { max-width: 1180px; margin: 0 auto; padding: 16px 18px 48px; }
   border-radius: 999px; cursor: pointer; font: inherit; font-size: 13px; text-transform: capitalize; }
 .segmented button.on { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.keypick { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.keypick select { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+  padding: 5px 8px; font: inherit; font-size: 12px; max-width: 220px; }
 .chip { border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
   border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
 .chip.on { color: var(--text); border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
@@ -59,6 +69,7 @@ main { max-width: 1180px; margin: 0 auto; padding: 16px 18px 48px; }
 .bar-fill { height: 100%; background: var(--accent); }
 .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(520px, 1fr)); gap: 12px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px 8px; }
+.card h2 .icon { margin-right: 4px; }
 .card h2 { font-size: 13px; font-weight: 600; margin: 0 0 2px; }
 .card .note { font-size: 11px; color: var(--muted); margin-bottom: 6px; }
 .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; color: var(--muted); margin: 4px 0 2px; }
@@ -87,6 +98,9 @@ svg text { fill: var(--muted); font-size: 10px; }
 .mcard .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .mcard-head { display: flex; align-items: flex-start; gap: 10px; }
 .mcard-head > div { flex: 1; min-width: 0; }
+/* The maker's logo, top left: its Hugging Face avatar, on white as most are drawn for it. */
+.mcard-head .maker { flex: 0 0 auto; width: 36px; height: 36px; border-radius: 8px; object-fit: contain;
+  background: #fff; border: 1px solid var(--line); }
 .pill { font-size: 11px; border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; color: var(--muted); white-space: nowrap; }
 .pill.on { color: var(--text); border-color: color-mix(in srgb, var(--add) 55%, var(--line)); }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 3px 12px; font-size: 12px; margin: 0; }
@@ -99,6 +113,23 @@ svg text { fill: var(--muted); font-size: 10px; }
 .bench th:first-child, .bench td:first-child { text-align: left; }
 .bench tr.best td { color: var(--add); }
 .mcard h3.phase { margin-top: 10px; }
+.mtabs { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line);
+  margin: 0 -14px; padding: 0 14px; }
+.mtabs::-webkit-scrollbar { display: none; }
+.mtabs button { border: none; background: none; color: var(--muted); padding: 6px 8px; font: inherit; font-size: 12px;
+  white-space: nowrap; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.mtabs button:hover { color: var(--text); }
+.mtabs button.on { color: var(--text); border-bottom-color: var(--accent); }
+.mtab { display: none; min-width: 0; }
+.mtab > :first-child { margin-top: 0; }
+.cards[data-tab="general"] .mtab[data-tab="general"], .cards[data-tab="initial"] .mtab[data-tab="initial"],
+.cards[data-tab="decode"] .mtab[data-tab="decode"], .cards[data-tab="system"] .mtab[data-tab="system"],
+.cards[data-tab="hotpot"] .mtab[data-tab="hotpot"], .cards[data-tab="longbench"] .mtab[data-tab="longbench"],
+.cards[data-tab="infinite"] .mtab[data-tab="infinite"] { display: block; }
+.mtab[data-tab="general"] { display: none; }
+.cards[data-tab="general"] .mtab[data-tab="general"] { display: flex; flex-direction: column; gap: 12px; }
+.tscroll { overflow-x: auto; max-width: 100%; }
+.tscroll .bench th { white-space: nowrap; }
 .stats3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .stats3 .cell { padding: 6px 8px; }
 .stats3 .value { font-size: 14px; }
@@ -116,6 +147,7 @@ svg text { fill: var(--muted); font-size: 10px; }
   <h1>Model router</h1>
   <div class="segmented" id="tabs"><button data-tab="metrics">Metrics</button><button data-tab="models">Models</button></div>
   <span class="muted" id="status"></span>
+  <span class="rundown" id="rundown" hidden></span>
   <span class="spacer"></span>
   <span class="live" id="live" title="Live updates from the router">offline</span>
   <span class="muted small" id="updated"></span>
@@ -126,6 +158,7 @@ svg text { fill: var(--muted); font-size: 10px; }
   <div class="controls">
     <div class="row">
       <div class="segmented" id="levels"></div>
+      <label class="keypick">API key <select id="api-key" aria-label="API key"></select></label>
       <div class="pager">
         <button class="icon-btn" id="older" aria-label="Previous period">‹</button>
         <span class="range" id="range"></span>
@@ -158,7 +191,7 @@ const LEVELS = [
   { id: 'month', count: 12 }, { id: 'year', count: 5 },
 ]
 const COLORS = ['#7dd3fc', '#4ade80', '#fbbf24', '#f87171', '#c4b5fd', '#fb923c', '#f9a8d4', '#a3e635', '#67e8f9', '#e879f9']
-const state = Object.assign({ tab: 'metrics', level: 'day', offset: 0, models: [], cards: [] }, readHash())
+const state = Object.assign({ tab: 'metrics', level: 'day', offset: 0, models: [], cards: [], apiKey: '', cardTab: 'general' }, readHash())
 let catalog = { models: [], loaded: [] }
 let last = null
 
@@ -178,13 +211,17 @@ function readHash() {
   if (LEVELS.some((l) => l.id === q.get('level'))) out.level = q.get('level')
   if (q.get('offset')) out.offset = Math.max(0, parseInt(q.get('offset'), 10) || 0)
   if (q.get('models')) out.models = q.get('models').split(',').filter(Boolean)
+  if (q.get('key')) out.apiKey = q.get('key')
+  if (q.get('ctab')) out.cardTab = q.get('ctab')
   return out
 }
 function writeHash() {
   const q = new URLSearchParams({ level: state.level, offset: String(state.offset) })
   if (state.models.length) q.set('models', state.models.join(','))
+  if (state.apiKey) q.set('key', state.apiKey)
   if (state.tab === 'models') q.set('tab', 'models')
   if (state.cards.length) q.set('cards', state.cards.join(','))
+  if (state.cardTab !== 'general') q.set('ctab', state.cardTab)
   history.replaceState(null, '', '#' + q)
 }
 
@@ -209,6 +246,11 @@ function renderControls() {
     b.onclick = () => { state.level = l.id; state.offset = 0; load() }
     $('levels').append(b)
   }
+  // Every key a request has come with, most used first; "All keys" sums them.
+  const keys = [...new Set([...(catalog.api_keys || []), ...(state.apiKey ? [state.apiKey] : [])])]
+  $('api-key').innerHTML = `<option value="">All keys</option>` +
+    keys.map((k) => `<option value="${escapeHtml(k)}"${k === state.apiKey ? ' selected' : ''}>${escapeHtml(k)}</option>`).join('')
+  $('api-key').value = state.apiKey
   const box = $('models')
   box.innerHTML = ''
   const all = chip('All models', state.models.length === 0, () => { state.models = []; load() })
@@ -237,6 +279,7 @@ $('refresh').onclick = async () => {
   b.disabled = true
   try { await loadCatalog(); await (state.tab === 'models' ? loadCards() : load()) } finally { b.classList.remove('spinning'); b.disabled = false }
 }
+$('api-key').onchange = (e) => { state.apiKey = e.target.value; state.offset = 0; load() }
 $('older').onclick = () => { state.offset += 1; load() }
 $('newer').onclick = () => { if (state.offset > 0) { state.offset -= 1; load() } }
 
@@ -248,12 +291,39 @@ async function getJson(url) {
   return r.json()
 }
 
+// The top bar's rundown: what the Mac and the router are doing now, polled every 5 s whatever the
+// tab: RAM in use, the Mac's power draw and memory bandwidth, TFLOPS of model work, requests running (and waiting), and the loaded models'
+// prefill and decode tokens a second, all models together. Nothing running reads 0.
+async function loadSummary() {
+  if (document.hidden) return
+  try { renderSummary(await getJson('api/summary')) } catch { $('rundown').hidden = true }
+}
+
+function renderSummary(s) {
+  const num = (n, digits = 0) => n == null ? '–' : Number(n).toLocaleString([], { maximumFractionDigits: digits })
+  const figs = [
+    [s.memory_total_gb ? `${num(s.memory_gb)} / ${num(s.memory_total_gb)} GB` : gb(s.memory_gb), 'RAM',
+      'RAM in use on the Mac now (wired, active and compressed)'],
+    [num(s.watts), 'W', 'Power the whole Mac draws now'],
+    [num(s.dram_gbs), 'GB/s DRAM', 'Memory bandwidth now: DRAM read and write together'],
+    [num(s.tflops, 1), 'TFLOPS', 'TFLOPS of model work now, all loaded models'],
+    [num(s.running), 'running' + (s.waiting ? ` · ${num(s.waiting)} waiting` : ''),
+      'Requests being answered now, and those waiting for a model or a free slot'],
+    [num(s.in_tps), 'prefill t/s', 'Prompt tokens read a second now, all models'],
+    [num(s.out_tps), 'decode t/s', 'Tokens written a second now, all models'],
+  ]
+  $('rundown').innerHTML = figs.map(([v, label, tip]) =>
+    `<span class="fig" title="${escapeHtml(tip)}"><b>${escapeHtml(String(v))}</b> ${escapeHtml(label)}</span>`).join('')
+  $('rundown').hidden = false
+}
+
 async function load() {
   writeHash()
   renderControls()
   const level = LEVELS.find((l) => l.id === state.level)
   const q = new URLSearchParams({ level: level.id, count: String(level.count), offset: String(state.offset) })
   if (state.models.length) q.set('models', state.models.join(','))
+  if (state.apiKey) q.set('api_key', state.apiKey)
   try {
     const data = await getJson('api/series?' + q)
     last = data
@@ -333,6 +403,7 @@ function render(data) {
 }
 
 function budgetFor(data) {
+  if (state.apiKey) return null          // budgets are for all clients together
   const list = data.budgets || []
   if (state.models.length === 1) return list.find((b) => b.model === state.models[0]) || null
   return state.models.length ? null : list.find((b) => !b.model) || null
@@ -345,10 +416,18 @@ const W = 560, H = 190, PAD = { l: 56, r: 8, t: 8, b: 22 }
 const tick = (fmt) => (v) => fmt === money ? (v === 0 ? '$0' : '$' + Number(v.toPrecision(3)).toString()) : fmt(v)
 const val = (r, of) => typeof of === 'function' ? of(r) : r[of]
 
+// An emoji before each chart's title, so the charts can be told apart at a glance.
+const CHART_ICONS = {
+  'Cost': '💰', 'Tokens': '🔤', 'Requests': '📨', 'Requests with errors': '⚠️', 'Time per request': '⏱️',
+  'Speed': '🚀', 'Power': '🔌', 'RAM': '🧠', 'Memory bandwidth': '🛣️', 'GPU': '🖥️',
+  'Network traffic': '📦', 'Network speed': '🌐', 'Concurrency': '🔀', 'Budget used': '🎯',
+}
+
 function card(parent, title, note, series) {
   const el = document.createElement('section')
   el.className = 'card'
-  el.innerHTML = `<h2>${title}</h2><div class="note">${note}</div>
+  const icon = CHART_ICONS[title]
+  el.innerHTML = `<h2>${icon ? `<span class="icon" aria-hidden="true">${icon}</span> ` : ''}${title}</h2><div class="note">${note}</div>
     <div class="legend">${series.map((s, i) => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join('')}</div>`
   parent.append(el)
   return el
@@ -541,6 +620,8 @@ function renderCards(data) {
   const row = $('cards')
   const at = row.scrollLeft
   row.style.setProperty('--n', String(chosen.length))
+  if (!CARD_TABS.some(([id]) => id === state.cardTab)) state.cardTab = 'general'
+  row.dataset.tab = state.cardTab
   row.innerHTML = chosen.map(modelCard).join('')
   row.scrollLeft = at          // a push re-renders the cards: stay where the reader was
   carousel()
@@ -700,14 +781,16 @@ function modelCard(m) {
       ${cell('GPU', t.avg_gpu_util == null ? '–' : `${Math.round(t.avg_gpu_util)}%`, t.avg_dram_gbs == null ? '' : `${Math.round(t.avg_dram_gbs)} GB/s DRAM`)}
       ${cell('RAM', gb(t.avg_ram_gb), `peak ${gb(t.max_ram_gb)}`)}
     </div></div>` : ''
+  const panels = { general: `<dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>${usage}`,
+    ...benchmarkTabs(m) }
   return `<article class="mcard">
-    <div class="mcard-head"><div><h2>${escapeHtml(m.name)}</h2>
+    <div class="mcard-head">${m.maker ? `<img class="maker" src="${escapeHtml(m.maker.logo)}" alt="${escapeHtml(m.maker.name)}" title="Made by ${escapeHtml(m.maker.name)}" loading="lazy">` : ''}<div><h2>${escapeHtml(m.name)}</h2>
       <div class="sub">${escapeHtml(c.name || (m.embeddings ? 'Embeddings' : ''))}</div></div>
       <span class="pill${m.loaded ? ' on' : ''}">${m.loaded ? `loaded${m.loaded > 1 ? ` ×${m.loaded}` : ''}${m.ram_now ? ` · ${gb(m.ram_now)}` : ''}` : 'not loaded'}</span>
     </div>
-    <dl class="facts">${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl>
-    ${usage}
-    ${benchmark(m)}
+    <div class="mtabs" role="tablist">${CARD_TABS.map(([id, name]) =>
+      `<button type="button" role="tab" data-tab="${id}" class="${state.cardTab === id ? 'on' : ''}" onclick="setCardTab('${id}')">${name}</button>`).join('')}</div>
+    ${CARD_TABS.map(([id]) => `<div class="mtab" data-tab="${id}">${panels[id] || ''}</div>`).join('')}
   </article>`
 }
 
@@ -721,10 +804,10 @@ function systemTable(b) {
   for (const r of b.embed || []) if (r.sys && r.rep === 0) rows.push([`Embed ${r.inputs}`, r.sys])
   if (!rows.length) return ''
   const v = (x, d = 0, u = '') => (x == null ? '–' : `${Number(x).toFixed(d)}${u}`)
-  return `<h3 class="phase">System · whole Mac during each phase</h3>
-    <table class="bench"><thead><tr><th>Phase</th><th>Watts</th><th>GPU</th><th>DRAM GB/s</th><th>TFLOPS</th><th>RAM</th><th>Tokens/J</th></tr></thead><tbody>${
+  return `<h3>System · whole Mac during each phase</h3>
+    <div class="tscroll"><table class="bench"><thead><tr><th>Phase</th><th>Watts</th><th>GPU</th><th>DRAM GB/s</th><th>TFLOPS</th><th>RAM</th><th>Tokens/J</th></tr></thead><tbody>${
       rows.map(([name, s, out]) => `<tr><td>${name}</td><td>${v(s.watts)}</td><td>${v(s.gpu_util, 0, '%')}</td><td>${v(s.dram_gbs)}</td>
-        <td>${v(s.tflops, 1)}</td><td>${gb(s.ram_gb)}</td><td>${out && s.watts ? (out / s.watts).toFixed(2) : '–'}</td></tr>`).join('')}</tbody></table>
+        <td>${v(s.tflops, 1)}</td><td>${gb(s.ram_gb)}</td><td>${out && s.watts ? (out / s.watts).toFixed(2) : '–'}</td></tr>`).join('')}</tbody></table></div>
     <p class="muted small">Tokens/J: decode output tokens a second for each watt the Mac drew.</p>`
 }
 
@@ -732,14 +815,26 @@ function cell(label, value, sub) {
   return `<div class="cell"><span class="label">${label}</span><span class="value">${value}</span><span class="sub">${sub}</span></div>`
 }
 
-function benchmark(m) {
+// The tabs inside every model card; the one chosen shows on every card at once (state.cardTab).
+const CARD_TABS = [
+  ['general', 'General'], ['initial', 'Initial'], ['decode', 'Decode'], ['system', 'System'],
+  ['hotpot', 'HotPotQA'], ['longbench', 'LongBench'], ['infinite', 'InfiniteBench'],
+]
+const TAB_BUCKET = { hotpot: 'small', longbench: 'medium', infinite: 'large' }
+
+// A model's benchmark, a panel per card tab: Initial (load and prefill), Decode (or the
+// embedding batches), System, and a dataset's jobs on each of the last three.
+function benchmarkTabs(m) {
   const b = m.benchmark
-  if (!b) return `<div><h3>Benchmark</h3><p class="muted small">Not benchmarked yet: <code>scripts/bench_router.py --models ${escapeHtml(m.name)}</code></p></div>`
+  const none = `<p class="muted small">Not benchmarked yet: <code>scripts/bench_router.py --models ${escapeHtml(m.name)}</code></p>`
+  if (!b) return { initial: none, decode: none, system: none, hotpot: none, longbench: none, infinite: none }
+  const missing = (what) => `<p class="muted small">${what}</p>`
   const load = b.load?.load_s != null
     ? `Model load: ${dur(b.load.load_s)} · first reply after it: ${dur(b.load.first_reply_s)}`
     : `Load and first reply: ${dur(b.load_s)}`
   const head = `<h3>Benchmark · ${when(b.at)}${b.runs > 1 ? ` · latest of ${b.runs} runs` : ''}</h3>
     <p class="muted small">${load}${b.errors.length ? ` · <span class="error">${b.errors.map(escapeHtml).join('; ')}</span>` : ''}</p>`
+  const out = { system: systemTable(b) || missing('No readings in this run.') }
   if (b.embed.length) {
     const by = new Map()
     for (const r of b.embed) by.set(r.inputs, [...(by.get(r.inputs) || []), r])
@@ -749,20 +844,38 @@ function benchmark(m) {
       return `<tr><td>${n}</td><td>${ok.length}/${rs.length}</td><td>${rs.map((r) => `${r.wall_s}s`).join(' · ')}</td>
         <td>${best ? count(best.tok_per_s) : '–'}</td><td>${best ? best.inputs_per_s : '–'}</td></tr>`
     }).join('')
-    return `<div>${head}<table class="bench"><thead><tr><th>Inputs</th><th>OK</th><th>Each run</th><th>Tokens/s</th><th>Inputs/s</th></tr></thead>
-      <tbody>${rows}</tbody></table><p class="muted small">Three requests of each size; best of the three.</p>${systemTable(b)}</div>`
+    out.initial = head
+    out.decode = `<h3>Embeddings · batches</h3><div class="tscroll"><table class="bench"><thead><tr><th>Inputs</th><th>OK</th><th>Each run</th><th>Tokens/s</th><th>Inputs/s</th></tr></thead>
+      <tbody>${rows}</tbody></table></div><p class="muted small">Three requests of each size; best of the three.</p>`
+    for (const t of Object.keys(TAB_BUCKET)) out[t] = missing('An embedding model: no chat jobs.')
+    return out
   }
+  out.initial = head + (b.prefill?.length ? `<h3 class="phase">Prefill · prompt tokens a second</h3>
+    <div class="tscroll"><table class="bench"><thead><tr><th>Prompt</th><th>At once</th><th>OK</th><th>Each t/s</th><th>Total t/s</th><th>First token</th></tr></thead><tbody>${
+      b.prefill.map((r) => `<tr><td>${count(r.prompt_tokens)}</td><td>${r.concurrency}</td><td>${r.ok}/${r.requests}</td>
+        <td>${tps(r.prefill_tps)}</td><td>${tps(r.agg_prefill_tps)}</td><td>${secs(r.ttft_s)}</td></tr>`).join('')}</tbody></table></div>` : missing('No prefill phase in this run.'))
   const peak = Math.max(...b.chat.map((r) => r.agg_out_tps || 0))
   const rows = b.chat.map((r) => `<tr class="${r.agg_out_tps === peak ? 'best' : ''}"><td>${r.concurrency}</td><td>${r.ok}/${r.requests}</td>
     <td>${tps(r.agg_out_tps)}</td><td>${tps(r.decode_tps ?? r.per_req_tps)}</td><td>${secs(r.ttft_s)}</td><td>${r.wall_s} s</td></tr>`).join('')
-  const prefill = b.prefill?.length ? `<h3 class="phase">Prefill · prompt tokens a second</h3>
-    <table class="bench"><thead><tr><th>Prompt</th><th>At once</th><th>OK</th><th>Each t/s</th><th>Total t/s</th><th>First token</th></tr></thead><tbody>${
-      b.prefill.map((r) => `<tr><td>${count(r.prompt_tokens)}</td><td>${r.concurrency}</td><td>${r.ok}/${r.requests}</td>
-        <td>${tps(r.prefill_tps)}</td><td>${tps(r.agg_prefill_tps)}</td><td>${secs(r.ttft_s)}</td></tr>`).join('')}</tbody></table>` : ''
-  const jobs = b.jobs?.length ? jobsTable(b.jobs) : ''
-  return `<div>${head}${prefill}${jobs}<h3 class="phase">Decode · output tokens a second</h3>${sparkBars(b.chat)}<table class="bench"><thead><tr><th>At once</th><th>OK</th><th>Total t/s</th><th>Each t/s</th><th>First token</th><th>Took</th></tr></thead>
-    <tbody>${rows}</tbody></table>${b.chat.some((r) => r.decode_tps != null) ? '<p class="muted small">Each: from the engine\'s decode time, per request.</p>' : ''}${systemTable(b)}</div>`
+  out.decode = b.chat.length ? `<h3>Decode · output tokens a second</h3>${sparkBars(b.chat)}<div class="tscroll"><table class="bench"><thead><tr><th>At once</th><th>OK</th><th>Total t/s</th><th>Each t/s</th><th>First token</th><th>Took</th></tr></thead>
+    <tbody>${rows}</tbody></table></div>${b.chat.some((r) => r.decode_tps != null) ? '<p class="muted small">Each: from the engine\'s decode time, per request.</p>' : ''}` : missing('No decode phase in this run.')
+  const legacy = (b.jobs || []).filter((r) => !r.concurrency)
+  for (const [t, bucket] of Object.entries(TAB_BUCKET)) {
+    const rows = (b.jobs || []).filter((r) => r.job === bucket)
+    out[t] = rows.length ? jobsTable(rows)
+      : t === 'infinite' && legacy.length ? jobsTable(legacy)
+      : missing(`Not in this run yet: ${escapeHtml(JOB_NAMES[bucket])}.`)
+  }
+  return out
 }
+
+function setCardTab(tab) {
+  state.cardTab = tab
+  writeHash()
+  $('cards').dataset.tab = tab
+  for (const b of document.querySelectorAll('.mtabs button')) b.classList.toggle('on', b.dataset.tab === tab)
+}
+
 const secs = (v) => (v == null ? '–' : v < 1 ? `${Math.round(v * 1000)} ms` : `${v} s`)
 
 const JOB_NAMES = { small: 'Questions (HotpotQA)', medium: 'Reports (LongBench gov_report)', large: 'Books (InfiniteBench)' }
@@ -771,24 +884,24 @@ const JOB_NAMES = { small: 'Questions (HotpotQA)', medium: 'Reports (LongBench g
 // sent 1, 2, 8 and 16 at once. Older runs had one forced-length job of each size.
 function jobsTable(jobs) {
   if (!jobs.some((r) => r.concurrency)) {
-    return `<h3 class="phase">Long jobs · one at a time, output to full length</h3>
-    <table class="bench"><thead><tr><th>Job</th><th>In</th><th>Out</th><th>Prefill t/s</th><th>Decode t/s</th><th>First token</th><th>Took</th></tr></thead><tbody>${
+    return `<h3>Long jobs · one at a time, output to full length (an older run)</h3>
+    <div class="tscroll"><table class="bench"><thead><tr><th>Job</th><th>In</th><th>Out</th><th>Prefill t/s</th><th>Decode t/s</th><th>First token</th><th>Took</th></tr></thead><tbody>${
       jobs.map((r) => `<tr><td>${escapeHtml(r.job)}</td><td>${count(r.prompt_tokens)}</td><td>${count(r.out_tokens)}</td>
-        <td>${tps(r.prefill_tps)}</td><td>${tps(r.decode_tps)}</td><td>${secs(r.ttft_s)}</td><td>${r.status === 200 ? dur(r.total_s) : `<span class="error">${r.status}</span>`}</td></tr>`).join('')}</tbody></table>`
+        <td>${tps(r.prefill_tps)}</td><td>${tps(r.decode_tps)}</td><td>${secs(r.ttft_s)}</td><td>${r.status === 200 ? dur(r.total_s) : `<span class="error">${r.status}</span>`}</td></tr>`).join('')}</tbody></table></div>`
   }
   const by = new Map()
   for (const r of jobs) by.set(r.job, [...(by.get(r.job) || []), r])
   return [...by.entries()].map(([bucket, rs]) => {
     const r0 = rs[0]
     const peak = Math.max(...rs.map((r) => r.agg_out_tps || 0))
-    return `<h3 class="phase">${escapeHtml(JOB_NAMES[bucket] || bucket)} · ${escapeHtml(r0.label || '')} · ${r0.requests} prompts · ${r0.effort === 'none' ? 'no reasoning' : `reasoning ${escapeHtml(r0.effort || '–')}`}${r0.effort_sent === false ? ' <span class="muted" title="the engine refused the reasoning fields, so they were left out">(not taken)</span>' : ''}</h3>
-    <table class="bench"><thead><tr><th>At once</th><th>OK</th><th>In</th><th>Out</th><th>Prefill t/s</th><th>Decode t/s</th><th>First token</th><th>Each took</th><th>Total out t/s</th><th>All took</th></tr></thead><tbody>${
+    return `<h3>${escapeHtml(JOB_NAMES[bucket] || bucket)} · ${escapeHtml(r0.label || '')} · ${r0.requests} prompts · ${r0.effort === 'none' ? 'no reasoning' : `reasoning ${escapeHtml(r0.effort || '–')}`}${r0.effort_sent === false ? ' <span class="muted" title="the engine refused the reasoning fields, so they were left out">(not taken)</span>' : ''}</h3>
+    <div class="tscroll"><table class="bench"><thead><tr><th>At once</th><th>OK</th><th>In</th><th>Out</th><th>Prefill t/s</th><th>Decode t/s</th><th>First token</th><th>Each took</th><th>Total out t/s</th><th>All took</th></tr></thead><tbody>${
       rs.map((r) => `<tr class="${r.agg_out_tps === peak ? 'best' : ''}"><td>${r.concurrency}</td>
-        <td>${r.ok}/${r.requests}${r.statuses?.length ? ` <span class="error">${r.statuses.join(', ')}</span>` : ''}</td>
+        <td>${r.ok}/${r.requests}${r.statuses?.length ? ` <span class="error">${r.statuses.join(', ')}</span>` : ''}${r.retried ? ` <span class="muted" title="${r.retried} requests were sent again after the engine restarted (${r.retries} tries)">↻${r.retried}</span>` : ''}</td>
         <td>${count(r.prompt_tokens)}</td>
         <td title="${r.reasoning_tokens != null ? `of which thinking ${count(r.reasoning_tokens)}; ` : ''}longest ${count(r.out_max)}${r.capped ? `; ${r.capped} hit the cap` : ''}">${count(r.out_tokens)}${r.capped ? ' <span class="muted">*</span>' : ''}</td>
         <td>${tps(r.prefill_tps)}</td><td>${tps(r.decode_tps)}</td><td>${secs(r.ttft_s)}</td><td>${dur(r.total_s)}</td>
-        <td>${tps(r.agg_out_tps)}</td><td>${dur(r.wall_s)}</td></tr>`).join('')}</tbody></table>`
+        <td>${tps(r.agg_out_tps)}</td><td>${dur(r.wall_s)}</td></tr>`).join('')}</tbody></table></div>`
   }).join('') + `<p class="muted small">The same prompts at each level and for every model; In and Out are a request's average tokens. * some replies reached the cap.</p>`
 }
 
@@ -830,6 +943,9 @@ function follow() {
   })
 }
 follow()
+loadSummary()
+setInterval(loadSummary, 5000)
+document.addEventListener('visibilitychange', loadSummary)
 
 window.addEventListener('hashchange', () => { Object.assign(state, { tab: 'metrics', level: 'day', offset: 0, models: [], cards: [] }, readHash()); show() })
 loadCatalog().then(show)

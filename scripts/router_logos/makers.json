@@ -1,0 +1,7 @@
+[
+  {"match": "^qwen", "name": "Qwen (Alibaba)", "org": "Qwen", "logo": "qwen.webp"},
+  {"match": "^glm", "name": "Z.ai", "org": "zai-org", "logo": "zai.webp"},
+  {"match": "^ornith", "name": "Ornith AI", "org": "ornith-ai", "logo": "ornith.webp"},
+  {"match": "^inkling", "name": "Thinking Machines", "org": "thinkingmachines", "logo": "thinkingmachines.webp"},
+  {"match": "^bge", "name": "BAAI", "org": "BAAI", "logo": "baai.webp"}
+]

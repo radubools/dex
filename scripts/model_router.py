@@ -48,6 +48,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -75,6 +76,26 @@ MAX_WAIT_S = 3600.0
 #: The metrics page's port (the config's `stats.ui_port`; 0: none).
 UI_PORT = 8310
 UI_PAGE = Path(__file__).with_name("router_ui.html")
+#: The companies that make the models, for the cards' logos: each entry's `match` (a regular
+#: expression, case ignored) against the model's name, and `logo`, a file beside makers.json. The
+#: logos are the makers' Hugging Face organisation avatars (`org`), kept here so the page loads none
+#: from elsewhere.
+LOGOS = Path(__file__).with_name("router_logos")
+
+
+def makers() -> list[dict[str, str]]:
+    try:
+        return json.loads((LOGOS / "makers.json").read_text())
+    except (OSError, ValueError):
+        return []
+
+
+def maker_of(name: str) -> dict[str, str] | None:
+    """Who made the model `name`: {name, org, logo (its URL on the page)}, or None."""
+    for m in makers():
+        if re.search(m["match"], name, re.I):
+            return {"name": m["name"], "org": m.get("org", ""), "logo": f"logos/{m['logo']}"}
+    return None
 CATALOG = "~/.dex/local-models.json"
 #: The metrics page's event stream: how often it may say there is something new.
 EVENTS_EVERY_S = 2.0
@@ -520,6 +541,20 @@ class Router:
                 if r:
                     m.history.append((time.time(), r))
 
+    def now(self) -> dict[str, Any]:
+        """What the router is doing this moment, for the page's top bar: the Mac's power draw and
+        memory bandwidth (its latest reading, every few seconds, loaded or not), requests running and
+        waiting, and the loaded models' prefill and decode tokens a second and TFLOPS of model work,
+        summed from their engines' counters (rate_loop, once a second); 0 when nothing runs."""
+        fresh = [m.history[-1][1] for m in self.models
+                 if m.loaded() and m.history and time.time() - m.history[-1][0] < 3]
+        machine = self.machine_latest or {}
+        return {"watts": (machine.get("watts") or {}).get("system_w"),
+                "dram_gbs": ((machine.get("dram") or {}).get("total") or {}).get("avg_gbs"),
+                "running": sum(c.active for m in self.models for c in m.copies),
+                "waiting": sum(c.waiting for m in self.models for c in m.copies),
+                **{k: round(sum(float(r.get(k) or 0) for r in fresh), 3) for k in ("in_tps", "out_tps", "tflops")}}
+
     async def stop_all(self) -> None:
         await asyncio.gather(*(c.stop() for m in self.models for c in m.copies if c.held or c.proc))
 
@@ -651,7 +686,7 @@ def app_for(router: Router, power_every: float = 5.0):
         try:
             since = datetime.fromisoformat(q["since"]) if q.get("since") else None
             rows = await router.stats.aggregates(q.get("level", "day"), q.get("model", rs.ALL),
-                                                 int(q.get("limit", 48)), since)
+                                                 int(q.get("limit", 48)), since, q.get("api_key") or rs.ALL)
         except ValueError as e:
             return JSONResponse({"error": {"message": str(e)}}, status_code=400)
         return JSONResponse({"level": q.get("level", "day"), "model": q.get("model", rs.ALL), "rows": rows,
@@ -659,15 +694,20 @@ def app_for(router: Router, power_every: float = 5.0):
 
     async def requests_(request: Request) -> Response:
         q = request.query_params
+        key = q.get("api_key")
         return JSONResponse({"requests": await router.stats.recent(min(1000, int(q.get("limit", 50))),
-                                                                     q.get("model"))})
+                                                                     q.get("model"), None if key in (None, "", rs.ALL) else key)})
+
+    async def summary(_: Request) -> Response:
+        memory = await asyncio.to_thread(system_memory) or {}
+        return JSONResponse({**router.now(), "memory_gb": memory.get("used_gb"), "memory_total_gb": memory.get("total_gb")})
 
     async def series(request: Request) -> Response:
         q = request.query_params
         models = [m for m in (q.get("models") or "").split(",") if m]
         try:
             out = await router.stats.series(q.get("level", "day"), models, int(q.get("count", 24)),
-                                            max(0, int(q.get("offset", 0))))
+                                            max(0, int(q.get("offset", 0))), q.get("api_key") or rs.ALL)
         except ValueError as e:
             return JSONResponse({"error": {"message": str(e)}}, status_code=400)
         out["budgets"] = router.stats.budget_status()
@@ -677,6 +717,7 @@ def app_for(router: Router, power_every: float = 5.0):
         seen = await router.stats.models_seen()
         names = [m.spec.name for m in router.models] + [m for m in seen if m.lower() not in router.by_name]
         return JSONResponse({"models": names, "loaded": [m.spec.name for m in router.models if m.loaded()],
+                             "api_keys": await router.stats.keys_seen(),
                              "budgets": router.stats.budget_status(), "prices": router.stats.price_status()})
 
     async def cards(_: Request) -> Response:
@@ -695,7 +736,7 @@ def app_for(router: Router, power_every: float = 5.0):
                 "embeddings": bool(s.split_inputs),
                 "loaded": len(m.loaded()), "ram_now": m.ram_now,
                 "catalog": catalog.get(s.name.lower()), "price": prices.get(s.name),
-                "totals": totals.get(s.name), "benchmark": bench.get(s.name),
+                "totals": totals.get(s.name), "benchmark": bench.get(s.name), "maker": maker_of(s.name),
             })
         return JSONResponse({"models": out, "others": sorted(set(bench) - {m.spec.name for m in router.models})})
 
@@ -732,6 +773,15 @@ def app_for(router: Router, power_every: float = 5.0):
     async def page(_: Request) -> Response:
         return Response(UI_PAGE.read_text(), media_type="text/html; charset=utf-8",
                         headers={"cache-control": "no-store"})
+
+    async def logo(request: Request) -> Response:
+        """A maker's logo: only the files makers.json names."""
+        name = request.path_params["name"]
+        if name not in {m["logo"] for m in makers()} or not (LOGOS / name).is_file():
+            return Response(status_code=404)
+        kind = {"webp": "image/webp", "png": "image/png", "svg": "image/svg+xml", "jpg": "image/jpeg"}
+        return Response((LOGOS / name).read_bytes(), media_type=kind.get(name.rsplit(".", 1)[-1], "application/octet-stream"),
+                        headers={"cache-control": "max-age=86400"})
 
     async def budgets(_: Request) -> Response:
         return JSONResponse({"budgets": router.stats.budget_status()})
@@ -812,6 +862,13 @@ def app_for(router: Router, power_every: float = 5.0):
         record(trace, model, 200)
         return reply
 
+    def api_key_of(request: Request) -> str:
+        """The key the client sent, which names it (`Authorization: Bearer …`, or `x-api-key`):
+        "local" when it sent none. At most 64 characters are kept."""
+        auth = request.headers.get("authorization") or ""
+        key = auth[7:].strip() if auth.lower().startswith("bearer ") else request.headers.get("x-api-key", "").strip()
+        return key[:64] or rs.DEFAULT_KEY
+
     async def forward(request: Request) -> Response:
         t0 = time.perf_counter()
         content = await request.body()
@@ -825,6 +882,7 @@ def app_for(router: Router, power_every: float = 5.0):
                  if request.method == "POST" and path.startswith("/v1/") else None)
         if trace is not None:
             trace.bytes_in = received
+            trace.api_key = api_key_of(request)
         if model.spec.split_inputs and request.method == "POST" and path.endswith("/embeddings"):
             parts = lmp.split_embeddings(content, model.spec.split_inputs)
             if parts:
@@ -917,7 +975,9 @@ def app_for(router: Router, power_every: float = 5.0):
 
     ui = Starlette(routes=[
         Route("/", page, methods=["GET"]),
+        Route("/logos/{name}", logo, methods=["GET"]),
         Route("/api/series", series, methods=["GET"]),
+        Route("/api/summary", summary, methods=["GET"]),
         Route("/api/events", events, methods=["GET"]),
         Route("/api/models", model_list, methods=["GET"]),
         Route("/api/cards", cards, methods=["GET"]),

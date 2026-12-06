@@ -34,6 +34,11 @@ if ! terraform state list 2>/dev/null | grep -q '^google_firebase_project.this$'
   terraform import -input=false -var "project_id=${project}" google_firebase_project.this "projects/${project}" \
     >/dev/null 2>&1 || echo "Firebase is not on ${project} yet: see remote/README.md, First deploy." >&2
 fi
+# config.json was once uploaded with the build as well as by `config`: forget that copy (the
+# object stays; `config` keeps it), so the apply does not delete what `config` writes.
+if terraform state list 2>/dev/null | grep -qF 'google_storage_bucket_object.web["config.json"]'; then
+  terraform state rm 'google_storage_bucket_object.web["config.json"]' >/dev/null
+fi
 terraform apply -input=false -var "project_id=${project}" "$@"
 
 # For `npm run dev` in remote/web: the same config the bucket serves.

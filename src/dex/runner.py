@@ -1426,7 +1426,8 @@ class TaskRunner:
         if antigravity.is_agy(options.model):
             return antigravity.AgyClient(options, notice=lambda text: self.emit("text", text=text))
         if opencode.is_oc(options.model):
-            return opencode.OpencodeClient(options, notice=lambda text: self.emit("text", text=text))
+            return opencode.OpencodeClient(options, notice=lambda text: self.emit("text", text=text),
+                                           project=self.task.project)
         if codex.is_codex(options.model):
             return codex.CodexClient(options, notice=lambda text: self.emit("text", text=text),
                                      status=self._status_line)

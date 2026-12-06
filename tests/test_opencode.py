@@ -340,6 +340,10 @@ def test_a_local_model_runs_on_the_local_provider_at_its_efforts_variant(local) 
     assert provider["options"]["baseURL"] == "http://127.0.0.1:8100/v1"
     # The model router waits for room rather than failing at once while other models are busy.
     assert provider["options"]["headers"] == {"X-Capacity-Wait": "600"}
+    # It names the client with no project: "dex-studio"; a project's run, with the project.
+    assert provider["options"]["apiKey"] == "dex-studio"
+    ml = _json.loads(OpencodeClient(options, project="ml")._config())["provider"]["local"]
+    assert ml["options"]["apiKey"] == "dex-studio-ml"
     model = provider["models"]["qwen3.8-27b"]
     assert model["tool_call"] and model["temperature"] is False and model["limit"]["context"] == 65536
     # Effort is a thinking budget and a reply cap, sent in every request's body.
