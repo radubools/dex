@@ -6,6 +6,8 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-06
 
+- On the router page's Metrics and Logs tabs, the period switch is as tall as the dropdowns beside it (29px: smaller padding and 12px text) and its buttons read Min, Hr, Day, Wk, Mo, Yr; each tooltip still names the full period. The header's tab switch keeps its size. Page only: no router restart. The same change is in bools-ai/llm-proxy.
+  Files: `scripts/router_ui.html`
 - The router page's Metrics tab has a Reset button after the period arrows: back to the last day, every model, key and status. Both Reset buttons (Metrics and Logs) are red while anything is off its default (on Logs: the window or a chosen bar, any filter, the page, the sort or the columns), and greyed out and disabled when there is nothing to reset. Page only: no router restart. The same change is in bools-ai/llm-proxy.
   Files: `scripts/router_ui.html`
 - The router page's Models carousel (and the model dropdowns) list Qwen4-35B-A3B, Qwen3.8-Flash-Next, Qwen3.6-35B-A3B and inkling-2-mini first, then the rest as before. The order is the `models` list of the router config, so this is a config change only: reorder `models` in `~/.dex/router.json` on the other instance and restart the router. The router's behaviour doesn't depend on the order (eviction goes by last use). The same order is in bools-ai/llm-proxy's example config.

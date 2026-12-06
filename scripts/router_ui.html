@@ -111,6 +111,9 @@ body.wide main { max-width: none; }
 .segmented button { border: none; background: none; color: var(--muted); padding: 5px 12px;
   border-radius: 999px; cursor: pointer; font: inherit; font-size: 13px; text-transform: capitalize; }
 .segmented button.on { background: var(--panel); color: var(--text); box-shadow: 0 0 0 1px var(--line); }
+/* The period switches: as tall as the dropdowns beside them (29px), short names, the full one in the tooltip. */
+#levels, #log-levels { padding: 2px; }
+#levels button, #log-levels button { padding: 3px 9px; font-size: 12px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 /* The model and API key filters: a button that opens a list of checkboxes, "All" on top. */
 .pick { position: relative; }
@@ -326,6 +329,8 @@ const LEVELS = [
 const LOG_LEVELS = [{ id: 'minute', level: 'minute', count: 1 }, ...LEVELS]
 const WINDOW_TITLES = { minute: 'minute', hour: 'hour, by the minute', day: '24 hours, by the hour', week: '7 days, by the day',
   month: '30 days, by the day', year: '12 months, by the month' }
+// The period buttons' names: short, to keep the controls on one line.
+const SHORT = { minute: 'min', hour: 'hr', day: 'day', week: 'wk', month: 'mo', year: 'yr' }
 // What a chart's bar is: a minute, an hour, a day, a week, a month or a year.
 const BAR_LEVELS = ['minute', 'hour', 'day', 'week', 'month', 'year']
 const STATUS_TEXT = { 200: 'OK', 400: 'bad request', 401: 'unauthorized', 403: 'forbidden', 404: 'not found', 408: 'timeout',
@@ -428,7 +433,7 @@ function renderControls() {
   $('levels').innerHTML = ''
   for (const l of LEVELS) {
     const b = document.createElement('button')
-    b.textContent = l.id
+    b.textContent = SHORT[l.id]
     b.title = `The last ${WINDOW_TITLES[l.id]}`
     b.className = state.level === l.id ? 'on' : ''
     b.onclick = () => { state.level = l.id; state.offset = 0; load() }
@@ -997,7 +1002,7 @@ function renderLogControls() {
   $('log-levels').innerHTML = ''
   for (const l of LOG_LEVELS) {
     const b = document.createElement('button')
-    b.textContent = l.id
+    b.textContent = SHORT[l.id]
     b.title = `The last ${WINDOW_TITLES[l.id]}`
     b.className = !L.bar && L.level === l.id ? 'on' : ''
     b.onclick = () => { Object.assign(L, { level: l.id, offset: 0, bar: null }); state.logPage = 1; loadLogs() }
