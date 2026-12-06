@@ -1,0 +1,7 @@
+{
+  "name": "imessage",
+  "description": "Send the operator an iMessage from a task (`utils.imessage`): when a long run finishes, a result needs their eyes, or the task is blocked on them. Goes to their own phone through Messages.app.",
+  "version": "d30f7a",
+  "updated": 1796589976.9203122,
+  "requires": []
+}

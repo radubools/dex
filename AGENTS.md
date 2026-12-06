@@ -127,6 +127,18 @@ before it changes what is shown, so the place becomes a step that back (the
 browser's, or a pane's ‹ on a phone) returns to; changes the app makes by
 itself replace the current step instead.
 
+## iMessages to the operator
+
+The `imessage` skill (`skills/imessage/`, on in every project) lets a task text
+the operator's phone: `<python> -m utils.imessage "text"`, or
+`imessage.send(text)` from `utils`. The number is `DEX_IMESSAGE_TO`, else
+`notify.imessage` in `~/.dex/router.json`; it goes through Messages.app with
+`osascript`. The model router texts the same number on its own when an API key
+starts or stops using the local models (`scripts/router_notify.py`, checked
+every 5 minutes). Each message buzzes the operator's phone: send one only when
+asked to, or when a long run ends or is blocked on them, and never in a test
+(mock `imessage.send` or `router_notify.imessage`).
+
 ## Power tasks
 
 A **power task** (`scope = 'power'`, the `power` skill) makes a code change

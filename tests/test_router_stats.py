@@ -375,7 +375,7 @@ def _check_logs(s, now, start=None) -> None:
     assert every["total"] == 4 and every["end"] is None and "api_key" in every["columns"]
     # Ids pointing elsewhere come as what they point at; only the request's own id stays an id.
     assert {"price", "budget", "model_budget"} <= set(every["columns"])
-    assert [c for c in every["columns"] if c.endswith("_id") or c == "id"] == ["id"]
+    assert [c for c in every["columns"] if (c.endswith("_id") and c != "task_id") or c == "id"] == ["id"]   # task_id is no key
 
     assert [r["tokens_out"] for r in every["rows"]] == [200, 300, 300, 100], "newest first by default"
     assert a_x["total"] == 2 and {(r["model"], r["api_key"]) for r in a_x["rows"]} == {("A", "x")}
@@ -412,6 +412,70 @@ def test_a_logged_requests_ids_come_as_what_they_point_at(stats_db) -> None:
     row = out["rows"][0]
     assert (row["api_key"], row["budget"], row["model_budget"]) == ("opencode-mba", "global", None)
     assert row["price"].startswith("opencode-go/flash · $0.4 in, $0.04 cached, $1.6 out")
+
+
+def test_a_tasks_requests_are_summed_per_model_written_or_not(stats_db) -> None:
+    """Requests sent with a task id add up per task and model, those still in the buffer included;
+    requests without one belong to no task."""
+    s = rs.Stats(stats_db, flush_s=3600, prices={"Q": ["opencode-go/flash"]}, read_prices=lambda: LISTED)
+
+    async def go():
+        await s.start()
+        await s.refresh_prices()
+        s.finish(trace(task_id="t1"))
+        s.finish(trace(task_id="t1", status=500, usage=None))
+        s.finish(trace())
+        await s.flush()
+        s.finish(trace(task_id="t1"))                       # not written yet
+        s.finish(trace(model="R", task_id="t2"))
+        out = await s.task_usage(["t1", "t2", "t3", ""])
+        nulls = await s.pool.fetchval("SELECT count(*) FROM requests WHERE task_id IS NULL")
+        await s.stop()
+        return out, nulls
+    out, nulls = asyncio.run(go())
+    assert set(out) == {"t1", "t2"} and nulls == 1
+    (q,) = out["t1"]
+    assert (q["model"], q["requests"], q["errors"]) == ("Q", 3, 1)
+    assert (q["tokens_in"], q["tokens_out"], q["tokens_cached"]) == (2000, 400, 800)
+    assert q["cost_total"] > 0 and q["prefill_ms"] > 0 and q["first_at"] <= q["last_at"]
+    assert [m["model"] for m in out["t2"]] == ["R"]
+
+
+def test_the_keys_of_the_last_window_come_from_written_and_buffered_requests(stats_db) -> None:
+    s = rs.Stats(stats_db, flush_s=3600, read_prices=dict)
+
+    async def go():
+        await s.start()
+        s.finish(trace(api_key="dex-ml"))
+        s.finish(trace(api_key="dex-ml", at=time.time() - 3600))      # before the window
+        await s.flush()
+        s.finish(trace(api_key="opencode-mba", model="R"))
+        s.finish(trace(api_key="dex-ml"))
+        out = await s.keys_since(300)
+        await s.stop()
+        return out
+    assert asyncio.run(go()) == {"dex-ml": {"Q": 2}, "opencode-mba": {"R": 1}}
+
+
+def test_a_task_id_header_is_optional(monkeypatch) -> None:
+    import test_model_router as tm
+    servers = {"started": [], "stopped": [], "gate": None}
+    monkeypatch.setattr(tm.lmp.Backend, "_start", lambda self: _started(self, servers))
+    monkeypatch.setattr(tm.lmp.Backend, "stop", lambda self: _stopped(self))
+    router, app = tm.make(servers, 230, [tm.SMALL])
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8300") as c:
+            sent = await c.post("/v1/chat/completions", json={"model": "Small", "messages": []},
+                                headers={"X-Task-Id": " 42 "})
+            plain = await c.post("/v1/chat/completions", json={"model": "Small", "messages": []})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8310") as c:
+            tasks = (await c.get("/api/tasks", params={"ids": "42,43"})).json()
+        return sent, plain, tasks
+    sent, plain, tasks = asyncio.run(go())
+    assert sent.status_code == plain.status_code == 200
+    assert [r["task_id"] for r in router.stats.buffer] == ["42", None]
+    assert list(tasks["tasks"]) == ["42"] and tasks["tasks"]["42"][0]["requests"] == 1
 
 
 def test_the_cost_page_has_a_port_of_its_own(monkeypatch) -> None:

@@ -67,6 +67,7 @@ from starlette.routing import Route
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import local_model_proxy as lmp  # noqa: E402
+import router_notify as rn  # noqa: E402
 import router_stats as rs  # noqa: E402
 
 log = logging.getLogger("model_router")
@@ -102,6 +103,8 @@ IN_FLIGHT_MAX_S = 4 * 3600
 #: The metrics page's event stream: how often it may say there is something new.
 EVENTS_EVERY_S = 2.0
 WAIT_HEADER = "x-capacity-wait"
+#: Optional: the client's name for the job a request belongs to, logged with it (/api/tasks sums them).
+TASK_HEADER = "x-task-id"
 
 
 @dataclass
@@ -158,6 +161,9 @@ class Config:
     #: dex's list of local models (~/.dex/local-models.json), for each model card's label, context,
     #: release and kind; matched on its `served` name. Optional.
     catalog: str = CATALOG
+    #: iMessages when an API key starts or stops working (router_notify): `imessage` (the number),
+    #: `every_s` (the window, 300), `ignore_keys`. No `imessage`: none are sent.
+    notify: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: str) -> "Config":
@@ -173,7 +179,7 @@ class Config:
                 raise ValueError(f"{m.name} needs {m.ram_gb} GB a copy, more than the {d['budget_gb']} GB budget")
         return cls(budget_gb=float(d["budget_gb"]), listen=int(d.get("listen", 8300)), models=models,
                    evict=bool(d.get("evict", False)), stats=dict(d.get("stats") or {}),
-                   catalog=str(d.get("catalog", CATALOG)))
+                   catalog=str(d.get("catalog", CATALOG)), notify=dict(d.get("notify") or {}))
 
 
 class Evicted(Exception):
@@ -337,6 +343,10 @@ class Router:
         self.lock = asyncio.Lock()
         self._changed = asyncio.Event()
         self.machine: lmp.Machine | None = None
+        n = config.notify
+        #: Who works now, by API key, for the start/stop iMessages; None when none are sent.
+        self.keywatch = rn.KeyWatch(n.get("ignore_keys")) if n.get("imessage") else None
+        self.notify_every = float(n.get("every_s") or rn.EVERY_S)
 
     # ------------------------------------------------------------- the ledger
 
@@ -554,6 +564,39 @@ class Router:
         counts = collections.Counter(t.api_key for t in self.in_flight.values())
         return [{"key": k, "running": n} for k, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
 
+    def ram(self) -> dict[str, Any]:
+        """Memory for a notice: what the models hold of the budget, the Mac's use, what is loaded."""
+        mem = system_memory() or {}
+        return {"held_gb": self.in_use_gb(), "budget_gb": self.budget, "used_gb": mem.get("used_gb"),
+                "total_gb": mem.get("total_gb"), "loaded": [m.spec.name for m in self.models if m.loaded()]}
+
+    async def notify_loop(self) -> None:
+        """Every `notify.every_s`, an iMessage for each API key that started or stopped working."""
+        watch, to, every = self.keywatch, self.config.notify["imessage"], self.notify_every
+        try:
+            watch.baseline(await self.stats.keys_since(every))
+        except Exception:  # noqa: BLE001 - no baseline: keys working now are announced once
+            log.exception("could not read the keys active before the start")
+        while True:
+            await asyncio.sleep(every)
+            try:
+                running: dict[str, set[str]] = {}
+                for t in list(self.in_flight.values()):
+                    if time.time() - t.at <= IN_FLIGHT_MAX_S:
+                        running.setdefault(t.api_key, set()).add(t.model)
+                now = time.time()
+                started, stopped = watch.tick(running, now)
+                if not started and not stopped:
+                    continue
+                ram = await asyncio.to_thread(self.ram)
+                texts = [rn.started_text(k, r, watch, ram, every) for k, r in started.items()]
+                texts += [rn.stopped_text(k, r, watch, ram, every, now) for k, r in stopped.items()]
+                for text in texts:
+                    log.info("notice: %s", text.replace("\n", " | "))
+                    await rn.imessage(to, text)
+            except Exception:  # noqa: BLE001 - a bad tick must not end the loop
+                log.exception("key notices failed")
+
     def now(self) -> dict[str, Any]:
         """What the router is doing this moment, for the page's top bar: the Mac's power draw and
         memory bandwidth (its latest reading, every few seconds, loaded or not), requests running and
@@ -750,6 +793,12 @@ def app_for(router: Router, power_every: float = 5.0):
             return JSONResponse({"error": {"message": str(e)}}, status_code=400)
         return JSONResponse(out)
 
+    async def tasks(request: Request) -> Response:
+        """Per-model sums of the requests sent with `X-Task-Id`, for the tasks in `ids` (comma-separated):
+        {"tasks": {id: [{model, requests, errors, tokens_*, cost_total, *_ms, first_at, last_at}]}}."""
+        ids = [x for x in (request.query_params.get("ids") or "").split(",") if x.strip()]
+        return JSONResponse({"tasks": await router.stats.task_usage([x.strip() for x in ids[:500]])})
+
     async def model_list(_: Request) -> Response:
         seen = await router.stats.models_seen()
         names = [m.spec.name for m in router.models] + [m for m in seen if m.lower() not in router.by_name]
@@ -922,6 +971,9 @@ def app_for(router: Router, power_every: float = 5.0):
         if trace is not None:
             trace.bytes_in = received
             trace.api_key = api_key_of(request)
+            trace.task_id = (request.headers.get(TASK_HEADER) or "").strip()[:128] or None
+            if router.keywatch is not None:
+                router.keywatch.seen(trace.api_key, model.spec.name)
             router.in_flight[id(trace)] = trace
         if model.spec.split_inputs and request.method == "POST" and path.endswith("/embeddings"):
             parts = lmp.split_embeddings(content, model.spec.split_inputs)
@@ -1005,6 +1057,8 @@ def app_for(router: Router, power_every: float = 5.0):
         if power_every > 0:
             tasks.append(asyncio.create_task(router.sample(power_every)))
             tasks.append(asyncio.create_task(router.rate_loop(1.0)))
+        if router.keywatch is not None:
+            tasks.append(asyncio.create_task(router.notify_loop()))
         try:
             yield
         finally:
@@ -1022,6 +1076,7 @@ def app_for(router: Router, power_every: float = 5.0):
         Route("/api/models", model_list, methods=["GET"]),
         Route("/api/cards", cards, methods=["GET"]),
         Route("/api/logs", logs, methods=["GET"]),
+        Route("/api/tasks", tasks, methods=["GET"]),
         Route("/api/requests", requests_, methods=["GET"]),
         Route("/api/budgets", budgets, methods=["GET"]),
         Route("/api/prices", prices, methods=["GET"]),

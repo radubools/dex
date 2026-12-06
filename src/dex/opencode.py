@@ -446,7 +446,8 @@ def local_api_key(project: str | None) -> str:
     return f"{LOCAL_KEY_PREFIX}-{project}" if project else LOCAL_KEY_PREFIX
 
 
-def local_provider(entry: dict[str, Any], api_key: str = LOCAL_KEY_PREFIX) -> dict[str, Any]:
+def local_provider(entry: dict[str, Any], api_key: str = LOCAL_KEY_PREFIX,
+                   task_id: str | int | None = None) -> dict[str, Any]:
     """OpenCode's config for a local model's server: an OpenAI-compatible provider.
 
     `temperature: false` keeps OpenCode from sending one, so the server's own
@@ -456,12 +457,16 @@ def local_provider(entry: dict[str, Any], api_key: str = LOCAL_KEY_PREFIX) -> di
     every request's body (`local/<id>#<effort>`). Every request asks the model
     router (scripts/model_router.py) to wait up to LOCAL_CAPACITY_WAIT_S for room
     to load the model, rather than fail at once while other models hold the memory,
-    and carries `api_key` (see local_api_key), by which the router counts the run's project."""
+    and carries `api_key` (see local_api_key), by which the router counts the run's project, and
+    the task's id as `X-Task-Id`, which the router logs with the request (its /api/tasks sums them)."""
     images = bool(entry.get("images"))
+    headers = {"X-Capacity-Wait": f"{LOCAL_CAPACITY_WAIT_S:g}"}
+    if task_id is not None and str(task_id):
+        headers["X-Task-Id"] = str(task_id)
     budgets = local_budgets(entry)
     return {"npm": "@ai-sdk/openai-compatible", "name": "Local",
             "options": {"baseURL": str(entry["url"]).rstrip("/"), "apiKey": api_key,
-                        "headers": {"X-Capacity-Wait": f"{LOCAL_CAPACITY_WAIT_S:g}"}},
+                        "headers": headers},
             "models": {entry["id"]: {
                 "id": entry.get("served") or entry["id"], "name": entry.get("name") or entry["id"],
                 "tool_call": True, "reasoning": True, "temperature": False, "attachment": images,
@@ -635,10 +640,12 @@ class OpencodeClient:
     """
 
     def __init__(self, options: Any, *, notice: Callable[[str], None] | None = None,
-                 project: str | None = None) -> None:
+                 project: str | None = None, task_id: str | int | None = None) -> None:
         self.options = options
         #: The task's project, named by the key a local model is sent (local_api_key).
         self.project = project
+        #: The task, named to the model router on every local request (X-Task-Id).
+        self.task_id = task_id
         self.cwd = Path(options.cwd or ".")
         self.model = str(options.model)[len(PREFIX):] if is_oc(options.model) else str(options.model)
         self.effort = getattr(options, "effort", None)
@@ -723,7 +730,7 @@ class OpencodeClient:
             for name in self._bridge.servers}}}
         entry = _local(self.model) if is_local(self.model) else None
         if entry:
-            provider = local_provider(entry, local_api_key(self.project))
+            provider = local_provider(entry, local_api_key(self.project), self.task_id)
             if self._bridge.relay and self._bridge.port:
                 provider["options"]["baseURL"] = self._bridge.url("llm")
             config["provider"] = {"local": provider}

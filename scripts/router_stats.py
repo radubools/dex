@@ -41,6 +41,7 @@ import subprocess
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -112,6 +113,8 @@ ALTER TABLE requests ADD COLUMN IF NOT EXISTS net_in_mbs real;
 ALTER TABLE requests ADD COLUMN IF NOT EXISTS net_out_mbs real;
 ALTER TABLE requests ADD COLUMN IF NOT EXISTS api_key_id int REFERENCES api_keys (id);
 CREATE INDEX IF NOT EXISTS requests_api_key_at ON requests (api_key_id, at);
+ALTER TABLE requests ADD COLUMN IF NOT EXISTS task_id text;
+CREATE INDEX IF NOT EXISTS requests_task_id ON requests (task_id) WHERE task_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS requests_at ON requests (at);
 CREATE INDEX IF NOT EXISTS requests_model_at ON requests (model, at);
 CREATE TABLE IF NOT EXISTS rollups (
@@ -176,8 +179,11 @@ COLUMNS = (
     "budget_id", "budget_used_usd", "budget_pct", "model_budget_id", "model_budget_pct",
     "watts", "dram_gbs", "tflops", "gpu_util", "mem_used_gb", "error",
     "model_ram_gb", "model_ram_held_gb", "proxy_ram_gb", "proxy_ram_held_gb",
-    "bytes_in", "bytes_out", "net_in_mbs", "net_out_mbs", "api_key_id",
+    "bytes_in", "bytes_out", "net_in_mbs", "net_out_mbs", "api_key_id", "task_id",
 )
+#: What /api/tasks sums of a task's requests, per model.
+TASK_SUMS = ("tokens_in", "tokens_cached", "tokens_out", "tokens_reasoning", "prefill_tokens", "cost_total",
+             "total_ms", "network_ms", "wait_ms", "load_ms", "prefill_ms", "decode_ms")
 SUMS = ("requests", "errors", "loads", "tokens_in", "tokens_cached", "tokens_out", "tokens_reasoning",
         "prefill_tokens", "decode_tokens", "cost_input", "cost_cached", "cost_reasoning", "cost_output",
         "cost_total", "total_ms", "network_ms", "wait_ms", "load_ms", "prefill_ms", "decode_ms",
@@ -226,6 +232,8 @@ class Trace:
     bytes_out: int = 0
     #: The API key the client sent (Authorization: Bearer, or x-api-key): which client it is.
     api_key: str = "local"
+    #: The client's own name for the job the request belongs to (`X-Task-Id`), if it sent one.
+    task_id: str | None = None
     #: The Mac's network speed (its en* interfaces) in MB/s, sampled as the request ended.
     net_in_mbs: float | None = None
     net_out_mbs: float | None = None
@@ -684,7 +692,7 @@ class Stats:
             "model_ram_gb": t.model_ram_gb, "model_ram_held_gb": t.model_ram_held_gb,
             "proxy_ram_gb": t.proxy_ram_gb, "proxy_ram_held_gb": t.proxy_ram_held_gb,
             "bytes_in": t.bytes_in, "bytes_out": t.bytes_out if t.bytes_in is not None or t.bytes_out else None,
-            "net_in_mbs": t.net_in_mbs, "net_out_mbs": t.net_out_mbs,
+            "net_in_mbs": t.net_in_mbs, "net_out_mbs": t.net_out_mbs, "task_id": t.task_id,
         }
         self.buffer.append(row)
         self.version += 1
@@ -963,6 +971,60 @@ class Stats:
                 self._endpoints.update(r["endpoint"] for r in await self.pool.fetch("SELECT DISTINCT endpoint FROM requests"))
         return sorted(self._endpoints | {r["endpoint"] for r in self.buffer})
 
+    async def keys_since(self, seconds: float) -> dict[str, dict[str, int]]:
+        """The API keys that sent requests in the last `seconds`, each with its requests per model:
+        written or still buffered."""
+        out: dict[str, dict[str, int]] = {}
+        since = datetime.now().astimezone() - timedelta(seconds=seconds)
+        rows = []
+        if self.pool is not None:
+            rows = [dict(r) for r in await self.pool.fetch(
+                f"SELECT coalesce(k.name, '{DEFAULT_KEY}') AS api_key, r.model, count(*) AS n FROM requests r "
+                "LEFT JOIN api_keys k ON k.id = r.api_key_id WHERE r.at >= $1 GROUP BY 1, 2", since)]
+        rows += [{"api_key": r["api_key"], "model": r["model"], "n": 1} for r in self.buffer if r["at"] >= since]
+        for r in rows:
+            m = out.setdefault(r["api_key"], {})
+            m[r["model"]] = m.get(r["model"], 0) + r["n"]
+        return out
+
+    async def task_usage(self, task_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+        """Each task's requests summed per model: what a client that sends `X-Task-Id` reads back.
+        Rows still waiting to be written count too. A task with no requests is left out."""
+        sums = TASK_SUMS
+        out: dict[tuple[str, str], dict[str, Any]] = {}
+
+        def add(r: dict[str, Any]) -> None:
+            v = out.setdefault((r["task_id"], r["model"]), {
+                "model": r["model"], "requests": 0, "errors": 0, **dict.fromkeys(sums, 0),
+                "first_at": None, "last_at": None})
+            v["requests"] += r.get("requests", 1)
+            v["errors"] += r.get("errors", 0 if 200 <= r.get("status", 200) < 400 else 1)
+            for k in sums:
+                v[k] += r.get(k) or 0
+            for k, pick in (("first_at", min), ("last_at", max)):
+                at = r.get(k) or r.get("at")
+                v[k] = at if v[k] is None else pick(v[k], at)
+
+        ids = [t for t in dict.fromkeys(task_ids) if t]
+        if not ids:
+            return {}
+        if self.pool is not None:
+            cols = ", ".join(f"sum(coalesce({k}, 0)) AS {k}" for k in sums)
+            for r in await self.pool.fetch(
+                    f"SELECT task_id, model, count(*) AS requests, "
+                    f"count(*) FILTER (WHERE status < 200 OR status >= 400) AS errors, {cols}, "
+                    f"min(at) AS first_at, max(at) AS last_at FROM requests "
+                    f"WHERE task_id = ANY($1::text[]) GROUP BY task_id, model", ids):
+                add(dict(r))
+        for r in self.buffer:
+            if r.get("task_id") in ids:
+                add(r)
+        tasks: dict[str, list[dict[str, Any]]] = {}
+        for (task, _), v in sorted(out.items()):
+            v["first_at"], v["last_at"] = (v[k].astimezone().isoformat() for k in ("first_at", "last_at"))
+            tasks.setdefault(task, []).append({k: float(x) if isinstance(x, Decimal) else x for k, x in v.items()})
+        return tasks
+
     def budget_status(self) -> list[dict[str, Any]]:
         month = buckets(time.time())["month"]
         out = []
@@ -1130,7 +1192,7 @@ def rollup(rows: list[dict[str, Any]]) -> dict[tuple, dict[str, Any]]:
 
 #: Every logged request with its key's name (`api_key`), as rollup() takes them.
 REQUESTS_WITH_KEYS = (f"SELECT r.*, coalesce(k.name, '{DEFAULT_KEY}') AS api_key FROM requests r "
-                      "LEFT JOIN api_keys k ON k.id = r.api_key_id")
+                      "LEFT JOIN api_keys k ON k.id = r.api_key_id ORDER BY r.id")
 
 
 async def key_ids(c: Any, names: set[str], known: dict[str, int]) -> dict[str, int]:
