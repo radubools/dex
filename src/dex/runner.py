@@ -323,6 +323,8 @@ class TaskRunner:
         self._artifacts_before: dict[Path, int] = {}
         #: State writes still in flight (`set_state` persists in the background).
         self._writes: set[asyncio.Task[None]] = set()
+        #: The newest state write: each one waits for the one before it.
+        self._last_state_write: asyncio.Task[None] | None = None
 
     async def settled(self) -> None:
         """Wait until every state change so far is in the database.
@@ -352,8 +354,14 @@ class TaskRunner:
             extra.setdefault("model", self.task.model)
         self.emit("task_state", state=state.value, activity=self.task.activity, **extra)
         # Persisted in the background: a state change must not block the agent
-        # loop, but it must survive the process.
-        write = asyncio.create_task(self._persist_state(state, extra))
+        # loop, but it must survive the process. The writes are chained, each
+        # waiting for the one before it: run side by side they could land out of
+        # order, leaving the row "running" while the events said
+        # awaiting_input. The activity is taken now, with the state it goes with.
+        write = asyncio.create_task(
+            self._persist_state(state, extra, self.task.activity, self._last_state_write)
+        )
+        self._last_state_write = write
         self._writes.add(write)
         write.add_done_callback(self._writes.discard)
 
@@ -376,8 +384,17 @@ class TaskRunner:
         except Exception:
             log.exception("could not re-read the state of %s", self.task.id)
 
-    async def _persist_state(self, state: TaskState, extra: dict[str, Any]) -> None:
-        fields: dict[str, Any] = {"activity": self.task.activity}
+    async def _persist_state(
+        self,
+        state: TaskState,
+        extra: dict[str, Any],
+        activity: str | None = None,
+        after: asyncio.Task[None] | None = None,
+    ) -> None:
+        if after is not None:
+            # Only its finishing matters; it logs its own failures.
+            await asyncio.wait([after])
+        fields: dict[str, Any] = {"activity": activity}
         if state is TaskState.RUNNING and self.task.started_at:
             fields["started_at"] = self.task.started_at
         if state.terminal:

@@ -4,12 +4,32 @@ Enabled with `DEX_FAKE_AGENT=1`. It writes a real (small) package into the task
 directory and emits the same events a real run does — text, tool calls, a diff,
 a clarifying question, assets, a result — so every surface in the UI can be
 exercised offline. It is not a simulator: it always produces the same package.
+
+A brief can script the run instead (the QA skill's flows do), with a fenced
+`dex-fake` block holding a JSON list of steps, run in order:
+
+    ```dex-fake
+    [{"say": "hello"}, {"write": "notes.md", "body": "# hi"},
+     {"start_task": {"title": "Child", "slug": "qa-child", "brief": "..."}},
+     {"wait": true}, {"say": "children done"}]
+    ```
+
+Steps: `say`, `think`, `write` (+ `body`), `tool` (+ `output`), `sleep`
+(seconds), `ask` (+ `options`; parks awaiting input), `approval` (asks unless
+auto-approve is on; `deny` makes the run say so), `notes` (takes the notes sent
+to the running task and says them), `start_task` (the real `start_task`: a
+child in this project, which this task then depends on), `wait` (ends the turn:
+blocked until what it depends on is done, then resumed at the next step), and
+`fail` (+ message). A run with no `fail` ends with a result. Steps already run
+are not run again when a blocked task is woken (`.fake-progress` in its
+directory).
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
 import time
 import uuid
@@ -20,6 +40,20 @@ from .models import TaskState
 from .runner import TaskRunner
 
 
+_SCRIPT = re.compile(r"```dex-fake\s*\n(.*?)\n```", re.S)
+
+
+def scripted_steps(problem: str) -> list[dict[str, Any]] | None:
+    """The `dex-fake` steps a brief carries, or None for the default script."""
+    m = _SCRIPT.search(problem)
+    if not m:
+        return None
+    steps = json.loads(m.group(1))
+    if not isinstance(steps, list) or not all(isinstance(x, dict) for x in steps):
+        raise ValueError("a dex-fake block holds a JSON list of step objects")
+    return steps
+
+
 class FakeTaskRunner(TaskRunner):
     """Replays a fixed script, reusing the real runner's event plumbing."""
 
@@ -27,13 +61,25 @@ class FakeTaskRunner(TaskRunner):
         self.task.started_at = time.time()
         self.task_dir.mkdir(parents=True, exist_ok=True)
         self.task.activity = "starting"
+        # Like the real runner's conversation: notes typed while it runs are held for it.
+        self.task.inbox = asyncio.Queue()
         self.set_state(TaskState.RUNNING)
 
         try:
-            await self._script()
+            steps = scripted_steps(self.task.problem or "")
+            if steps is None:
+                await self._script()
+            elif await self._scripted(steps) == "blocked":
+                return
         except asyncio.CancelledError:
             self.task.finished_at = time.time()
-            self.set_state(TaskState.CANCELLED)
+            self.task.activity = None
+            # As the real runner: dex making room (or shutting down) is a pause it
+            # will undo, a person pressing Stop is a cancellation.
+            if self.task.archived:
+                self.set_state(TaskState.ARCHIVED)
+            else:
+                self.set_state(TaskState.PAUSED if self.task.preempted else TaskState.CANCELLED)
             raise
         except Exception as exc:
             self._fail(f"{type(exc).__name__}: {exc}")
@@ -42,6 +88,7 @@ class FakeTaskRunner(TaskRunner):
             self.task.activity = None
             self.set_state(TaskState.SUCCEEDED)
         finally:
+            self.task.inbox = None
             for future in list(self.task.pending.values()):
                 if not future.done():
                     future.cancel()
@@ -81,6 +128,79 @@ class FakeTaskRunner(TaskRunner):
             self.emit("thinking_delta", id=block, delta=text[i : i + chunk])
             await asyncio.sleep(0.03)
         self.emit("block_end", id=block)
+
+    # ------------------------------------------------------------ scripted runs
+
+    async def _scripted(self, steps: list[dict[str, Any]]) -> str | None:
+        """Run a brief's `dex-fake` steps from where the last turn stopped. Returns
+        "blocked" when a `wait` parked the task on unfinished work."""
+        progress = self.task_dir / ".fake-progress"
+        start = int(progress.read_text() or 0) if progress.exists() else 0
+        for i in range(start, len(steps)):
+            step = steps[i]
+            if "say" in step:
+                await self._say(str(step["say"]))
+            elif "think" in step:
+                await self._think(str(step["think"]))
+            elif "write" in step:
+                await self._write(str(step["write"]), str(step.get("body", "")))
+            elif "tool" in step:
+                await self._tool(str(step["tool"]), str(step.get("title", step["tool"])),
+                                 str(step.get("output", "ok")), float(step.get("seconds", 0.3)))
+            elif "sleep" in step:
+                await asyncio.sleep(float(step["sleep"]))
+            elif "ask" in step:
+                qid = uuid.uuid4().hex[:12]
+                self.emit("question", id=qid, question=str(step["ask"]), options=list(step.get("options") or []))
+                answer = await self._park(qid, "waiting on a clarifying question")
+                self.emit("question_answered", id=qid, answer=answer)
+                await self._say(f"Answer: {answer}")
+            elif "approval" in step:
+                aid = uuid.uuid4().hex[:12]
+                title = str(step["approval"]) if isinstance(step["approval"], str) else "Run a command"
+                if await self.settings.auto_approve():
+                    self.emit("approval", id=aid, tool="Bash", title=title, input={}, auto=True)
+                    self.emit("approval_resolved", id=aid, decision="allow", auto=True)
+                else:
+                    self.emit("approval", id=aid, tool="Bash", title=title, input={})
+                    decision = await self._park(aid, "waiting on approval for Bash", approval=True)
+                    self.emit("approval_resolved", id=aid, decision=str(decision))
+                    await self._say(f"Approval: {decision}")
+            elif "notes" in step:
+                # Messages handed to the run live (TaskManager.say), as _converse takes
+                # them, then any follow-up notes queued for it.
+                live: list[str] = []
+                while self.task.inbox is not None and not self.task.inbox.empty():
+                    live.append(self.task.inbox.get_nowait())
+                if live:
+                    self.emit("task_message_delivered", count=len(live), startedTaskId=self.task.id)
+                notes = live + await self.take_notes()
+                await self._say("Notes: " + (" | ".join(notes) if notes else "none"))
+            elif "start_task" in step:
+                spec = dict(step["start_task"])
+                if self.graph is None:
+                    raise RuntimeError("start_task needs the task graph")
+                child = await self.graph.spawn(
+                    self.task, title=str(spec.get("title") or "Child"), brief=str(spec.get("brief") or ""),
+                    thread=str(spec.get("thread") or ""), skill=str(spec.get("skill") or ""),
+                    slug=spec.get("slug") or None)
+                self.emit("text", text=f"Started the task “{child.title}” ({child.slug}); this task now depends on it.")
+            elif "wait" in step:
+                progress.write_text(str(i + 1))
+                if waiting := await self._unfinished_dependencies():
+                    self.task.state = TaskState.BLOCKED
+                    self.task.activity = f"waiting on {len(waiting)} task{'s' if len(waiting) != 1 else ''}"
+                    await self.graph.park(self.task, waiting)
+                    self.emit("task_state", state=TaskState.BLOCKED.value, activity=self.task.activity,
+                              waitingOn=list(waiting), wrote=False)
+                    return "blocked"
+            elif "fail" in step:
+                raise RuntimeError(str(step["fail"]))
+            progress.write_text(str(i + 1))
+        self.emit("result", ok=True, turns=len(steps), costUsd=0.0,
+                  durationMs=int((time.time() - (self.task.started_at or time.time())) * 1000),
+                  summary=str(steps[-1].get("summary", "Scripted run finished.")) if steps else "Nothing to do.")
+        return None
 
     async def _script(self) -> None:
         await self._think(

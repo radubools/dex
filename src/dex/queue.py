@@ -41,7 +41,7 @@ STALE_AFTER_S = 90
 #: A restart is usually someone changing something, and the moment after one is
 #: when a mistake is cheapest to catch: it leaves room to pause, archive, or
 #: stop the server again before a hundred agents pick up where they left off.
-STARTUP_GRACE_S = 30.0
+STARTUP_GRACE_S = float(os.environ.get("DEX_STARTUP_GRACE_S", "30"))  # QA servers set 0
 
 #: How often an idle worker re-reads the limit.
 LIMIT_POLL_S = 2.0
@@ -978,7 +978,9 @@ class TaskManager:
         if self.config.fake_agent:
             from .fake_agent import FakeTaskRunner
 
-            return FakeTaskRunner(task, self.config, self.bus, self.tasks, self.settings)
+            fake = FakeTaskRunner(task, self.config, self.bus, self.tasks, self.settings)
+            fake.graph = self.graph  # a scripted run's start_task and wait use it
+            return fake
         runner = TaskRunner(task, self.config, self.bus, self.tasks, self.settings)
         runner.surveyed = self.surveyed
         runner.on_limit_reading = self.usage_recheck
