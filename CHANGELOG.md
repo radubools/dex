@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-07
 
+- LLM Proxy page: a chart series that is zero (or has no reading) in every bar of the window is left out of the chart, its legend and its tooltip, in every Metrics chart (colours stay as they were); a bar chart left with nothing says "nothing in this period". The tooltips of Models, API keys and Requests no longer add a Total, which only repeated the Requests line (Cost, Tokens and Network traffic keep theirs). The router reads the page on each load, so no restart is needed.
+  Files: `scripts/router_ui.html`
+
 - LLM Proxy page: the first two Metrics charts are now Models and API keys, stacked bars of each bar's requests per model and per API key (the busiest nine, then "Other"); the rest follow as before. `/api/series` rows carry `by_model` and `by_key` (requests per model of the chosen keys, and per key of the chosen models, within the chosen statuses), read from the existing rollups, so no backfill. On the other instance: pull and restart the model router.
   Files: `scripts/router_stats.py`, `scripts/router_ui.html`, `tests/test_router_stats.py`
 

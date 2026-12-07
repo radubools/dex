@@ -780,9 +780,17 @@ function axes(rows, level, fmt, top, ticks) {
   return { s, y, iw, ih }
 }
 
+// Stacks that add up to the bar's requests: their tooltip leaves out the Total, which would only
+// repeat the Requests line under it.
+const COUNTS_REQUESTS = new Set(['Models', 'API keys', 'Requests'])
+
+// A series that is zero (or has no reading) in every bar of the window is left out of the chart,
+// its legend and its tooltip. Colours are given first, so a series keeps its colour either way.
+const seen = (rows) => (s) => rows.some((r) => { const v = val(r, s.of); return v != null && v !== 0 && !Number.isNaN(v) })
+
 function bars(parent, rows, level, title, note, fmt, parts, overlay = []) {
-  const series = parts.map(([name, of, color], i) => ({ name, of, color: color || COLORS[i % COLORS.length] }))
-  const over = overlay.map(([name, of]) => ({ name, of, color: '#e7e9ee' }))
+  const series = parts.map(([name, of, color], i) => ({ name, of, color: color || COLORS[i % COLORS.length] })).filter(seen(rows))
+  const over = overlay.map(([name, of]) => ({ name, of, color: '#e7e9ee' })).filter(seen(rows))
   const el = card(parent, title, note, [...series, ...over])
   const totals = rows.map((r) => series.reduce((a, s) => a + (val(r, s.of) || 0), 0))
   const { top, ticks } = scale(Math.max(0, ...totals, ...rows.map((r) => Math.max(0, ...over.map((o) => val(r, o.of) || 0)))))
@@ -803,12 +811,13 @@ function bars(parent, rows, level, title, note, fmt, parts, overlay = []) {
       if (v > 0) body += `<line x1="${x}" x2="${x + w}" y1="${y(v)}" y2="${y(v)}" stroke="${o.color}" stroke-width="2"/>`
     }
   })
+  if (!series.length && !over.length) body += `<text x="${W / 2}" y="${H / 2}" text-anchor="middle">nothing in this period</text>`
   el.insertAdjacentHTML('beforeend', `<svg viewBox="0 0 ${W} ${H}">${grid}${body}</svg>`)
-  hover(el.querySelector('svg'), rows, level, [...series, ...over], fmt, true)
+  hover(el.querySelector('svg'), rows, level, [...series, ...over], fmt, !COUNTS_REQUESTS.has(title))
 }
 
 function lines(parent, rows, level, title, note, fmt, parts) {
-  const series = parts.map(([name, of, color], i) => ({ name, of, color: color || COLORS[i % COLORS.length] }))
+  const series = parts.map(([name, of, color], i) => ({ name, of, color: color || COLORS[i % COLORS.length] })).filter(seen(rows))
   const el = card(parent, title, note, series)
   const vals = rows.flatMap((r) => series.map((s) => val(r, s.of))).filter((v) => v != null && r0(v))
   const { top, ticks } = scale(Math.max(0, ...vals))
