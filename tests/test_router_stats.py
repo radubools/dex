@@ -716,3 +716,41 @@ def test_each_request_points_at_its_key_in_api_keys(stats_db) -> None:
     assert keys == [("benchmark", 2), ("local", 1)] and n_keys == 2
     assert by_key == {"*": 3, "benchmark": 2, "local": 1}         # rebuilt from the requests' keys
 
+
+
+def test_a_series_splits_each_bucket_by_model_and_by_key() -> None:
+    """The Metrics page's Models and API keys charts: requests per model (of the chosen keys)
+    and per key (of the chosen models), in each bucket."""
+    s = rs.Stats(None, budgets=[{"name": "global", "usd": 1000}])
+    now = time.time()
+    for model, key in (("A", "a"), ("A", "a"), ("A", "b"), ("B", "b")):
+        s.finish(trace(at=now, model=model, api_key=key))
+    s.finish(trace(at=now - 3 * 3600, model="B", api_key="a"))
+
+    async def go():
+        return (await s.series("hour", None, 6), await s.series("hour", ["A"], 6),
+                await s.series("hour", None, 6, api_key=["b"]))
+    every, only_a, key_b = asyncio.run(go())
+    assert every["rows"][-1]["by_model"] == {"A": 3, "B": 1}
+    assert every["rows"][-1]["by_key"] == {"a": 2, "b": 2}
+    assert every["rows"][-4]["by_model"] == {"B": 1} and every["rows"][-4]["by_key"] == {"a": 1}
+    assert every["rows"][0]["by_model"] == {} and every["rows"][0]["by_key"] == {}
+    assert only_a["rows"][-1]["by_model"] == {"A": 3} and only_a["rows"][-1]["by_key"] == {"a": 2, "b": 1}
+    assert key_b["rows"][-1]["by_model"] == {"A": 1, "B": 1} and key_b["rows"][-1]["by_key"] == {"b": 2}
+
+
+def test_the_model_and_key_split_reads_the_same_from_postgres(stats_db) -> None:
+    async def go():
+        s = rs.Stats(stats_db, budgets=[{"name": "global", "usd": 1000}], flush_s=3600, read_prices=lambda: {})
+        await s.start()
+        now = time.time()
+        for model, key in (("A", "a"), ("A", "a"), ("A", "b"), ("B", "b")):
+            s.finish(trace(at=now, model=model, api_key=key))
+        try:
+            return (await s.series("hour", None, 2), await s.series("hour", ["A", "B"], 2, api_key=["a"]))
+        finally:
+            await s.stop()
+    every, chosen = asyncio.run(go())
+    assert every["rows"][-1]["by_model"] == {"A": 3, "B": 1}
+    assert every["rows"][-1]["by_key"] == {"a": 2, "b": 2}
+    assert chosen["rows"][-1]["by_model"] == {"A": 2} and chosen["rows"][-1]["by_key"] == {"a": 2}

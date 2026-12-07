@@ -677,6 +677,8 @@ function render(data) {
   const charts = $('charts')
   charts.innerHTML = ''
   const lvl = data.level
+  bars(charts, rows, lvl, 'Models', state.apiKeys.length ? 'Requests from each model, for the chosen API keys' : 'Requests from each model', count, splitParts(rows, 'by_model'))
+  bars(charts, rows, lvl, 'API keys', state.models.length ? 'Requests from each API key, to the chosen models' : 'Requests from each API key', count, splitParts(rows, 'by_key'))
   bars(charts, rows, lvl, 'Cost', 'At the model\'s list price', money, [
     ['Input', 'cost_input'], ['Cached', 'cost_cached'], ['Output', 'cost_output'], ['Reasoning', 'cost_reasoning']])
   bars(charts, rows, lvl, 'Tokens', 'In (uncached and cached) and out (reasoning apart)', count, [
@@ -706,6 +708,22 @@ function render(data) {
   }
 }
 
+// The stacks of the Models and API keys charts, from each bar's `by_model` / `by_key` counts: the
+// busiest first (bottom of each bar), up to nine, then the rest together as "Other".
+const SPLIT_MAX = 9
+function splitParts(rows, field) {
+  const totals = {}
+  for (const r of rows) for (const [name, n] of Object.entries(r[field] || {})) totals[name] = (totals[name] || 0) + n
+  const names = Object.keys(totals).sort((a, b) => totals[b] - totals[a] || a.localeCompare(b))
+  const shown = names.length > SPLIT_MAX + 1 ? names.slice(0, SPLIT_MAX) : names
+  const parts = shown.map((name) => [escapeHtml(name), (r) => (r[field] || {})[name] || 0])
+  if (shown.length < names.length) {
+    const rest = names.slice(SPLIT_MAX)
+    parts.push(['Other', (r) => rest.reduce((a, name) => a + ((r[field] || {})[name] || 0), 0), '#94a3b8'])
+  }
+  return parts
+}
+
 function budgetFor(data) {
   if (state.apiKeys.length || state.statuses.length) return null  // budgets are for every request together
   const list = data.budgets || []
@@ -722,7 +740,7 @@ const val = (r, of) => typeof of === 'function' ? of(r) : r[of]
 
 // An emoji before each chart's title, so the charts can be told apart at a glance.
 const CHART_ICONS = {
-  'Cost': '💰', 'Tokens': '🔤', 'Requests': '📨', 'Requests with errors': '⚠️', 'Time per request': '⏱️',
+  'Models': '🤖', 'API keys': '🔑', 'Cost': '💰', 'Tokens': '🔤', 'Requests': '📨', 'Requests with errors': '⚠️', 'Time per request': '⏱️',
   'Speed': '🚀', 'Power': '🔌', 'RAM': '🧠', 'Memory bandwidth': '🛣️', 'GPU': '🖥️',
   'Network traffic': '📦', 'Network speed': '🌐', 'Concurrency': '🔀', 'Budget used': '🎯',
 }

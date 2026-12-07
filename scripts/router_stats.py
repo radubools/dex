@@ -902,6 +902,7 @@ class Stats:
         by_bucket: dict[float, list[dict[str, Any]]] = {}
         for r in found:
             by_bucket.setdefault(r["bucket"].timestamp(), []).append(r)
+        split = await self._split(level, window, names, keys, sts)
         if len(names) == 1 and keys == [ALL] and sts == [ALL]:   # budgets are for every request together
             budget = next((b for b in self.budgets.values()
                            if (b.get("model") or ALL) == names[0]), None)
@@ -928,11 +929,39 @@ class Stats:
                     sum(p.get("ram_gb_sum") or 0 for p in ps) / n
                     for ps in per_model.values() if (n := sum(p.get("ram_n") or 0 for p in ps)))
                 total["ram_n"] = 1 if total["ram_gb_sum"] else 0
-            rows.append(derive(total, budget if level == "month" else None))
+            row = derive(total, budget if level == "month" else None)
+            row["by_model"], row["by_key"] = split.get(start.timestamp(), ({}, {}))
+            rows.append(row)
         return {"level": level, "models": names, "api_key": ",".join(keys), "api_keys": keys,
                 "statuses": [] if sts == [ALL] else sts, "count": count, "offset": offset,
                 "earliest": earliest.astimezone().isoformat() if earliest else None,
                 "older": bool(earliest and earliest < window[0]), "rows": rows}
+
+    async def _split(self, level: str, window: list[datetime], names: list[str], keys: list[str],
+                     sts: list[str]) -> dict[float, tuple[dict[str, int], dict[str, int]]]:
+        """Requests per bucket by model (of the chosen keys) and by API key (of the chosen models),
+        both within the chosen statuses: {bucket ts: ({model: n}, {key: n})}, for the Metrics page's
+        Models and API keys charts. No model chosen means every model apart; no key, every key."""
+        every_model, every_key = names == [ALL], keys == [ALL]
+        if self.pool is None:
+            cand = [v for (lvl, _, m, k, st), v in rollup(self.buffer).items()
+                    if lvl == level and window[0] <= v["bucket"] <= window[-1] and st in sts]
+        else:
+            cand = [dict(r) for r in await self.pool.fetch(
+                "SELECT bucket, model, api_key, requests FROM rollups WHERE level = $1 AND bucket >= $2 "
+                "AND bucket <= $3 AND status = ANY($4::text[]) AND ("
+                "(model <> '*' AND ($5 OR model = ANY($6::text[])) AND api_key = ANY($7::text[])) OR "
+                "(api_key <> '*' AND model = ANY($6::text[]) AND ($8 OR api_key = ANY($7::text[]))))",
+                level, window[0], window[-1], sts, every_model, names, keys, every_key)]
+        out: dict[float, tuple[dict[str, int], dict[str, int]]] = {}
+        for r in cand:
+            m, k, n = r["model"], r["api_key"], r["requests"] or 0
+            by_model, by_key = out.setdefault(r["bucket"].timestamp(), ({}, {}))
+            if m != ALL and (every_model or m in names) and k in keys:
+                by_model[m] = by_model.get(m, 0) + n
+            if k != ALL and m in names and (every_key or k in keys):
+                by_key[k] = by_key.get(k, 0) + n
+        return out
 
     async def models_seen(self) -> list[str]:
         if self.pool is None:
