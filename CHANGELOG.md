@@ -4,6 +4,11 @@ Changes to dex itself, newest first: one line per feature or change, then the
 files it touched. No line numbers or code. This is the list for porting the same
 changes to destiny, the other dex instance.
 
+## 2026-12-07
+
+- TestFlight is mandatory after every asset change in the game projects. New testflight skill version 6da477 (from abec04): "When to deploy" now says a task that changes a game's assets deploys that game as its last step, unasked (dex project → game: romans → romans, ml → model-workshop, games → many-builders; not when it changed no assets, its packages failed, it is a test, or subtasks made the assets). `deploy()` holds one lock per machine (`~/games/native/build/.testflight/deploy.lock`) so concurrent deploys queue, and a pull that only refused invalid packages no longer fails the deploy: the report's new `skipped` lists them. The guides of romans, ml and games gained a "TestFlight: mandatory after every asset change" section (and a Done bullet in romans and ml). Projects ml and games moved to the current versions of game-characters, game-e2e, game-environment, game-mesh, game-story and game-voice (games also game-landmarks), and turned on the game skills they lacked (ml: game-landmarks; games: game-catalog, game-reading), so all three run every game skill at its current version. On the other instance: copy `skills/testflight/6da477/`, enable it (and the current game skill versions) on the three projects, and add the same guide section.
+  Files: `skills/testflight/6da477/`, `assets/romans/AGENTS.md`, `assets/ml/AGENTS.md`, `assets/games/AGENTS.md`
+
 ## 2026-12-06
 
 - Fixed: a remote task's graph (the Subtasks tab and the games' task map) kept the states from the last time it was written once the root and every task under it had finished, because the bridge stopped mirroring a finished family before writing its final graph. It now stops only after writing a graph in which every task is finished (`remote_tasks.graph_settled`). No backfill: the new column starts false, so the bridge rewrites every graph once on its own. On the other instance: pull and let dex restart.

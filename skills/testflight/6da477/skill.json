@@ -1,0 +1,10 @@
+{
+  "name": "testflight",
+  "description": "Deploy a game to TestFlight (utils.testflight): pull its dex assets into the game, build its native web payload, regenerate the Xcode project, then archive, export and upload it from the logged-in GUI session.",
+  "version": "6da477",
+  "updated": 1796630452.5400379,
+  "requires": [
+    "pytest"
+  ],
+  "thread": "Releases"
+}
