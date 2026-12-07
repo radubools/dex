@@ -1477,7 +1477,7 @@ class RemoteBridge:
 
     async def mirror_all(self) -> None:
         rows = await self.db.pool.fetch(
-            """SELECT task_id, project, last_seq, last_state, files, done, kind, graph_hash
+            """SELECT task_id, project, last_seq, last_state, files, done, kind, graph_hash, graph_settled
                  FROM remote_tasks ORDER BY created_at DESC"""
         )
         for row in rows:
@@ -1513,8 +1513,10 @@ class RemoteBridge:
         )
         subtasks = await self.db.pool.fetch(
             "SELECT task_id, last_seq, last_state, files, done FROM remote_subtasks WHERE root_id = $1", root)
-        # Finished, and so is everything under it: nothing more can change.
-        if done and all(r["done"] for r in subtasks) and row.get("graph_hash"):
+        # Finished, and so is everything under it, and the graph says so (the
+        # root's own last state often lands in the pass that finishes it):
+        # nothing more can change.
+        if done and all(r["done"] for r in subtasks) and row.get("graph_settled"):
             return
         await self.mirror_graph(row, chain)
         for sub in await self.db.pool.fetch(
@@ -1715,7 +1717,12 @@ class RemoteBridge:
         digest = hashlib.sha256(json.dumps(
             [[{k: v for k, v in n.items() if k != "activity"} for n in out_nodes], edges, chains],
             sort_keys=True, default=str).encode()).hexdigest()[:32]
+        settled = all(n["state"] in TERMINAL for n in out_nodes)
         if digest == row.get("graph_hash"):
+            if settled != bool(row.get("graph_settled")):
+                await self.db.pool.execute(
+                    "UPDATE remote_tasks SET graph_settled = $2 WHERE task_id = $1", root, settled)
+                row["graph_settled"] = settled
             return
 
         known = {r["task_id"] for r in await self.db.pool.fetch(
@@ -1742,8 +1749,10 @@ class RemoteBridge:
                                          {"graph": graph, "subtasks": chains, "updatedAt": stamp},
                                          ["graph", "subtasks", "updatedAt"]))
         await self.google.commit(writes)
-        await self.db.pool.execute("UPDATE remote_tasks SET graph_hash = $2 WHERE task_id = $1", root, digest)
+        await self.db.pool.execute(
+            "UPDATE remote_tasks SET graph_hash = $2, graph_settled = $3 WHERE task_id = $1", root, digest, settled)
         row["graph_hash"] = digest
+        row["graph_settled"] = settled
 
     async def sync_files(self, project: str, base: str, latest_id: str,
                          row: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]:

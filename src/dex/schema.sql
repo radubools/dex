@@ -396,6 +396,9 @@ CREATE TABLE IF NOT EXISTS remote_tasks (
 ALTER TABLE remote_tasks ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'task';
 -- What the root's graph last looked like on Firestore, so it is written only when it changes.
 ALTER TABLE remote_tasks ADD COLUMN IF NOT EXISTS graph_hash TEXT;
+-- The graph last written had every task in it finished: nothing in it can
+-- change until a task is continued (which un-finishes the root).
+ALTER TABLE remote_tasks ADD COLUMN IF NOT EXISTS graph_settled BOOLEAN NOT NULL DEFAULT false;
 
 -- The tasks under a remote task (what it started, at any depth), each mirrored
 -- like the root under projects/<p>/tasks/<root>/subtasks/<chain>. `task_id` is

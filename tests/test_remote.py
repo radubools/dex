@@ -692,6 +692,25 @@ async def test_the_tasks_under_a_remote_task_are_mirrored_as_a_graph(bridge, db)
     assert sum(1 for c in google.commits for w in c if "graph" in (w["mask"] or [])) == before
 
 
+async def test_the_graph_shows_the_final_states_once_everything_finished(bridge, db):
+    made, google, manager, _ = bridge
+    root, child, child2, grand, _ = await _family(made, google, manager, db)
+    await made.mirror_all()
+    ids = [root, child.id, child2.id, grand.id]
+    # Everything finishes between two passes, the root last: the pass that sees
+    # the root finished still writes its final state into the graph.
+    await db.pool.execute("UPDATE tasks SET state = 'succeeded' WHERE id = ANY($1::text[])", ids)
+    for _ in range(3):
+        await made.mirror_all()
+    nodes = {n["id"]: n["state"] for n in google.docs[f"projects/ml/tasks/{root}"]["graph"]["nodes"]}
+    assert nodes == {i: "succeeded" for i in ids}
+    assert await db.pool.fetchval("SELECT graph_settled FROM remote_tasks WHERE task_id = $1", root) is True
+    # Settled: further passes write nothing.
+    before = len(google.commits)
+    await made.mirror_all()
+    assert len(google.commits) == before
+
+
 async def test_answers_follow_ups_and_stops_reach_a_subtask(bridge, db):
     made, google, manager, _ = bridge
     root, child, child2, grand, stranger = await _family(made, google, manager, db)

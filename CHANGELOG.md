@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-06
 
+- Fixed: a remote task's graph (the Subtasks tab and the games' task map) kept the states from the last time it was written once the root and every task under it had finished, because the bridge stopped mirroring a finished family before writing its final graph. It now stops only after writing a graph in which every task is finished (`remote_tasks.graph_settled`). No backfill: the new column starts false, so the bridge rewrites every graph once on its own. On the other instance: pull and let dex restart.
+  Files: `src/dex/remote.py`, `src/dex/schema.sql`, `tests/test_remote.py`
+
 - Fixed: the dex-remote bridge pulled new requests only between mirror passes, so a long pass (the first backfill of every subtask's events after the graph change) held up new tasks and game chats for many minutes. Mirroring now runs as its own background pass beside the 15 s poll (one pass at a time, newest remote tasks first), and stopping the bridge stops it too.
   Files: `src/dex/remote.py`, `tests/test_remote.py`
 
