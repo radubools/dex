@@ -1,0 +1,48 @@
+## `qa`
+
+dex's end-to-end QA: flows that drive a real dex server, each recorded as a result.
+
+- `PSQL_DIR` — constant
+- `PORTS` — constant
+- `FORBIDDEN_DBS` — constant
+- `FORBIDDEN_PORTS` — constant
+- `dex_root() -> Path` — The dex checkout whose server the flows run: DEX_QA_ROOT, else the one this Python
+- `dex_python() -> str` — 
+- `commit() -> str` — 
+- `free_port(preferred: int | None=None) -> int` — A port in 4400-4499 nothing listens on (never 4317/4318).
+- `psql(sql: str, db: str='postgres') -> None` — 
+- `fresh_database(name: str) -> str` — Drop and create `name` (a QA database: never dex's own).
+- `web_dist() -> Path` — dex's web app, built once per source state into a cache, for the browser group.
+- `node_modules() -> Path` — dex's node_modules: the checkout's own, else (a git worktree has none) the main checkout's.
+- `class Server` — One QA dex: started by `start`, stopped (by its own PID) by `stop`.
+- `TERMINAL` — constant
+- `class Dex` — A thin client for the flows: JSON in and out, every error an AssertionError.
+- `script(*steps: dict) -> str` — A brief the fake agent performs step by step (dex-fake block).
+- `check(cond: Any, message: str) -> None` — 
+- `class Flow` — 
+- `flow(group: str, title: str) -> Callable` — 
+- `health_and_settings(d: Dex) -> str` — 
+- `projects_and_threads(d: Dex) -> str` — 
+- `chat_plan_confirm(d: Dex) -> str` — 
+- `question_and_answer(d: Dex) -> str` — 
+- `state_writes_in_order(d: Dex) -> str` — A run that asks at once changes state twice within milliseconds (running, then
+- `approvals(d: Dex) -> str` — 
+- `note_to_running_task(d: Dex) -> str` — 
+- `cancel_resume_rerun(d: Dex) -> str` — 
+- `event_log(d: Dex) -> str` — 
+- `subtasks_block_and_wake(d: Dex) -> str` — 
+- `failed_subtask(d: Dex) -> str` — 
+- `subtree_pause_resume(d: Dex) -> str` — 
+- `prioritize(d: Dex) -> str` — 
+- `concurrency_ceiling(d: Dex) -> str` — 
+- `restart_mid_run(d: Dex) -> str` — 
+- `packages(d: Dex) -> str` — 
+- `live_stream(d: Dex) -> str` — 
+- `BROWSER_FLOWS` — constant
+- `run_browser(d: Dex) -> list[dict]` — Run qa_browser.mjs against this server; one result per browser flow.
+- `GROUPS` — constant
+- `settle(d: Dex) -> None` — Between flows: stop whatever a flow left unfinished and restore the defaults, so
+- `run_group(group: str, only: list[str] | None=None) -> dict` — Start a QA dex for `group`, run its flows, stop it. Returns the group's results.
+- `report(paths: list[Path]) -> dict` — Aggregate group files (or directories of them) into one result list with the pass rate.
+- `markdown(rep: dict) -> str` — 
+- `main(argv: list[str] | None=None) -> int` — 

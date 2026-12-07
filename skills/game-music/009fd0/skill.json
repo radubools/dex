@@ -1,0 +1,12 @@
+{
+  "name": "game-music",
+  "description": "Game music: background tracks from Google's Lyria (Gemini API) cut into seamless loops (utils.lyria, one per story: theme-<story>), or procedural seeded music composed by code with calm/tension/combat stems and stingers (utils.compose), packaged as kind \"music\" assets. Requires game-sfx.",
+  "version": "009fd0",
+  "updated": 1796610897.862436,
+  "requires": [
+    "numpy",
+    "pytest",
+    "scipy"
+  ],
+  "thread": "Music"
+}

@@ -1,0 +1,11 @@
+{
+  "name": "qa",
+  "description": "dex's end-to-end QA suite (utils.qa): throwaway dex servers with the fake agent, core flows over the API and the web app in a browser, an opt-in real-model group at minimal cost, replay by tag, flow id or past failures, results aggregated with the pass rate and a comment per flow.",
+  "version": "e899a7",
+  "updated": 1796614186.906469,
+  "requires": [
+    "dex",
+    "httpx"
+  ],
+  "thread": "QA runs"
+}

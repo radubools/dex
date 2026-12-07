@@ -1,0 +1,11 @@
+{
+  "name": "qa",
+  "description": "dex's end-to-end QA suite (utils.qa): throwaway dex servers with the fake agent, core flows over the API and the web app in a browser, results aggregated with the pass rate and a comment per flow.",
+  "version": "d43fb2",
+  "updated": 1796613628.453022,
+  "requires": [
+    "dex",
+    "httpx"
+  ],
+  "thread": "QA runs"
+}
