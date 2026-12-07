@@ -14,6 +14,9 @@ import react from '@vitejs/plugin-react'
 // web/src/components so the two never drift: `dexViewers` points their
 // `../api` and `../assetChanges` at src/app/viewers/, which answer from the
 // bucket, and builds their stylesheet out of dex's (`virtual:dex-viewer-css`).
+// A task's Subtasks tab draws its graph with dex's FamilyGraph the same way
+// (components/FamilyGraph.tsx, which needs no server); its rules join the
+// viewers' stylesheet.
 
 const here = dirname(fileURLToPath(import.meta.url))
 const web = resolve(here, '../../web/src')
@@ -27,7 +30,7 @@ const SHIMS: Record<string, string> = {
   [join(web, 'assetChanges')]: join(viewers, 'assetChanges.ts'),
 }
 
-/** The source of Viewer.tsx and every component it imports, transitively. */
+/** The source of Viewer.tsx and FamilyGraph.tsx and every component they import, transitively. */
 function viewerSources(): string[] {
   const seen = new Map<string, string>()
   const visit = (file: string) => {
@@ -44,6 +47,7 @@ function viewerSources(): string[] {
     }
   }
   visit(join(web, 'components', 'Viewer.tsx'))
+  visit(join(web, 'components', 'FamilyGraph.tsx'))
   return [...seen.values()]
 }
 

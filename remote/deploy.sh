@@ -34,6 +34,18 @@ if ! terraform state list 2>/dev/null | grep -q '^google_firebase_project.this$'
   terraform import -input=false -var "project_id=${project}" google_firebase_project.this "projects/${project}" \
     >/dev/null 2>&1 || echo "Firebase is not on ${project} yet: see remote/README.md, First deploy." >&2
 fi
+# A native game's Apple app registered before it was in Terraform (or by hand): adopt it,
+# since Firebase refuses a second app with the same bundle id.
+existing_apple=$(curl -fsS -H "Authorization: Bearer ${GOOGLE_OAUTH_ACCESS_TOKEN}" -H "x-goog-user-project: ${project}" \
+  "https://firebase.googleapis.com/v1beta1/projects/${project}/iosApps" 2>/dev/null \
+  | python3 -c 'import json,sys; [print(a["bundleId"], a["appId"]) for a in json.load(sys.stdin).get("apps", [])]' || true)
+while read -r bundle app_id; do
+  [ -n "$bundle" ] || continue
+  address="google_firebase_apple_app.games[\"${bundle}\"]"
+  if ! terraform state list 2>/dev/null | grep -qF "$address"; then
+    terraform import -input=false -var "project_id=${project}" "$address" "projects/${project}/iosApps/${app_id}" >/dev/null 2>&1 || true
+  fi
+done <<< "$existing_apple"
 # config.json was once uploaded with the build as well as by `config`: forget that copy (the
 # object stays; `config` keeps it), so the apply does not delete what `config` writes.
 if terraform state list 2>/dev/null | grep -qF 'google_storage_bucket_object.web["config.json"]'; then

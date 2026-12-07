@@ -57,6 +57,57 @@ export type Task = {
   attempts?: number
   /** The question the task is waiting on, if any. */
   question?: Question | null
+  /** "task" (sent from this page) or "chat" (a game chat). */
+  kind?: 'task' | 'chat'
+  /** The root and every task under it, at any depth, each attempt a node. */
+  graph?: RemoteGraph
+  /** Chain ids of every mirrored subtask (`subtasksOf`), oldest first. */
+  subtasks?: string[]
+}
+
+/** One attempt in a root's `graph`: the shape of local dex's
+ *  /api/tasks/<id>/family nodes, less what only dex has (`kind` is added by
+ *  whoever draws it). `chain` is the first attempt's id; the root's is the root. */
+export type GraphNode = {
+  id: string
+  chain: string
+  title: string
+  slug: string
+  state: string
+  activity: string | null
+  attempt: number
+  threadTitle: string | null
+  /** Epoch seconds. */
+  createdAt: number | null
+  /** Waiting on an open question. */
+  question: boolean
+}
+
+export type RemoteGraph = {
+  nodes: GraphNode[]
+  edges: { from: string; to: string; kind: 'attempt' | 'started' }[]
+}
+
+/** A task under a root (projects/<p>/tasks/<root>/subtasks/<chain>), its
+ *  attempts folded into one doc like a root's; state, activity and question
+ *  are its latest attempt's. */
+export type Subtask = {
+  id: string
+  root: string
+  /** Chain of the task that started it (the root's id for a direct child). */
+  parent: string
+  title: string
+  slug: string
+  threadTitle?: string
+  state: string
+  activity?: string
+  attempts?: number
+  question?: Question | null
+  summary?: string | null
+  error?: string | null
+  files: TaskFile[]
+  createdAt?: Timestamp
+  updatedAt?: Timestamp
 }
 
 export type TaskEvent = { id: string; seq: number; kind: string; text: string; ts?: Timestamp }
@@ -136,6 +187,35 @@ export async function eventsOf(slug: string, task: string, after = 0): Promise<T
   const snap = await f.getDocs(
     f.query(
       f.collection(db, 'projects', slug, 'tasks', task, 'events'),
+      f.where('seq', '>', after), f.orderBy('seq'), f.limit(500),
+    ),
+  )
+  return snap.docs.map((d) => ({ ...d.data(), id: d.id }) as TaskEvent)
+}
+
+/** Every mirrored task under a root, oldest first. */
+export async function subtasksOf(slug: string, root: string): Promise<Subtask[]> {
+  const { f, db } = fb
+  const snap = await f.getDocs(
+    f.query(f.collection(db, 'projects', slug, 'tasks', root, 'subtasks'), f.orderBy('createdAt'), f.limit(500)),
+  )
+  return snap.docs.map((d) => ({ files: [], ...d.data(), id: d.id }) as unknown as Subtask)
+}
+
+/** One task under a root, by chain id; null until local dex has mirrored it. */
+export async function subtaskOf(slug: string, root: string, chain: string): Promise<Subtask | null> {
+  const { f, db } = fb
+  const snap = await f.getDoc(f.doc(db, 'projects', slug, 'tasks', root, 'subtasks', chain))
+  const data = snap.data()
+  return data ? ({ files: [], ...data, id: snap.id } as unknown as Subtask) : null
+}
+
+/** A subtask's events after `after`, as `eventsOf` reads a root's. */
+export async function subtaskEventsOf(slug: string, root: string, chain: string, after = 0): Promise<TaskEvent[]> {
+  const { f, db } = fb
+  const snap = await f.getDocs(
+    f.query(
+      f.collection(db, 'projects', slug, 'tasks', root, 'subtasks', chain, 'events'),
       f.where('seq', '>', after), f.orderBy('seq'), f.limit(500),
     ),
   )
@@ -227,20 +307,29 @@ export async function submit(slug: string, title: string, problem: string, attac
   return id
 }
 
-/** More to say to a task (`taskId` as listed): to its run now, or as its next
- *  attempt once it has finished. Attachments go by id, as for a new request. */
-export async function followUp(slug: string, taskId: string, text: string, attachments: Attachment[]): Promise<void> {
-  await publish(slug, { kind: 'followup', taskId, text, attachments })
+/** `taskId` is always the root as listed (access is checked on it); with a
+ *  `subtaskId` (a chain id from its `subtasks`) the action goes to that
+ *  subtask's latest attempt instead of the root's. */
+const target = (taskId: string, subtaskId?: string | null) => (subtaskId ? { taskId, subtaskId } : { taskId })
+
+/** More to say to a task: to its run now, or as its next attempt once it has
+ *  finished. Attachments go by id, as for a new request. */
+export async function followUp(
+  slug: string, taskId: string, text: string, attachments: Attachment[], subtaskId?: string | null,
+): Promise<void> {
+  await publish(slug, { kind: 'followup', ...target(taskId, subtaskId), text, attachments })
 }
 
-/** Stop a task (`taskId` as listed): its dex cancels every unfinished attempt. */
-export async function stopTask(slug: string, taskId: string): Promise<void> {
-  await publish(slug, { kind: 'stop', taskId })
+/** Stop a task: its dex cancels every unfinished attempt. */
+export async function stopTask(slug: string, taskId: string, subtaskId?: string | null): Promise<void> {
+  await publish(slug, { kind: 'stop', ...target(taskId, subtaskId) })
 }
 
-/** Answer the question a task is waiting on; `taskId` is the task as listed. */
-export async function answer(slug: string, taskId: string, questionId: string, text: string): Promise<void> {
-  await publish(slug, { kind: 'answer', taskId, questionId, answer: text })
+/** Answer the question a task is waiting on. */
+export async function answer(
+  slug: string, taskId: string, questionId: string, text: string, subtaskId?: string | null,
+): Promise<void> {
+  await publish(slug, { kind: 'answer', ...target(taskId, subtaskId), questionId, answer: text })
 }
 
 export async function fetchFile(object: string): Promise<Blob> {

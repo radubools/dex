@@ -221,6 +221,52 @@ button.icon { display: inline-grid; place-items: center; width: 34px; height: 34
 .chat-row button.stop:not(:disabled) { color: var(--del); border-color: rgba(248, 113, 113, 0.5); }
 .step.stop .what { color: var(--del); }
 
+/* A subtask open in the task view: ‹ root / subtask, the root a button back. */
+.crumbs { display: flex; align-items: baseline; gap: 6px; }
+.crumb {
+  all: unset; cursor: pointer; color: var(--accent); font-weight: 500; flex: 0 1 auto; min-width: 3em;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.crumb:hover { text-decoration: underline; }
+.crumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+.crumb-sep { color: var(--muted); flex: none; }
+.crumb-here { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The Subtasks tab's count of tasks waiting on an answer. */
+.tab-alert {
+  display: inline-block; margin-left: 6px; min-width: 16px; padding: 0 5px; border-radius: 999px;
+  background: var(--warn); color: #1a1405; font-size: 11px; font-weight: 700; line-height: 16px; text-align: center;
+}
+/* The graph (dex's FamilyGraph, its rules in the viewer CSS under .dex-viewer):
+   a box waiting on a question glows and carries a "?" so it stands out of the rest. */
+.subtask-graph { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+/* A group wider than the pane scrolls sideways inside it (dex's .task-graph-group). */
+.subtask-graph .task-graph-canvas, .subtask-graph .task-graph-group { min-width: 0; }
+.subtask-graph .graph-node.awaiting_input {
+  border-width: 2px; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.35), 0 0 16px rgba(245, 158, 11, 0.45);
+  animation: graph-asking 2.4s ease-in-out infinite;
+}
+.subtask-graph .graph-node.awaiting_input::after {
+  content: "?"; position: absolute; top: -9px; right: -9px; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--warn); color: #1a1405; font-weight: 800; font-size: 13px; line-height: 20px; text-align: center;
+}
+/* The open task's outline in the page's accent, so it is not mistaken for amber "waiting". */
+.subtask-graph .graph-node.open { outline-color: var(--accent); }
+@keyframes graph-asking {
+  50% { box-shadow: 0 0 0 5px rgba(245, 158, 11, 0.2), 0 0 22px rgba(245, 158, 11, 0.6); }
+}
+@media (prefers-reduced-motion: reduce) { .subtask-graph .graph-node.awaiting_input { animation: none; } }
+.subtask-list { margin: 0; }
+/* What the agent said (a `say` event): a chat bubble, not a step line. */
+.step.say { display: block; padding: 6px 0; }
+.said {
+  max-width: min(100%, 46em); padding: 8px 12px; border-radius: 4px 14px 14px 14px;
+  background: var(--panel-2); border: 1px solid var(--line);
+}
+.said-who { margin-bottom: 2px; }
+.said-text { overflow-wrap: anywhere; }
+.said-text > :first-child { margin-top: 0; }
+.said-text > :last-child { margin-bottom: 0; }
+
 /* ---------------- file filter (FileFilter.tsx) ---------------- */
 
 .file-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

@@ -255,6 +255,20 @@ def summarize(type_: str, data: dict[str, Any], last_state: str | None = None) -
 
 
 MIRRORED_TYPES = ["task_state", "tool", "result", "error", "question", "question_answered", "approval"]
+#: A game chat's conversation is what its agent says, so a `chat` root (and its
+#: subtasks) also mirrors the agent's messages, as `say` lines.
+CHAT_TYPES = [*MIRRORED_TYPES, "text"]
+#: The longest `say` line.
+SAY_CHARS = 4000
+
+
+def said_to_player(data: dict[str, Any]) -> tuple[str, str] | None:
+    """A chat agent's message as a `say` line, without the hidden context block."""
+    text = str(data.get("text") or "")
+    text = re.sub(r"<dex-context>.*?(</dex-context>|$)", "", text, flags=re.S).strip()
+    if not text:
+        return None
+    return "say", text if len(text) <= SAY_CHARS else text[: SAY_CHARS - 1] + "…"
 
 
 # ---------------------------------------------------------------- credentials
@@ -884,6 +898,9 @@ class RemoteBridge:
         self.google = google
         self.status = BridgeStatus()
         self._runtime: asyncio.Task[None] | None = None
+        #: The mirror pass, run beside the loop: a long one (a first backfill of
+        #: many subtasks' events) must not hold up new requests.
+        self._mirroring: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
         self._last_access = 0.0
         self.verifier: Any = None
@@ -910,6 +927,11 @@ class RemoteBridge:
         self._runtime = asyncio.create_task(self._loop(), name="dex-remote-bridge")
 
     async def stop(self) -> None:
+        if self._mirroring:
+            self._mirroring.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._mirroring
+            self._mirroring = None
         if self._runtime:
             self._runtime.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -954,8 +976,19 @@ class RemoteBridge:
             self._last_access = time.monotonic()
         for project in enabled:
             await self.poll(project)
-        await self.mirror_all()
         self.status.last_poll = time.time()
+        # Mirroring runs on its own: requests keep being pulled every tick while
+        # a long pass is still writing, and the next pass starts once it ends.
+        if self._mirroring is None or self._mirroring.done():
+            self._mirroring = asyncio.create_task(self._mirror_pass(), name="dex-remote-mirror")
+
+    async def _mirror_pass(self) -> None:
+        try:
+            await self.mirror_all()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the next tick starts another pass
+            log.warning("remote mirror pass failed: %s", exc, exc_info=True)
 
     # who may do what -----------------------------------------------------------
     #
@@ -1078,6 +1111,7 @@ class RemoteBridge:
         if body.get("kind") == "stop":
             await self.stop_task(project, message, body)
             return
+        chat = body.get("kind") == "chat"
         request_id = str(body.get("requestId") or "")
         if not re.fullmatch(r"[A-Za-z0-9_-]{8,64}", request_id):
             log.warning("remote: message %s has no usable request id", message.get("messageId"))
@@ -1112,7 +1146,7 @@ class RemoteBridge:
             await reject(f"The sign-in on this request could not be checked ({exc}). Sign in again and resubmit.")
             return
         email = str(claims.get("email") or "").lower()
-        problem = str(body.get("problem") or "").strip()[:20000]
+        problem = str(body.get("text" if chat else "problem") or "").strip()[:20000]
         title = _line(body.get("title") or "", 80) or None
         if existing is not None and existing.get("email") not in (None, email):
             await reject("That request id belongs to someone else.", email)
@@ -1134,12 +1168,19 @@ class RemoteBridge:
 
         problem = uploads.with_sources(problem, attached, sources)
 
-        thread_id = await self.thread_for(project, email)
-        task = await self.tasks.submit(problem, title, None, thread_id, project=project)
+        if chat:
+            try:
+                task, thread_id = await self.start_game_chat(project, email, problem, title, body)
+            except ValueError as exc:
+                await reject(str(exc), email)
+                return
+        else:
+            thread_id = await self.thread_for(project, email)
+            task = await self.tasks.submit(problem, title, None, thread_id, project=project)
         await self.db.pool.execute(
-            """INSERT INTO remote_tasks (task_id, project, request_id, email)
-               VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING""",
-            task.id, project, f"{project}/{request_id}", email,
+            """INSERT INTO remote_tasks (task_id, project, request_id, email, kind)
+               VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING""",
+            task.id, project, f"{project}/{request_id}", email, "chat" if chat else "task",
         )
         with contextlib.suppress(Exception):
             await self.threads.touch(thread_id)
@@ -1147,7 +1188,8 @@ class RemoteBridge:
             self.google.update(path, {**record, "email": email, "status": "accepted", "taskId": task.id}),
             self.google.update(f"projects/{project}/tasks/{task.id}", {
                 "id": task.id, "project": project, "requestId": request_id, "email": email,
-                "title": task.title, "problem": str(body.get("problem") or "")[:20000],
+                "kind": "chat" if chat else "task",
+                "title": task.title, "problem": str(body.get("text" if chat else "problem") or "")[:20000],
                 "state": task.state.value, "activity": "Queued", "machine": self.status.machine,
                 "createdAt": stamp, "updatedAt": stamp, "summary": None, "error": None,
                 "files": [], "attachments": [
@@ -1209,8 +1251,12 @@ class RemoteBridge:
             log.info("remote: answer to %s from %s refused", root, email)
             return
         await self.owned(project, root)
+        target = await self.target(root, body)
+        if target is None:
+            log.info("remote: answer to %s refused: %s is not under it", root, body.get("subtaskId"))
+            return
         # The question belongs to whichever attempt asked it, usually the latest.
-        for attempt in reversed(await self.chain(root)):
+        for attempt in reversed(await self.chain(target)):
             if self.tasks.answer(attempt["id"], question_id, answer):
                 log.info("remote: %s answered %s's question %s", email, attempt["id"], question_id)
                 return
@@ -1239,22 +1285,32 @@ class RemoteBridge:
             return
         email = str(claims.get("email") or "").lower()
         await self.owned(project, root)
+        target = await self.target(root, body)
+        if target is None:
+            await self.note_line(project, root, "error", "A follow-up was refused: that task is not under this one.")
+            return
         if not await self.authorized(email, project):
-            await self.note_line(project, root, "error", "A follow-up was refused: its sender is not authorised for this project.")
+            await self.note_line(project, root, "error", "A follow-up was refused: its sender is not authorised for this project.",
+                                 sub=target)
             return
         uid = str(claims.get("user_id") or claims.get("sub") or "")
         attached, refused = await self.fetch_attachments(project, uid, body.get("attachments"))
         if refused:
-            await self.note_line(project, root, "error", f"A follow-up was not sent: {refused}")
+            await self.note_line(project, root, "error", f"A follow-up was not sent: {refused}", sub=target)
             return
         from . import uploads  # noqa: PLC0415
 
         sources = self.config.project_datasets(project)
         note = uploads.with_sources(text, attached, sources)
-        latest = (await self.chain(root))[-1]["id"]
+        latest_task = await self.tasks.tasks.get((await self.chain(target))[-1]["id"])
+        latest = latest_task.id if latest_task else (await self.chain(target))[-1]["id"]
+        context = body.get("context")
+        if isinstance(context, dict) and latest_task is not None and (latest_task.is_chat or latest_task.is_todos):
+            note += self.chat_context(latest_task, context)
         await self.tasks.send(latest, note)
         names = f" (attached: {', '.join(u.name for u in attached)})" if attached else ""
-        await self.note_line(project, root, "followup", _line(f"Follow-up from {email.split('@')[0]}: {text}{names}", 1000))
+        await self.note_line(project, root, "followup", _line(f"Follow-up from {email.split('@')[0]}: {text}{names}", 1000),
+                             sub=target)
         log.info("remote: %s followed up on %s", email, latest)
 
     async def owned(self, project: str, root: str) -> None:
@@ -1279,18 +1335,33 @@ class RemoteBridge:
         email = str(claims.get("email") or "").lower()
         await self.owned(project, root)
         who = email.split("@")[0]
+        target = await self.target(root, body)
+        if target is None:
+            log.info("remote: stop of %s refused: %s is not under it", root, body.get("subtaskId"))
+            return
         if not await self.authorized(email, project):
-            await self.note_line(project, root, "error", "A stop was refused: its sender is not authorised for this project.")
+            await self.note_line(project, root, "error", "A stop was refused: its sender is not authorised for this project.",
+                                 sub=target)
             return
         stopped = False
-        for attempt in reversed(await self.chain(root)):
+        for attempt in reversed(await self.chain(target)):
             if str(attempt["state"]) not in TERMINAL:
                 stopped = await self.tasks.cancel(attempt["id"]) or stopped
         await self.note_line(project, root, "stop", f"Stopped by {who}" if stopped
-                             else f"{who} asked to stop it, but it had already finished")
+                             else f"{who} asked to stop it, but it had already finished", sub=target)
         log.info("remote: %s stopped %s (%s)", email, root, "cancelled" if stopped else "already finished")
 
-    async def note_line(self, project: str, root: str, kind: str, text: str) -> None:
+    async def target(self, root: str, body: dict[str, Any]) -> str | None:
+        """The chain a message acts on: the root, or the subtask it names
+        (`subtaskId`), which must be one mirrored under that root."""
+        sub = str(body.get("subtaskId") or "")
+        if not sub or sub == root:
+            return root
+        known = await self.db.pool.fetchval(
+            "SELECT 1 FROM remote_subtasks WHERE root_id = $1 AND task_id = $2", root, sub)
+        return sub if known else None
+
+    async def note_line(self, project: str, root: str, kind: str, text: str, sub: str | None = None) -> None:
         """A line in the task's steps on the page that no local event stands
         for. Numbered just after the latest event, so a page polling for steps
         after the ones it has sees it, and the task's own next steps follow."""
@@ -1300,13 +1371,97 @@ class RemoteBridge:
         self._note_seq = max(latest + 0.5, self._note_seq + 0.001)
         seq = round(self._note_seq, 3)
         stamp = now_utc()
-        await self.google.commit([
-            self.google.update(f"projects/{project}/tasks/{root}/events/{seq:016.3f}", {
+        base = f"projects/{project}/tasks/{root}"
+        if sub and sub != root:
+            base = f"{base}/subtasks/{sub}"
+        writes = [
+            self.google.update(f"{base}/events/{seq:016.3f}", {
                 "seq": seq, "kind": kind, "text": text, "ts": stamp,
             }),
-            self.google.update(f"projects/{project}/tasks/{root}", {"updatedAt": stamp, "activity": text[:200]},
-                               ["updatedAt", "activity"]),
-        ])
+            self.google.update(base, {"updatedAt": stamp, "activity": text[:200]}, ["updatedAt", "activity"]),
+        ]
+        if base != f"projects/{project}/tasks/{root}":
+            # The page's incremental poll watches the root's `updatedAt`.
+            writes.append(self.google.update(f"projects/{project}/tasks/{root}", {"updatedAt": stamp}, ["updatedAt"]))
+        await self.google.commit(writes)
+
+    def game_entry(self, project: str) -> dict[str, Any] | None:
+        """The game a project's chats work on: its entry in `game-chat.json`, or
+        else a game under DEX_GAMES_DIR (default ~/games) whose `dex-assets.json`
+        (or `game.json`) names the project."""
+        from . import game_chat  # noqa: PLC0415
+
+        entry = game_chat.load_settings(self.config).get(project)
+        if entry:
+            return {"project": project, **entry}
+        games = Path(os.environ.get("DEX_GAMES_DIR") or "~/games").expanduser()
+        # Every game names its dex project in dex-assets.json (what its asset
+        # pull reads); game.json, where there is one, has its title.
+        for meta in sorted([*games.glob("*/dex-assets.json"), *games.glob("*/game.json")]):
+            try:
+                data = json.loads(meta.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and data.get("project") == project:
+                title = None
+                with contextlib.suppress(OSError, ValueError, AttributeError):
+                    title = json.loads((meta.parent / "game.json").read_text()).get("title")
+                return {"project": project, "game": title or meta.parent.name.replace("-", " ").title(),
+                        "root": str(meta.parent)}
+        return None
+
+    async def chats_thread_for(self, project: str, entry: dict[str, Any]) -> str:
+        """The project's game Chats thread: the configured one, else the one
+        titled "Chats", made if there is none."""
+        from . import game_chat  # noqa: PLC0415
+
+        configured = entry.get("threadId")
+        if configured and await self.threads.get(configured):
+            return str(configured)
+        found = await self.db.pool.fetchval(
+            "SELECT id FROM threads WHERE project = $1 AND kind = 'chat' AND title = $2 ORDER BY created_at LIMIT 1",
+            project, game_chat.CHATS_TITLE)
+        if found:
+            return str(found)
+        thread = await self.threads.create(game_chat.CHATS_TITLE, project=project)
+        return thread.id
+
+    def chat_context(self, task: Any, context: dict[str, Any]) -> str:
+        """The hidden `<dex-context>` block for a message to a game chat, its
+        lesson snapshot saved into the chat's package as the game chat does."""
+        from . import game_chat  # noqa: PLC0415
+
+        try:
+            ctx = game_chat.ChatContext.model_validate(context)
+        except Exception:  # noqa: BLE001 - a malformed context is dropped, not the message
+            return ""
+        rel = game_chat.context_file() if ctx.story else None
+        if ctx.story and rel:
+            with contextlib.suppress(Exception):
+                game_chat.save_context(task.output_dir(self.config.assets_dir, self.config.default_project), rel, ctx.story)
+        return game_chat.context_block(ctx.story, rel, ctx.e2e)
+
+    async def start_game_chat(self, project: str, email: str, text: str, title: str | None,
+                              body: dict[str, Any]) -> tuple[Any, str]:
+        """A message from a game's chat (`kind: chat`): a chat task in the
+        game's Chats thread, as local dex's game chat starts one."""
+        from . import game_chat  # noqa: PLC0415
+
+        entry = self.game_entry(project)
+        if entry is None:
+            raise ValueError("This project has no game chat on the machine serving it.")
+        thread_id = await self.chats_thread_for(project, entry)
+        context = body.get("context") if isinstance(body.get("context"), dict) else {}
+        try:
+            message = game_chat.ChatMessage(text=text, title=title, todo=bool(body.get("todo")), context=context)
+        except Exception as exc:  # noqa: BLE001 - pydantic says what is wrong
+            raise ValueError(f"The chat message could not be read: {_line(str(exc), 200)}") from exc
+
+        async def publish(thread: str, msg: Any) -> None:
+            await self.threads.append(thread, msg)
+
+        task = await game_chat.start_chat(self.config, self.tasks, self.threads, publish, entry, thread_id, message)
+        return task, thread_id
 
     async def thread_for(self, project: str, email: str) -> str:
         """One thread per person per project, so their tasks read together."""
@@ -1322,7 +1477,8 @@ class RemoteBridge:
 
     async def mirror_all(self) -> None:
         rows = await self.db.pool.fetch(
-            "SELECT task_id, project, last_seq, last_state, files, done FROM remote_tasks ORDER BY created_at"
+            """SELECT task_id, project, last_seq, last_state, files, done, kind, graph_hash
+                 FROM remote_tasks ORDER BY created_at DESC"""
         )
         for row in rows:
             try:
@@ -1344,24 +1500,60 @@ class RemoteBridge:
         return [dict(r) for r in rows]
 
     async def mirror(self, row: dict[str, Any]) -> None:
-        assert self.google is not None
+        """One remote task: its own steps and files, then the tasks under it."""
         root, project = row["task_id"], row["project"]
         chain = await self.chain(root)
         if not chain:
             return
+        say = row.get("kind") == "chat"
+        done = await self.mirror_chain(
+            project, f"projects/{project}/tasks/{root}", chain, row, say=say,
+            store=("UPDATE remote_tasks SET last_seq = $2, last_state = $3, files = $4::jsonb, done = $5 "
+                   "WHERE task_id = $1", (root,)),
+        )
+        subtasks = await self.db.pool.fetch(
+            "SELECT task_id, last_seq, last_state, files, done FROM remote_subtasks WHERE root_id = $1", root)
+        # Finished, and so is everything under it: nothing more can change.
+        if done and all(r["done"] for r in subtasks) and row.get("graph_hash"):
+            return
+        await self.mirror_graph(row, chain)
+        for sub in await self.db.pool.fetch(
+            "SELECT task_id, last_seq, last_state, files, done FROM remote_subtasks WHERE root_id = $1 ORDER BY created_at",
+            root,
+        ):
+            sub_chain = await self.chain(sub["task_id"])
+            if not sub_chain:
+                continue
+            try:
+                await self.mirror_chain(
+                    project, f"projects/{project}/tasks/{root}/subtasks/{sub['task_id']}", sub_chain, dict(sub),
+                    say=say, touch=f"projects/{project}/tasks/{root}",
+                    store=("UPDATE remote_subtasks SET last_seq = $3, last_state = $4, files = $5::jsonb, done = $6 "
+                           "WHERE root_id = $1 AND task_id = $2", (root, sub["task_id"])),
+                )
+            except Exception as exc:  # noqa: BLE001 - one subtask must not stop the others
+                log.warning("remote: mirroring %s under %s failed: %s", sub["task_id"], root, exc, exc_info=True)
+
+    async def mirror_chain(self, project: str, base: str, chain: list[dict[str, Any]], row: dict[str, Any], *,
+                           say: bool, store: tuple[str, tuple[Any, ...]], touch: str | None = None) -> bool:
+        """Mirror one task (all its attempts) to the document at `base` and its
+        `events`. Returns whether it is finished and fully mirrored. `store`
+        is the SQL (and its leading arguments) that records how far it got;
+        `touch` a document whose `updatedAt` moves with it (a subtask's root,
+        which is what the page polls)."""
+        assert self.google is not None
         ids = [c["id"] for c in chain]
         events = await self.db.pool.fetch(
             """SELECT seq, type, data, extract(epoch from ts)::float8 AS ts FROM events
                 WHERE task_id = ANY($1::text[]) AND seq > $2 AND type = ANY($3::text[])
                 ORDER BY seq LIMIT $4""",
-            ids, row["last_seq"], MIRRORED_TYPES, EVENTS_PER_TICK,
+            ids, row["last_seq"], CHAT_TYPES if say else MIRRORED_TYPES, EVENTS_PER_TICK,
         )
         latest = chain[-1]
         state = str(latest["state"])
         if row["done"] and not events and state in TERMINAL:
-            return
+            return True
 
-        base = f"projects/{project}/tasks/{root}"
         writes: list[dict[str, Any]] = []
         last_seq, last_state = row["last_seq"], row["last_state"]
         summary = error = None
@@ -1371,7 +1563,10 @@ class RemoteBridge:
         for event in events:
             last_seq = event["seq"]
             data = Database.load(event["data"]) if not isinstance(event["data"], dict) else event["data"]
-            said = summarize(event["type"], data or {}, last_state)
+            if event["type"] == "text":
+                said = said_to_player(data or {})
+            else:
+                said = summarize(event["type"], data or {}, last_state)
             if event["type"] == "task_state":
                 last_state = str((data or {}).get("state") or last_state)
             elif event["type"] == "question":
@@ -1395,7 +1590,8 @@ class RemoteBridge:
                 "ts": datetime.fromtimestamp(event["ts"], timezone.utc),
             }))
 
-        fields: dict[str, Any] = {"state": state, "updatedAt": now_utc(), "attempts": len(chain)}
+        stamp = now_utc()
+        fields: dict[str, Any] = {"state": state, "updatedAt": stamp, "attempts": len(chain)}
         mask = ["state", "updatedAt", "attempts"]
         if activity:
             fields["activity"] = activity
@@ -1413,7 +1609,7 @@ class RemoteBridge:
             fields["error"] = error or _line(latest.get("error"))
             mask.append("error")
 
-        files, uploaded = await self.sync_files(project, root, latest["id"], row)
+        files, uploaded = await self.sync_files(project, base, latest["id"], row)
         if files is not None:
             fields["files"] = files
             mask.append("files")
@@ -1421,18 +1617,135 @@ class RemoteBridge:
         # and the page's incremental poll costs one read.
         if events or files is not None or state != row["last_state"]:
             writes.append(self.google.update(base, fields, mask))
+            if touch:
+                writes.append(self.google.update(touch, {"updatedAt": stamp}, ["updatedAt"]))
             await self.google.commit(writes)
             if not events and state != row["last_state"]:
                 last_state = state
 
         finished = state in TERMINAL and len(events) < EVENTS_PER_TICK
-        await self.db.pool.execute(
-            """UPDATE remote_tasks SET last_seq = $2, last_state = $3, files = $4::jsonb, done = $5
-                WHERE task_id = $1""",
-            root, last_seq, last_state, Database.dump(uploaded), finished,
-        )
+        sql, keys = store
+        await self.db.pool.execute(sql, *keys, last_seq, last_state, Database.dump(uploaded), finished)
+        return finished
 
-    async def sync_files(self, project: str, root: str, latest_id: str,
+    async def mirror_graph(self, row: dict[str, Any], chain: list[dict[str, Any]]) -> None:
+        """The root's graph (every task under it, at any depth, and every
+        attempt), written to the root's document when it changes, and a
+        `remote_subtasks` row (with its document) for each task first seen."""
+        assert self.google is not None
+        from .store import DepStore  # noqa: PLC0415
+
+        root, project = row["task_id"], row["project"]
+        deps = DepStore(self.db)
+        under: set[str] = {c["id"] for c in chain}
+        for attempt in chain:
+            under.update(i for i, _ in await deps.subtree(attempt["id"]))
+        # What a task in the tree asked another task for (`continue_task`) is
+        # done by that task's attempts from then on: those, and what they start,
+        # are part of the tree too. Its earlier attempts are not.
+        continued: list[dict[str, Any]] = []
+        asked: set[tuple[str, str]] = set()
+        while True:
+            rows = await self.db.pool.fetch(
+                """SELECT d.task_id, d.depends_on, d.created_at FROM task_deps d
+                    WHERE d.kind = 'continued' AND d.task_id = ANY($1::text[])""", list(under))
+            fresh = [r for r in rows if (r["task_id"], r["depends_on"]) not in asked]
+            if not fresh:
+                break
+            for r in fresh:
+                asked.add((r["task_id"], r["depends_on"]))
+                first = await self.db.pool.fetchval(
+                    """WITH RECURSIVE later AS (
+                           SELECT id, created_at FROM tasks WHERE id = $1
+                           UNION ALL SELECT t.id, t.created_at FROM tasks t JOIN later l ON t.parent_id = l.id)
+                       SELECT id FROM later WHERE created_at >= $2::timestamptz - interval '5 seconds'
+                        ORDER BY created_at LIMIT 1""",
+                    r["depends_on"], r["created_at"])
+                # (The message is queued just before the edge is recorded, so the
+                # attempt it starts can be a moment older than the edge.)
+                if first is None:
+                    continue  # taken live by a running attempt, or not run yet
+                continued.append({"from": r["task_id"], "to": first, "kind": "continued"})
+                under.update(i for i, _ in await deps.subtree(first))
+        rows = await self.db.pool.fetch(
+            """SELECT id, title, slug, state, activity, attempt, parent_id, created_at,
+                      (SELECT th.title FROM threads th WHERE th.id = tasks.thread_id) AS thread_title
+                 FROM tasks WHERE id = ANY($1::text[]) AND (state <> 'archived' OR id = $2)
+                ORDER BY created_at""", list(under), root)
+        present = {r["id"] for r in rows}
+        started = await self.db.pool.fetch(
+            "SELECT task_id, depends_on FROM task_deps WHERE kind = 'started' AND task_id = ANY($1::text[])",
+            list(present))
+        edges = [{"from": r["parent_id"], "to": r["id"], "kind": "attempt"} for r in rows if r["parent_id"] in present]
+        edges += [{"from": d["task_id"], "to": d["depends_on"], "kind": "started"} for d in started
+                  if d["depends_on"] in present]
+        edges += [e for e in continued if e["from"] in present and e["to"] in present]
+        nodes = [{"id": r["id"], "title": r["title"], "slug": r["slug"], "state": r["state"],
+                  "activity": r["activity"], "attempt": r["attempt"], "threadTitle": r["thread_title"],
+                  "createdAt": r["created_at"]} for r in rows]
+        # Each attempt's chain: its first attempt in the tree, following attempt edges back.
+        previous = {e["to"]: e["from"] for e in edges if e["kind"] == "attempt"}
+
+        def chain_of(task_id: str) -> str:
+            seen = set()
+            while task_id in previous and task_id not in seen:
+                seen.add(task_id)
+                task_id = previous[task_id]
+            return task_id
+
+        started_by = {e["to"]: e["from"] for e in edges if e["kind"] in ("started", "continued")}
+        out_nodes = []
+        for n in nodes:
+            created = n.get("createdAt")
+            out_nodes.append({
+                "id": n["id"], "chain": chain_of(n["id"]), "title": n.get("title") or "",
+                "slug": n.get("slug") or "", "state": str(n.get("state") or ""),
+                "activity": _line(n.get("activity") or "", 200),
+                "attempt": int(n.get("attempt") or 1), "threadTitle": n.get("threadTitle") or "",
+                "createdAt": created.timestamp() if hasattr(created, "timestamp") else float(created or 0),
+                "question": str(n.get("state") or "") == "awaiting_input",
+            })
+        chains = []
+        for n in out_nodes:
+            if n["chain"] != root and n["chain"] not in chains:
+                chains.append(n["chain"])
+        graph = {"nodes": out_nodes, "edges": edges}
+        # Activity changes every step and is in each subtask's own document,
+        # so it alone does not rewrite the graph.
+        digest = hashlib.sha256(json.dumps(
+            [[{k: v for k, v in n.items() if k != "activity"} for n in out_nodes], edges, chains],
+            sort_keys=True, default=str).encode()).hexdigest()[:32]
+        if digest == row.get("graph_hash"):
+            return
+
+        known = {r["task_id"] for r in await self.db.pool.fetch(
+            "SELECT task_id FROM remote_subtasks WHERE root_id = $1", root)}
+        by_id = {n["id"]: n for n in out_nodes}
+        writes: list[dict[str, Any]] = []
+        stamp = now_utc()
+        for c in chains:
+            if c in known:
+                continue
+            first = by_id.get(c) or {}
+            parent = started_by.get(c)
+            await self.db.pool.execute(
+                "INSERT INTO remote_subtasks (root_id, task_id, project) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                root, c, project)
+            writes.append(self.google.update(f"projects/{project}/tasks/{root}/subtasks/{c}", {
+                "id": c, "root": root, "parent": chain_of(parent) if parent else root,
+                "title": first.get("title") or "", "slug": first.get("slug") or "",
+                "threadTitle": first.get("threadTitle") or "", "state": first.get("state") or "queued",
+                "activity": None, "attempts": 1, "question": None, "summary": None, "error": None,
+                "files": [], "createdAt": stamp, "updatedAt": stamp,
+            }))
+        writes.append(self.google.update(f"projects/{project}/tasks/{root}",
+                                         {"graph": graph, "subtasks": chains, "updatedAt": stamp},
+                                         ["graph", "subtasks", "updatedAt"]))
+        await self.google.commit(writes)
+        await self.db.pool.execute("UPDATE remote_tasks SET graph_hash = $2 WHERE task_id = $1", root, digest)
+        row["graph_hash"] = digest
+
+    async def sync_files(self, project: str, base: str, latest_id: str,
                          row: dict[str, Any]) -> tuple[list[dict[str, Any]] | None, dict[str, Any]]:
         """Upload what changed in the package. Returns the file list for the
         task document (None when nothing changed) and the new upload record.
@@ -1457,8 +1770,10 @@ class RemoteBridge:
         if not changed and not gone:
             return None, before
 
-        prefix = f"projects/{project}/tasks/{root}/files/"
-        views = f"projects/{project}/tasks/{root}/view/"
+        if "/" not in base:  # a root task's id, as callers used to pass
+            base = f"projects/{project}/tasks/{base}"
+        prefix = f"{base}/files/"
+        views = f"{base}/view/"
 
         def listing(current: dict[str, Any]) -> list[dict[str, Any]]:
             out = []
@@ -1475,7 +1790,7 @@ class RemoteBridge:
         # arriving; then each upload; then the list with them available.
         current = {p: v for p, v in before.items() if p in found and p not in changed}
         await self.google.commit([self.google.update(
-            f"projects/{project}/tasks/{root}", {"files": listing(current)}, ["files"]
+            base, {"files": listing(current)}, ["files"]
         )])
         for path in gone:
             for name in (prefix + path, f"{views}{path}.table.json"):

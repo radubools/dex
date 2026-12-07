@@ -21,3 +21,13 @@ output "oauth_redirect_uri" {
   description = "Add this to the Google OAuth client's authorised redirect URIs."
   value       = "https://${var.project_id}.firebaseapp.com/__/auth/handler"
 }
+
+output "native_games" {
+  description = "Per native game: the values its Info.plist needs (public; the API key is restricted to the app)."
+  value = {
+    for bundle, cfg in data.google_firebase_apple_app_config.games : bundle => {
+      for line in regexall("<key>(CLIENT_ID|REVERSED_CLIENT_ID|API_KEY|GOOGLE_APP_ID)</key>\\s*<string>([^<]+)</string>", base64decode(cfg.config_file_contents)) :
+      line[0] => line[1]
+    }
+  }
+}

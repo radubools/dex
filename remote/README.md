@@ -111,6 +111,52 @@ files. Anyone granted the project can follow up on a task from its Activity
 tab: a running task takes the message at its next step, a finished one
 continues as its next attempt, as with dex's own follow-up box. The square button beside Send stops a running task, as dex's own Stop does. Tool *approvals* stay with the operator in local dex.
 
+### Subtasks
+
+A task that starts others (`start_task`, design/18) brings them along: every
+task under a remote task, at any depth, is mirrored under it (and so is a task
+it asked for a change with `continue_task`, from the attempt that change
+started)
+(`projects/<p>/tasks/<root>/subtasks/<chain>` with its own `events`, one
+document per task with its attempts folded in), and the root's document
+carries its `graph` (`{nodes, edges}`, the shape of local dex's
+`/api/tasks/<id>/family`, cut to what is under the root) and the list of
+`subtasks`. The page's **Subtasks** tab draws that graph with dex's own
+`FamilyGraph`; opening a node shows the subtask as a task (its steps, files,
+open question), and its answer box, follow-up box and Stop act on that
+subtask: the message names it in `subtaskId`, and local dex accepts only a
+subtask it mirrored under that root. The graph is rewritten only when a task
+appears or changes state, not for every step.
+
+### Game chats and the native games
+
+The native games (`~/games/native`, iOS and macOS) talk to dex only through
+this backend; they never connect to a dex directly.
+
+- **Sign-in.** Google refuses its sign-in inside an embedded web view, so the
+  app's Swift shell signs in (`ASWebAuthenticationSession` + PKCE with the
+  game's iOS OAuth client, asking for the Pub/Sub scope), exchanges the Google
+  ID token for a Firebase one (`accounts:signInWithIdp`), keeps both refresh
+  tokens in the Keychain and hands fresh tokens to the game's JavaScript. Each
+  game is a Firebase Apple app (`native_games` in Terraform; Firebase makes its
+  iOS OAuth client and an API key restricted to the app). `terraform output
+  native_games` lists the values each target's Info.plist needs. Access is the
+  same `users/<email>` list as the page.
+- **Messages.** A player's message is a Pub/Sub `chat` request
+  (`{kind: "chat", requestId, text, title?, todo?, context?}`): local dex runs
+  it exactly as a message to its game chat (`game_chat.start_chat`), a `chat`
+  task in the project's game **Chats** thread with the player's screen as the
+  hidden `<dex-context>` block. The game is the project's entry in
+  `.dex/game-chat.json`, or else the game under `DEX_GAMES_DIR` (default
+  `~/games`) whose `dex-assets.json` names the project. A project with neither is
+  refused. Follow-ups carry the context too.
+- **What a chat mirrors.** A chat root (`kind: "chat"` on its document), and
+  the tasks under it, also mirror what the agent says (`say` lines, the hidden
+  context removed): a chat's replies are its conversation. Tasks sent from the
+  page still never mirror prose.
+- Answers, follow-ups and stops from a game work on the chat or on any task
+  under it, as from the page.
+
 ## First deploy
 
 ```bash

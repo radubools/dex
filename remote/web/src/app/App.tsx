@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AssetView, FileGroups, WidgetSlideshow } from '../../../../web/src/components/Viewer'
+import { FamilyGraph } from '../../../../web/src/components/FamilyGraph'
+import type { TaskGraph as DexGraph } from '../../../../web/src/types'
 import { ROOT, setFiles } from './viewers/api'
 import type React from 'react'
 import type { User } from 'firebase/auth'
@@ -7,8 +9,10 @@ import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import type { Profile } from '../firebase'
 import {
-  answer, eventsOf, fetchFile, followUp, myProjects, stopTask, myRequests, served, signOutNow, submit, tasksOf, uploadAttachment,
-  type Attachment, type Project, type Question, type Request, type Task, type TaskEvent, type TaskFile,
+  answer, eventsOf, fetchFile, followUp, myProjects, stopTask, myRequests, served, signOutNow, submit, subtaskEventsOf,
+  subtaskOf, subtasksOf, tasksOf, uploadAttachment,
+  type Attachment, type GraphNode, type Project, type Question, type Request, type Subtask, type Task, type TaskEvent,
+  type TaskFile,
 } from './data'
 
 const ACTIVE = new Set(['queued', 'running', 'awaiting_input', 'paused', 'blocked', 'todo'])
@@ -58,7 +62,10 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
   const [projects, setProjects] = useState<Project[] | null>(null)
   const [error, setError] = useState('')
   const [chosen, setChosen] = useState<string>(() => localStorage.getItem('dex-remote-project') ?? '')
-  const [taskId, setTaskId] = useState<string | null>(null)
+  const [taskId, setOpenTask] = useState<string | null>(null)
+  /** The task under the open one being looked at (its chain id), if any. */
+  const [subtaskId, setSubtaskId] = useState<string | null>(null)
+  const setTaskId = useCallback((id: string | null) => { setOpenTask(id); setSubtaskId(null) }, [])
 
   usePoll(async () => {
     try {
@@ -108,16 +115,17 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
       {project && (
         <ProjectView
           key={project.slug} project={project} user={user} pollSeconds={pollSeconds}
-          taskId={taskId} setTaskId={setTaskId}
+          taskId={taskId} setTaskId={setTaskId} subtaskId={subtaskId} setSubtaskId={setSubtaskId}
         />
       )}
     </div>
   )
 }
 
-function ProjectView({ project, user, pollSeconds, taskId, setTaskId }: {
+function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId, setSubtaskId }: {
   project: Project; user: User; pollSeconds: number
   taskId: string | null; setTaskId: (id: string | null) => void
+  subtaskId: string | null; setSubtaskId: (id: string | null) => void
 }) {
   const [tasks, setTasks] = useState<Task[] | null>(null)
   const [requests, setRequests] = useState<Request[]>([])
@@ -204,7 +212,10 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId }: {
         </ul>
       </section>
       {task && <Divider split={split} onSplit={setSplit} columns={columns} />}
-      {task && <TaskView key={task.id} task={task} pollSeconds={pollSeconds} onClose={() => setTaskId(null)} />}
+      {task && (
+        <TaskView key={task.id} task={task} pollSeconds={pollSeconds} onClose={() => setTaskId(null)}
+          subtaskId={subtaskId} onSubtask={setSubtaskId} />
+      )}
     </div>
   )
 }
@@ -464,9 +475,13 @@ function Composer({ project, onSent }: { project: Project; user: User; onSent: (
   )
 }
 
+/** What an action goes to: the root task as listed, and for a task under it
+ *  its chain id (data.ts sends it as `subtaskId`); `state` is that task's. */
+type Target = { project: string; taskId: string; subtaskId: string | null; state: string }
+
 /** Stops the task (every unfinished attempt), like dex's own Stop: asks
- *  first, then publishes {kind: stop, taskId} for the dex that runs it. */
-function StopButton({ task }: { task: Task }) {
+ *  first, then publishes {kind: stop, taskId[, subtaskId]} for the dex that runs it. */
+function StopButton({ task }: { task: Target }) {
   const [stopping, setStopping] = useState(false)
   const [error, setError] = useState('')
   const running = ACTIVE.has(task.state)
@@ -476,7 +491,7 @@ function StopButton({ task }: { task: Task }) {
     setError('')
     setStopping(true)
     try {
-      await stopTask(task.project, task.id)
+      await stopTask(task.project, task.taskId, task.subtaskId)
     } catch (e) {
       setStopping(false)
       setError(String((e as Error).message ?? e))
@@ -497,7 +512,7 @@ function StopButton({ task }: { task: Task }) {
 /** More to say to a task, from the chat line under all three tabs: to its run
  *  now if it is running, or as its next attempt if it has finished
  *  (src/dex/remote.py `followup`). */
-function FollowUp({ task }: { task: Task }) {
+function FollowUp({ task }: { task: Target }) {
   const [sent, setSent] = useState(false)
   useEffect(() => {
     if (!sent) return
@@ -514,7 +529,7 @@ function FollowUp({ task }: { task: Task }) {
         extra={<StopButton task={task} />}
         placeholder={running ? 'Add to what dex is doing…' : 'Ask a follow-up…'}
         onSend={async (text, attachments) => {
-          await followUp(task.project, task.id, text, attachments)
+          await followUp(task.project, task.taskId, text, attachments, task.subtaskId)
           setSent(true)
         }}
       />
@@ -553,42 +568,143 @@ function useStickToBottom(active: boolean) {
   return { box, content, onScroll }
 }
 
-function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: number; onClose: () => void }) {
+/** Whether a root has tasks under it to show: a graph with more than its own
+ *  attempts, or mirrored subtasks. */
+const hasSubtasks = (task: Task) =>
+  !!task.graph?.nodes.some((n) => n.chain !== task.id) || (task.subtasks?.length ?? 0) > 0
+
+const NO_FILES: TaskFile[] = []
+
+const waiting = (n: GraphNode) => n.question || n.state === 'awaiting_input'
+
+/** Each chain's latest attempt in a root's graph. */
+function latestByChain(nodes: GraphNode[]): Map<string, GraphNode> {
+  const out = new Map<string, GraphNode>()
+  for (const n of nodes) {
+    const seen = out.get(n.chain)
+    if (!seen || n.attempt > seen.attempt || (n.attempt === seen.attempt && (n.createdAt ?? 0) > (seen.createdAt ?? 0))) {
+      out.set(n.chain, n)
+    }
+  }
+  return out
+}
+
+/**
+ * One task: a root as listed, or (with `subtaskId`) a task under it, opened
+ * from the Subtasks tab's graph. A subtask has the same Activity, Files,
+ * follow-up and Stop as a root, all sent with its `subtaskId`; the breadcrumb
+ * (or the root's box in the graph) goes back to the root.
+ */
+function TaskView({ task, subtaskId, onSubtask, pollSeconds, onClose }: {
+  task: Task
+  subtaskId: string | null
+  onSubtask: (chain: string | null) => void
+  pollSeconds: number
+  onClose: () => void
+}) {
+  // The open subtask's doc: undefined while it loads, null if dex has not mirrored it (yet).
+  const [sub, setSub] = useState<Subtask | null | undefined>(undefined)
+  const asked = useRef(subtaskId)
+  asked.current = subtaskId
+  useEffect(() => setSub(undefined), [subtaskId])
+  usePoll(async () => {
+    if (!subtaskId) return
+    try {
+      const got = await subtaskOf(task.project, task.id, subtaskId)
+      if (asked.current === subtaskId) setSub(got)
+    } catch {
+      if (asked.current === subtaskId) setSub((s) => s ?? null)
+    }
+  }, pollSeconds, [task.id, subtaskId])
+
+  const node = subtaskId ? latestByChain(task.graph?.nodes ?? []).get(subtaskId) : undefined
+  const title = subtaskId ? sub?.title ?? node?.title ?? 'Subtask' : task.title
+  const state = subtaskId ? sub?.state ?? node?.state ?? '' : task.state
+
+  return (
+    <section className="detail">
+      <header className="detail-bar">
+        {state && <span className={`chip ${state}`}>{STATE_LABEL[state] ?? state}</span>}
+        {subtaskId ? (
+          <nav className="detail-title crumbs" aria-label="Where you are">
+            <button className="crumb" onClick={() => onSubtask(null)} title={`Back to ${task.title}`}>‹ {task.title}</button>
+            <span className="crumb-sep" aria-hidden="true">/</span>
+            <span className="crumb-here" title={title}>{title}</span>
+          </nav>
+        ) : (
+          <span className="detail-title">{task.title}</span>
+        )}
+        <button className="ghost" onClick={onClose} aria-label="Close">✕</button>
+      </header>
+      <TaskBody key={subtaskId ?? ''} root={task} subtaskId={subtaskId} sub={sub} node={node}
+        pollSeconds={pollSeconds} onSubtask={onSubtask} />
+    </section>
+  )
+}
+
+/** The tabs of the task open in TaskView (the root, or one subtask), and its follow-up line. */
+function TaskBody({ root, subtaskId, sub, node, pollSeconds, onSubtask }: {
+  root: Task
+  subtaskId: string | null
+  sub: Subtask | null | undefined
+  node: GraphNode | undefined
+  pollSeconds: number
+  onSubtask: (chain: string | null) => void
+}) {
   const [events, setEvents] = useState<TaskEvent[]>([])
   const [tab, setTab] = useState<Tab>('activity')
   // A tab is built the first time it is shown, then kept, with its place.
   const [shown, setShown] = useState<Set<Tab>>(() => new Set(['activity']))
   const open = (next: Tab) => { setTab(next); setShown((s) => new Set(s).add(next)) }
-  const ready = usePackage(task)
   const last = useRef(0)
   const activity = useStickToBottom(tab === 'activity')
 
   usePoll(async () => {
-    const fresh = await eventsOf(task.project, task.id, last.current)
+    const fresh = subtaskId
+      ? await subtaskEventsOf(root.project, root.id, subtaskId, last.current)
+      : await eventsOf(root.project, root.id, last.current)
     if (fresh.length) {
-      last.current = fresh[fresh.length - 1].seq
-      setEvents((e) => [...e, ...fresh])
+      last.current = Math.max(last.current, fresh[fresh.length - 1].seq)
+      // Two reads can overlap (a slow one, then the tab shown again): keep each step once.
+      setEvents((e) => {
+        const after = e.length ? e[e.length - 1].seq : 0
+        return [...e, ...fresh.filter((x) => x.seq > after)]
+      })
     }
-  }, pollSeconds, [task.id])
+  }, pollSeconds, [root.id, subtaskId])
+
+  // What is shown: the root's doc, or the subtask's (its graph node until the doc arrives).
+  const it = subtaskId
+    ? {
+        state: sub?.state ?? node?.state ?? '', question: sub?.question ?? null, files: sub?.files ?? NO_FILES,
+        summary: sub?.summary ?? null, error: sub?.error ?? null, attempts: sub?.attempts ?? node?.attempt,
+      }
+    : { state: root.state, question: root.question ?? null, files: root.files ?? NO_FILES, summary: root.summary ?? null,
+        error: root.error ?? null, attempts: root.attempts }
+  const target: Target = { project: root.project, taskId: root.id, subtaskId, state: it.state }
+  const ready = usePackage(it.files)
 
   // Each attempt's summary is a step of its own, in order, so a follow-up and
   // what it did come after the summary before it. The task's `summary` field
   // only stands in when no summary step has arrived (an older task).
-  const steps = events
-  const lateSummary = task.summary && !events.some((e) => e.kind === 'summary') ? task.summary : null
-  const files = task.files ?? []
+  const lateSummary = it.summary && !events.some((e) => e.kind === 'summary') ? it.summary : null
+  const files = it.files
+  const graphNodes = root.graph?.nodes ?? []
+  const parentTitle = subtaskId && sub?.parent
+    ? (sub.parent === root.id ? root.title : latestByChain(graphNodes).get(sub.parent)?.title ?? null)
+    : null
+  const withSubtasks = hasSubtasks(root)
+  const asking = [...latestByChain(graphNodes).values()].filter((n) => n.chain !== root.id && waiting(n)).length
 
   return (
-    <section className="detail">
-      <header className="detail-bar">
-        <span className={`chip ${task.state}`}>{STATE_LABEL[task.state] ?? task.state}</span>
-        <span className="detail-title">{task.title}</span>
-        <button className="ghost" onClick={onClose} aria-label="Close">✕</button>
-      </header>
+    <>
       <nav className="detail-tabs" role="tablist">
-        {TABS.map(([id, label]) => (
+        {TABS.filter(([id]) => id !== 'subtasks' || withSubtasks).map(([id, label]) => (
           <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => open(id)}>
             {label}{id === 'files' && files.length ? ` (${files.length})` : ''}
+            {id === 'subtasks' && asking > 0 && (
+              <span className="tab-alert" title={`${asking} waiting on an answer`}>{asking}</span>
+            )}
           </button>
         ))}
       </nav>
@@ -596,31 +712,47 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
           Files its open file) across a switch. */}
       <div className="detail-pane" ref={activity.box} onScroll={activity.onScroll} hidden={tab !== 'activity'}>
         <div className="detail-body" ref={activity.content}>
-          <p className="muted small">
-            {task.email} · {task.createdAt?.toDate().toLocaleString()}{task.machine ? ` · on ${task.machine}` : ''}
-            {task.attempts && task.attempts > 1 ? ` · attempt ${task.attempts}` : ''}
-          </p>
-          <details className="problem">
-            <summary className="small muted">Request</summary>
-            <pre>{task.problem}</pre>
-            {task.attachments?.length ? (
-              <p className="small muted">Attached: {task.attachments.map((a) => a.name).join(', ')}</p>
-            ) : null}
-          </details>
+          {subtaskId ? (
+            <p className="muted small">
+              {parentTitle ? `Started by ${parentTitle}` : 'A task under this one'}
+              {sub?.threadTitle ? ` · ${sub.threadTitle}` : ''}
+              {sub?.createdAt ? ` · ${sub.createdAt.toDate().toLocaleString()}` : ''}
+              {it.attempts && it.attempts > 1 ? ` · attempt ${it.attempts}` : ''}
+            </p>
+          ) : (
+            <>
+              <p className="muted small">
+                {root.email} · {root.createdAt?.toDate().toLocaleString()}{root.machine ? ` · on ${root.machine}` : ''}
+                {root.attempts && root.attempts > 1 ? ` · attempt ${root.attempts}` : ''}
+              </p>
+              <details className="problem">
+                <summary className="small muted">Request</summary>
+                <pre>{root.problem}</pre>
+                {root.attachments?.length ? (
+                  <p className="small muted">Attached: {root.attachments.map((a) => a.name).join(', ')}</p>
+                ) : null}
+              </details>
+            </>
+          )}
+          {subtaskId && sub === null && (
+            <p className="muted small">dex has not mirrored this subtask yet; it appears here once it does.</p>
+          )}
           <ol className="steps">
-            {steps.map((e) => e.kind === 'summary' ? (
+            {events.map((e) => e.kind === 'summary' ? (
               <li key={e.id} className="step summary-step"><Summary text={e.text} /></li>
+            ) : e.kind === 'say' ? (
+              <li key={e.id} className="step say"><Said text={e.text} when={e.ts?.toDate()} /></li>
             ) : (
               <li key={e.id} className={`step ${e.kind}`}>
                 <span className="when">{e.ts?.toDate().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
                 <span className="what">{e.text}</span>
               </li>
             ))}
-            {steps.length === 0 && <li className="muted small">Nothing yet. This refreshes every {pollSeconds} s.</li>}
+            {events.length === 0 && <li className="muted small">Nothing yet. This refreshes every {pollSeconds} s.</li>}
           </ol>
-          {task.error && <p className="error">{task.error}</p>}
-          {task.question && task.state === 'awaiting_input' && (
-            <AnswerBox key={task.question.id} task={task} question={task.question} />
+          {it.error && <p className="error">{it.error}</p>}
+          {it.question && it.state === 'awaiting_input' && (
+            <AnswerBox key={it.question.id} task={target} question={it.question} />
           )}
           {lateSummary && <Summary text={lateSummary} />}
         </div>
@@ -635,8 +767,90 @@ function TaskView({ task, pollSeconds, onClose }: { task: Task; pollSeconds: num
           <div className="detail-body">{ready && <FileBrowser files={files} />}</div>
         </div>
       )}
-      <FollowUp task={task} />
-    </section>
+      {withSubtasks && shown.has('subtasks') && (
+        <div className="detail-pane" data-graph-pane hidden={tab !== 'subtasks'}>
+          <div className="detail-body">
+            <Subtasks root={root} open={subtaskId} pollSeconds={pollSeconds} onSubtask={onSubtask} />
+          </div>
+        </div>
+      )}
+      <FollowUp task={target} />
+    </>
+  )
+}
+
+/** The Subtasks tab: the root and every task under it, drawn by dex's own
+ *  FamilyGraph (each attempt a box, an arrow from what started it); a click
+ *  opens that task here. A root mirrored without a graph lists its subtasks. */
+function Subtasks({ root, open, pollSeconds, onSubtask }: {
+  root: Task
+  open: string | null
+  pollSeconds: number
+  onSubtask: (chain: string | null) => void
+}) {
+  const graph = useMemo<DexGraph | null>(() => root.graph ? {
+    project: root.project,
+    // FamilyGraph colours a box by its state: one waiting on a question shows
+    // as waiting, whatever else its state says.
+    nodes: root.graph.nodes.map((n) => ({
+      kind: 'task', package: n.slug, threadId: null, costUsd: null, finishedAt: null,
+      ...n, state: waiting(n) ? 'awaiting_input' : n.state,
+    })) as DexGraph['nodes'],
+    edges: root.graph.edges,
+  } : null, [root.graph, root.project])
+  const chainOf = useMemo(() => new Map(root.graph?.nodes.map((n) => [n.id, n.chain]) ?? []), [root.graph])
+  const active = latestByChain(root.graph?.nodes ?? []).get(open ?? root.id)?.id ?? root.id
+  const go = useCallback((id: string) => {
+    const chain = chainOf.get(id) ?? id
+    onSubtask(chain === root.id ? null : chain)
+  }, [chainOf, onSubtask, root.id])
+
+  const [list, setList] = useState<Subtask[] | null>(null)
+  usePoll(async () => {
+    if (graph) return
+    try { setList(await subtasksOf(root.project, root.id)) } catch { /* shown as loading */ }
+  }, pollSeconds, [root.id, !!graph])
+
+  if (graph) {
+    return (
+      <div className="dex-viewer subtask-graph">
+        <p className="muted small">
+          Every task this one started, at any depth, and each attempt with an arrow from the one before.
+          {open ? ' The open subtask is outlined.' : ''} Amber boxes are waiting on an answer; click a box to open it.
+        </p>
+        <FamilyGraph graph={graph} activeTaskId={active} onOpen={go} />
+      </div>
+    )
+  }
+  return (
+    <ul className="tasks subtask-list">
+      {list === null && <li className="muted small">Loading…</li>}
+      {list?.map((t) => (
+        <li key={t.id} className={`task ${t.id === open ? 'on' : ''}`}>
+          <button className="task-btn" onClick={() => onSubtask(t.id === open ? null : t.id)}>
+            <div className="task-title">{t.title}</div>
+            <div className="task-meta small muted">
+              <span className={`chip ${t.state}`}>{STATE_LABEL[t.state] ?? t.state}</span>
+              {ACTIVE.has(t.state) && t.activity ? <span className="activity">{t.activity}</span> : null}
+            </div>
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** What the agent said to the person (a `say` event, mirrored for game
+ *  chats): its message, as a chat bubble rather than a step line. */
+function Said({ text, when }: { text: string; when?: Date }) {
+  const html = useMemo(() => DOMPurify.sanitize(marked.parse(text, { async: false }) as string), [text])
+  return (
+    <div className="said">
+      <div className="said-who small muted">
+        dex{when ? ` · ${when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+      </div>
+      <div className="said-text prose" dangerouslySetInnerHTML={{ __html: html }} />
+    </div>
   )
 }
 
@@ -677,17 +891,17 @@ function Summary({ text }: { text: string }) {
   )
 }
 
-type Tab = 'activity' | 'preview' | 'files'
-const TABS: [Tab, string][] = [['activity', 'Activity'], ['preview', 'Preview'], ['files', 'Files']]
+type Tab = 'activity' | 'preview' | 'files' | 'subtasks'
+const TABS: [Tab, string][] = [['activity', 'Activity'], ['preview', 'Preview'], ['files', 'Files'], ['subtasks', 'Subtasks']]
 
 /** Hands the task's uploaded files to dex's viewers (viewers/api.ts), under
  *  the made-up root `pkg/`; true once they have them. */
-function usePackage(task: Task): boolean {
+function usePackage(files: TaskFile[] | undefined): boolean {
   const [ready, setReady] = useState(false)
   useLayoutEffect(() => {
-    setFiles(task.files ?? [])
+    setFiles(files ?? [])
     setReady(true)
-  }, [task.files])
+  }, [files])
   return ready
 }
 
@@ -784,7 +998,7 @@ function DownloadButton({ file }: { file: TaskFile }) {
   )
 }
 
-function AnswerBox({ task, question }: { task: Task; question: Question }) {
+function AnswerBox({ task, question }: { task: Target; question: Question }) {
   const [text, setText] = useState('')
   const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle')
   const [error, setError] = useState('')
@@ -793,7 +1007,7 @@ function AnswerBox({ task, question }: { task: Task; question: Question }) {
     setState('sending')
     setError('')
     try {
-      await answer(task.project, task.id, question.id, value.trim())
+      await answer(task.project, task.taskId, question.id, value.trim(), task.subtaskId)
       setState('sent')
     } catch (e) {
       setError(String((e as Error).message ?? e))

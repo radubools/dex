@@ -392,3 +392,22 @@ CREATE TABLE IF NOT EXISTS remote_tasks (
     done       BOOLEAN     NOT NULL DEFAULT false,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+-- "task" from the page, "chat" from a game's chat (remote.py `chat`).
+ALTER TABLE remote_tasks ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'task';
+-- What the root's graph last looked like on Firestore, so it is written only when it changes.
+ALTER TABLE remote_tasks ADD COLUMN IF NOT EXISTS graph_hash TEXT;
+
+-- The tasks under a remote task (what it started, at any depth), each mirrored
+-- like the root under projects/<p>/tasks/<root>/subtasks/<chain>. `task_id` is
+-- the subtask's first attempt (its chain); later attempts fold into it.
+CREATE TABLE IF NOT EXISTS remote_subtasks (
+    root_id    TEXT        NOT NULL REFERENCES remote_tasks(task_id) ON DELETE CASCADE,
+    task_id    TEXT        NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    project    TEXT        NOT NULL,
+    last_seq   BIGINT      NOT NULL DEFAULT 0,
+    last_state TEXT,
+    files      JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    done       BOOLEAN     NOT NULL DEFAULT false,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (root_id, task_id)
+);

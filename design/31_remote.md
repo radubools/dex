@@ -86,9 +86,14 @@ is one module imported from a blob URL and cannot load chunks of its own.
 - **Approvals stay local.** A task waiting on a tool approval shows "waiting
   for the operator" on the page and nothing more; only questions can be
   answered remotely.
-- **No follow-ups or cancel from the page.** A remote user can start a task and
-  answer it, not ask it for a change or stop it; both would be another message
-  `kind` on the same queue.
+- **Approvals on subtasks stay local too.** The Subtasks tab answers a
+  subtask's questions and sends it messages; a tool approval still needs the
+  operator.
+- **The graph is cut to the root.** What a remote task started, at any depth,
+  is mirrored, and so is a task it asked for a change (`continue_task`), but
+  only that task's attempts from the request on: its history, and tasks it
+  merely waited on, stay local. A change taken live by a running attempt (no
+  new attempt) does not appear.
 - **The ID token check has a horizon.** A request is believed if its token was
   valid at `publishTime`, which needs the signing key; Google stops publishing
   old keys after some days, so a request that waited longer than that in the

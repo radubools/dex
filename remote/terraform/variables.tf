@@ -51,3 +51,13 @@ variable "web_app_dist" {
   type        = string
   default     = "../web/dist-app"
 }
+
+variable "native_games" {
+  description = "Bundle id -> display name of each native game that signs in (README: Native games)."
+  type        = map(string)
+  default = {
+    "games.Romans"        = "Aeterna"
+    "games.ManyBuilders"  = "Many Builders"
+    "games.ModelWorkshop" = "Model Workshop"
+  }
+}

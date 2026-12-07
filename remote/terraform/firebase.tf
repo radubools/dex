@@ -24,6 +24,27 @@ data "google_firebase_web_app_config" "remote" {
   web_app_id = google_firebase_web_app.remote.app_id
 }
 
+# The native games (iOS and macOS, ~/games/native) sign in with Google
+# themselves (Google refuses its sign-in inside an embedded web view) and then
+# use Firestore and Pub/Sub as the page does. Registering each one as an Apple
+# app makes Firebase create its iOS OAuth client (CLIENT_ID and
+# REVERSED_CLIENT_ID in its config) and an API key restricted to the app.
+resource "google_firebase_apple_app" "games" {
+  for_each     = var.native_games
+  provider     = google-beta
+  project      = var.project_id
+  bundle_id    = each.key
+  display_name = each.value
+  depends_on   = [google_firebase_project.this]
+}
+
+data "google_firebase_apple_app_config" "games" {
+  for_each   = google_firebase_apple_app.games
+  provider   = google-beta
+  project    = var.project_id
+  app_id     = each.value.app_id
+}
+
 # --- Auth --------------------------------------------------------------------
 
 resource "google_identity_platform_config" "auth" {

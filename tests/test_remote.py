@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -267,6 +268,37 @@ async def test_a_request_becomes_one_local_task_and_is_acked(bridge, db):
     google.request("ml", "req-0001", token="op@x.com|u1", title="Plot it", problem="again")
     await made.poll("ml")
     assert await db.pool.fetchval("SELECT count(*) FROM tasks WHERE project = 'ml'") == 1
+
+
+async def test_a_long_mirror_pass_does_not_hold_up_new_requests(bridge, db, monkeypatch):
+    made, google, *_ = bridge
+    _authorise(google, "op@x.com", "user", "ml")
+    made._last_access = time.monotonic()  # no access sync in this test
+    release = asyncio.Event()
+    passes = 0
+
+    async def slow_mirror_all():
+        nonlocal passes
+        passes += 1
+        await release.wait()
+
+    monkeypatch.setattr(made, "mirror_all", slow_mirror_all)
+    await made.tick()
+    await asyncio.sleep(0)
+    assert passes == 1
+    # The first pass is still writing; a request sent now is pulled anyway,
+    # and no second pass starts over the first.
+    google.request("ml", "req-0002", token="op@x.com|u1", title="Plot it", problem="Plot")
+    await made.tick()
+    await asyncio.sleep(0)
+    assert google.docs["projects/ml/requests/req-0002"]["status"] == "accepted"
+    assert passes == 1
+    release.set()
+    await made._mirroring
+    await made.tick()
+    await asyncio.sleep(0)
+    assert passes == 2
+    await made.stop()
 
 
 async def test_a_request_from_someone_without_a_grant_is_rejected(bridge, db):
@@ -597,3 +629,164 @@ async def test_stop_cancels_the_task_and_others_go_back_to_the_queue(bridge, db)
         ("stop", "Stopped by op"),
         ("stop", "op asked to stop it, but it had already finished"),
     ]
+
+
+# ------------------------------------------------- task graphs and game chats
+
+def _send(google, rid, token, kind, task_id, **body):
+    payload = json.dumps({"kind": kind, "taskId": task_id, "idToken": token, **body})
+    google.queue.setdefault("ml", []).append({"ackId": f"ack-{rid}", "message": {
+        "data": base64.b64encode(payload.encode()).decode(), "publishTime": "2026-11-27T10:00:00Z"}})
+
+
+async def _family(made, google, manager, db):
+    """A remote root that started a child (two attempts, the second asking a
+    question), which started a grandchild; and an unrelated task."""
+    from dex.models import Task
+
+    _authorise(google, "op@x.com", "user", "ml")
+    google.request("ml", "req-0040", token="op@x.com|u1", title="Build", problem="Build the lesson")
+    await made.poll("ml")
+    root = await db.pool.fetchval("SELECT task_id FROM remote_tasks")
+    child = await manager.tasks.create(Task(problem="a model", title="Model", slug="model-x", project="ml",
+                                            state=TaskState.SUCCEEDED))
+    child2 = await manager.tasks.create(Task(problem="again", title="Model", slug="model-x-2", project="ml",
+                                             attempt=2, parent_id=child.id, state=TaskState.AWAITING_INPUT))
+    grand = await manager.tasks.create(Task(problem="a texture", title="Texture", slug="tex-x", project="ml"))
+    stranger = await manager.tasks.create(Task(problem="other", title="Other", slug="other", project="ml"))
+    for a, b in [(root, child.id), (child2.id, grand.id)]:
+        await db.pool.execute("INSERT INTO task_deps (task_id, depends_on, kind) VALUES ($1, $2, 'started')", a, b)
+    return root, child, child2, grand, stranger
+
+
+async def test_the_tasks_under_a_remote_task_are_mirrored_as_a_graph(bridge, db):
+    made, google, manager, bus = bridge
+    root, child, child2, grand, stranger = await _family(made, google, manager, db)
+    await bus.start()
+    bus.publish(Event(type="question", data={"id": "q1", "question": "Which mesh?", "options": ["low", "high"]},
+                      task_id=child2.id, project="ml"))
+    bus.publish(Event(type="tool", data={"name": "Write", "input": {"file_path": "/x/tex.png"}},
+                      task_id=grand.id, project="ml"))
+    await bus.stop()
+    await made.mirror_all()
+
+    doc = google.docs[f"projects/ml/tasks/{root}"]
+    nodes = {n["id"]: n for n in doc["graph"]["nodes"]}
+    assert set(nodes) == {root, child.id, child2.id, grand.id}
+    assert stranger.id not in nodes
+    assert nodes[child2.id]["chain"] == child.id and nodes[child2.id]["question"] is True
+    assert {(e["from"], e["to"], e["kind"]) for e in doc["graph"]["edges"]} == {
+        (root, child.id, "started"), (child.id, child2.id, "attempt"), (child2.id, grand.id, "started")}
+    assert doc["subtasks"] == [child.id, grand.id]
+
+    sub = google.docs[f"projects/ml/tasks/{root}/subtasks/{child.id}"]
+    assert sub["parent"] == root and sub["attempts"] == 2 and sub["state"] == "awaiting_input"
+    assert sub["question"] == {"id": "q1", "text": "Which mesh?", "options": ["low", "high"]}
+    assert google.docs[f"projects/ml/tasks/{root}/subtasks/{grand.id}"]["parent"] == child.id
+    steps = [d["text"] for p, d in google.docs.items() if p.startswith(f"projects/ml/tasks/{root}/subtasks/{grand.id}/events/")]
+    assert len(steps) == 1 and "tex.png" in steps[0]
+
+    # Nothing changed: the graph is not written again.
+    before = sum(1 for c in google.commits for w in c if "graph" in (w["mask"] or []))
+    await made.mirror_all()
+    assert sum(1 for c in google.commits for w in c if "graph" in (w["mask"] or [])) == before
+
+
+async def test_answers_follow_ups_and_stops_reach_a_subtask(bridge, db):
+    made, google, manager, _ = bridge
+    root, child, child2, grand, stranger = await _family(made, google, manager, db)
+    await made.mirror_all()
+    answered = []
+    manager.answer = lambda tid, qid, value: answered.append((tid, qid, value)) or True
+
+    _send(google, "a1", "op@x.com|u1", "answer", root, subtaskId=child.id, questionId="q1", answer="high")
+    _send(google, "a2", "op@x.com|u1", "answer", root, subtaskId=stranger.id, questionId="q1", answer="x")
+    _send(google, "f1", "op@x.com|u1", "followup", root, subtaskId=grand.id, text="Make it darker")
+    _send(google, "s1", "op@x.com|u1", "stop", root, subtaskId=stranger.id)
+    await made.poll("ml")
+
+    assert answered == [(child2.id, "q1", "high")]          # the subtask's latest attempt, not the stranger
+    lines = [(d["kind"], d["text"]) for p, d in google.docs.items()
+             if p.startswith(f"projects/ml/tasks/{root}/subtasks/{grand.id}/events/")]
+    assert ("followup", "Follow-up from op: Make it darker") in lines
+    assert (await manager.tasks.get(stranger.id)).state is TaskState.QUEUED   # not under the root: untouched
+    assert {"ack-a1", "ack-a2", "ack-f1", "ack-s1"} <= set(google.acked)
+
+
+async def test_a_game_chat_message_becomes_a_chat_task(bridge, db, tmp_path, monkeypatch):
+    made, google, manager, bus = bridge
+    game = tmp_path / "games" / "workshop"
+    game.mkdir(parents=True)
+    (game / "dex-assets.json").write_text(json.dumps({"project": "ml", "include": ["*"]}))
+    monkeypatch.setenv("DEX_GAMES_DIR", str(tmp_path / "games"))
+    _authorise(google, "op@x.com", "user", "ml")
+
+    payload = json.dumps({"kind": "chat", "requestId": "chat-0001", "text": "Make the guide wave",
+                          "context": {"view": "lab", "e2e": False}, "idToken": "op@x.com|u1"})
+    google.queue.setdefault("ml", []).append({"ackId": "ack-c1", "message": {
+        "data": base64.b64encode(payload.encode()).decode(), "publishTime": "2026-11-27T10:00:00Z"}})
+    await made.poll("ml")
+
+    assert google.docs["projects/ml/requests/chat-0001"]["status"] == "accepted"
+    task = await manager.tasks.get(google.docs["projects/ml/requests/chat-0001"]["taskId"])
+    assert task.is_chat and "Make the guide wave" in task.problem
+    thread = await ThreadStore(db).get(task.thread_id)
+    assert thread.title == "Chats" and thread.project == "ml"
+    doc = google.docs[f"projects/ml/tasks/{task.id}"]
+    assert doc["kind"] == "chat"
+
+    # A chat mirrors what its agent says, without the hidden context.
+    await bus.start()
+    bus.publish(Event(type="text", data={"text": "Waving now.<dex-context>secret</dex-context>"},
+                      task_id=task.id, project="ml"))
+    await bus.stop()
+    await made.mirror_all()
+    says = [d["text"] for p, d in google.docs.items()
+            if p.startswith(f"projects/ml/tasks/{task.id}/events/") and d["kind"] == "say"]
+    assert says == ["Waving now."]
+
+    # No game for the project: refused, with the reason on the request.
+    monkeypatch.setenv("DEX_GAMES_DIR", str(tmp_path / "nowhere"))
+    payload = json.dumps({"kind": "chat", "requestId": "chat-0002", "text": "hi", "idToken": "op@x.com|u1"})
+    google.queue.setdefault("ml", []).append({"ackId": "ack-c2", "message": {
+        "data": base64.b64encode(payload.encode()).decode(), "publishTime": "2026-11-27T10:00:00Z"}})
+    await made.poll("ml")
+    assert google.docs["projects/ml/requests/chat-0002"]["status"] == "rejected"
+    assert "no game chat" in google.docs["projects/ml/requests/chat-0002"]["reason"]
+
+
+async def test_page_tasks_still_never_mirror_prose(bridge, db):
+    made, google, manager, bus = bridge
+    _authorise(google, "op@x.com", "user", "ml")
+    google.request("ml", "req-0050", token="op@x.com|u1", title="Fit", problem="Fit")
+    await made.poll("ml")
+    root = await db.pool.fetchval("SELECT task_id FROM remote_tasks")
+    await bus.start()
+    bus.publish(Event(type="text", data={"text": "private reasoning out loud"}, task_id=root, project="ml"))
+    await bus.stop()
+    await made.mirror_all()
+    assert not [d for p, d in google.docs.items() if p.startswith(f"projects/ml/tasks/{root}/events/")
+                and d.get("kind") == "say"]
+
+
+async def test_a_task_asked_for_a_change_joins_the_graph_from_that_attempt(bridge, db):
+    from dex.models import Task
+
+    made, google, manager, _ = bridge
+    _authorise(google, "op@x.com", "user", "ml")
+    google.request("ml", "req-0060", token="op@x.com|u1", title="Wave", problem="Make the guide wave")
+    await made.poll("ml")
+    root = await db.pool.fetchval("SELECT task_id FROM remote_tasks")
+    guide = await manager.tasks.create(Task(problem="guide", title="Guide", slug="guide", project="ml",
+                                            state=TaskState.SUCCEEDED))
+    await db.pool.execute("UPDATE tasks SET created_at = now() - interval '1 day' WHERE id = $1", guide.id)
+    await db.pool.execute("INSERT INTO task_deps (task_id, depends_on, kind) VALUES ($1, $2, 'continued')", root, guide.id)
+    redo = await manager.tasks.create(Task(problem="wave", title="Guide", slug="guide-2", project="ml",
+                                           attempt=2, parent_id=guide.id))
+    await made.mirror_all()
+
+    doc = google.docs[f"projects/ml/tasks/{root}"]
+    assert {n["id"] for n in doc["graph"]["nodes"]} == {root, redo.id}       # not the guide's history
+    assert {(e["from"], e["to"], e["kind"]) for e in doc["graph"]["edges"]} == {(root, redo.id, "continued")}
+    assert doc["subtasks"] == [redo.id]
+    assert google.docs[f"projects/ml/tasks/{root}/subtasks/{redo.id}"]["parent"] == root

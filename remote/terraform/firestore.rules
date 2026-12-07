@@ -12,6 +12,8 @@ rules_version = '2';
 //   projects/<slug>                       name, and which machines serve it
 //   projects/<slug>/tasks/<id>            a task's state, summary, files, open question
 //   projects/<slug>/tasks/<id>/events/*   its one-line steps
+//   projects/<slug>/tasks/<id>/subtasks/<chain>(/events/*)
+//                                         each task under it (what it started, at any depth)
 //   projects/<slug>/requests/<id>         accepted or rejected, and why
 // Requests and answers go to Pub/Sub, not here.
 service cloud.firestore {
@@ -52,6 +54,12 @@ service cloud.firestore {
         allow get, list: if granted(project);
         match /events/{event} {
           allow get, list: if granted(project);
+        }
+        match /subtasks/{sub} {
+          allow get, list: if granted(project);
+          match /events/{event} {
+            allow get, list: if granted(project);
+          }
         }
       }
 
