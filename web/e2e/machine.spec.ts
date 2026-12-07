@@ -83,8 +83,8 @@ const lines = (page: Page) => pop(page).locator('.machine-line')
 
 test('a cloud model shows only the lines it has, on hover, first in the header row', async ({ page }) => {
   await open(page, 'Cloud task')
-  // Left of the other header items: the row's first child.
-  await expect(page.locator('.task-panel .panel-meta > :first-child')).toHaveClass(/machine/)
+  // Left of the other stats: the stats row's first child.
+  await expect(page.locator('.task-panel .panel-meta > .panel-stats > :first-child')).toHaveClass(/machine/)
   await button(page).hover()
   await expect(pop(page)).toBeVisible()
   await expect(lines(page)).toHaveCount(2)

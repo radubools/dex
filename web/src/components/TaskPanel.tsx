@@ -14,6 +14,7 @@ const WORKING_STATES = new Set<TaskState>(['queued', 'running', 'awaiting_input'
 import { Attachments, namesOf, type Attached } from './Attachments'
 import { ErrorNote } from './ErrorNote'
 import { MachineButton } from './MachineButton'
+import { makerOf } from '../makers'
 import { Prose } from './Prose'
 import { AssetExplorer } from './AssetExplorer'
 import type { ViewerTarget } from './Viewer'
@@ -66,6 +67,8 @@ export function TaskPanel({
   embedded?: boolean
 }) {
   const [ownTab, setOwnTab] = useState<Tab>('activity')
+  /** Stop was pressed and waits for the reader's yes. */
+  const [confirmStop, setConfirmStop] = useState(false)
   const tab: Tab = embedded ? 'activity' : shownTab ?? ownTab
   const setTab = (next: Tab) => (onTab ? onTab(next) : setOwnTab(next))
   /** A file the summary names: the Files tab, with the file open in the viewer (one step back returns). */
@@ -119,6 +122,7 @@ export function TaskPanel({
   // Anything terminal has nothing left to stop. A
   // paused task is still live: dex will start it again by itself.
   const live = !['succeeded', 'failed', 'cancelled'].includes(task.state)
+  const maker = makerOf(task.model)
   const context = formatContextTokens(task.contextTokens)
   // Tokens per second over the minute up to the task's latest timed call: it
   // stays on the task between calls (a local model can take minutes on one)
@@ -195,11 +199,16 @@ export function TaskPanel({
         <div className={`progress-fill ${task.state}`} style={{ width: `${pct}%` }} />
       </div>
       <div className="panel-meta">
+        {/* Three rows: the state and what it is doing now (bold); the stats
+            with the machine button; the model, the attempt and the buttons. */}
+        <div className="meta-row panel-status">
         {/* Which run this is, since the package's name heads the pane. */}
         {embedded && <span className="embedded-title" title={task.title}>{task.title}</span>}
-        <MachineButton model={task.model} machine={view.machine} speed={latest > 0 ? speed : { in: null, out: null }} />
         <span className={`badge ${task.state}`}>{task.state.replace('_', ' ')}</span>
-        <span className="muted small">{label}</span>
+        <span className="panel-activity" title={label}>{label}</span>
+        </div>
+        <div className="meta-row panel-stats">
+        <MachineButton model={task.model} machine={view.machine} speed={latest > 0 ? speed : { in: null, out: null }} />
         {task.turns != null && <span className="muted small">{task.turns} turns</span>}
         {context && (
           <span className="muted small context-tokens" title="Tokens in the context window after the latest model call">
@@ -221,6 +230,10 @@ export function TaskPanel({
             {task.costIsEstimate ? '~' : ''}
           </span>
         ) : null}
+        </div>
+        <div className="meta-row panel-actions">
+        {/* The maker's logo, then the model. */}
+        {maker && <img className="model-logo" src={maker.logo} alt={maker.name} title={`Made by ${maker.name}`} />}
         {task.model && <span className="muted small">{task.model.replace('claude-', '')}</span>}
         {task.attempt > 1 && <span className="muted small">attempt {task.attempt}</span>}
         {(task.priority ?? 0) >= 2 && ['queued', 'paused', 'blocked'].includes(task.state) && (
@@ -273,8 +286,9 @@ export function TaskPanel({
             ⇡ Prioritize
           </button>
         )}
+        {/* Red, and asks first: stopping ends the agent's run mid-step. */}
         {live && (
-          <button className="ghost-btn small" onClick={() => void cancelTask(task.id)}>Stop</button>
+          <button className="ghost-btn small stop-btn" onClick={() => setConfirmStop(true)}>Stop</button>
         )}
         {/* Resume picks the package back up where it stopped; re-run starts a
             fresh one and leaves this output alone. */}
@@ -302,6 +316,7 @@ export function TaskPanel({
             Re-run
           </button>
         )}
+        </div>
       </div>
 
       {task.state === 'paused' && (
@@ -458,6 +473,38 @@ export function TaskPanel({
           onQueued={(messages) => onQueued(task.id, messages)}
           onRouted={onRouted}
         />
+      )}
+      {confirmStop && (
+        <div className="modal-scrim" onClick={() => setConfirmStop(false)}>
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-stop-title"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => { if (e.key === 'Escape') setConfirmStop(false) }}
+          >
+            <h2 id="confirm-stop-title">Stop this task?</h2>
+            <p className="muted small">
+              <strong>{task.title}</strong> stops now, in the middle of whatever it is
+              doing. What it has written so far stays, and Resume can pick it up again later.
+            </p>
+            <div className="modal-actions">
+              <button className="ghost-btn" autoFocus onClick={() => setConfirmStop(false)}>
+                Cancel
+              </button>
+              <button
+                className="ghost-btn stop-btn"
+                onClick={() => {
+                  setConfirmStop(false)
+                  void cancelTask(task.id)
+                }}
+              >
+                Stop task
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </section>
   )

@@ -31,6 +31,7 @@ header { flex-wrap: wrap; row-gap: 8px; }
 .keys { display: flex; gap: 6px; flex-wrap: wrap; }
 .keys .key { font-size: 11px; color: var(--text); border: 1px solid var(--line); border-radius: 999px;
   padding: 2px 9px; white-space: nowrap; }
+.keys .key.idle { color: var(--muted); }
 .keys .key small { color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 3px; }
 .keys .model { display: inline-flex; align-items: center; gap: 6px; }
 .keys .model::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--add);
@@ -554,9 +555,12 @@ function renderSummary(s) {
   $('rundown').innerHTML = figs.map(([v, label, tip]) =>
     `<span class="fig" data-pop="${escapeHtml(tip)}" data-pop-id="fig-${escapeHtml(label)}" tabindex="0"><b>${escapeHtml(String(v))}</b> ${escapeHtml(label)}</span>`).join('')
   $('rundown').hidden = false
-  // A pill per client answered now (its API key), with its requests when more than one.
-  $('keys').innerHTML = (s.keys || []).map((k) =>
-    `<span class="key" tabindex="0" data-pop-id="key-${escapeHtml(k.key)}" data-pop="${escapeHtml(`Client with API key “${k.key}”: ${k.running} request${k.running === 1 ? '' : 's'} running now`)}">🔑 ${escapeHtml(k.key)}${k.running > 1 ? `<small>×${k.running}</small>` : ''}</span>`).join('')
+  // A pill per client answered now (its API key), with its requests when more than one; a
+  // muted one when no key has a request running.
+  $('keys').innerHTML = (s.keys || []).length
+    ? s.keys.map((k) =>
+      `<span class="key" tabindex="0" data-pop-id="key-${escapeHtml(k.key)}" data-pop="${escapeHtml(`Client with API key “${k.key}”: ${k.running} request${k.running === 1 ? '' : 's'} running now`)}">🔑 ${escapeHtml(k.key)}${k.running > 1 ? `<small>×${k.running}</small>` : ''}</span>`).join('')
+    : `<span class="key idle" tabindex="0" data-pop-id="key-none" data-pop="No API key has a request running now">🔑 no API keys active</span>`
   popRendered()
 }
 

@@ -265,3 +265,93 @@ test('a link with a task, its tab and a file opens all three', async ({ page }) 
   await expect(page).toHaveURL(/[?&]task=task-a&tab=files(&|$)/)
   await expect(page).not.toHaveURL(/[?&]file=/)
 })
+
+test('Stop is red and asks before it stops the task', async ({ page }) => {
+  patch = { state: 'running', activity: 'Write the widget' }
+  const cancels: string[] = []
+  page.on('request', (r) => { if (r.method() === 'POST' && r.url().endsWith('/cancel')) cancels.push(new URL(r.url()).pathname) })
+  await open(page)
+  const stop = page.locator('.task-panel .panel-meta').getByRole('button', { name: 'Stop' })
+  await expect(stop).toHaveCSS('background-color', 'rgb(220, 38, 38)')
+  const dialog = page.getByRole('dialog', { name: 'Stop this task?' })
+  // Cancel, and Escape, leave it running.
+  await stop.click()
+  await expect(dialog).toContainText('Build the widget')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  await stop.click()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  expect(cancels).toEqual([])
+  // Only the dialog's Stop task stops it.
+  await stop.click()
+  await dialog.getByRole('button', { name: 'Stop task' }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(() => cancels).toEqual(['/api/tasks/task-a/cancel'])
+})
+
+for (const size of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+  test(`a long activity line is cut to fit with … (${size.width}px)`, async ({ page }) => {
+    await page.setViewportSize(size)
+    patch = { state: 'running', activity: 'Message story-history-founding: ' + 'the operator asked to play every story and make it better, '.repeat(8) }
+    await open(page)
+    const line = page.locator('.task-panel .panel-activity')
+    await expect(line).toBeVisible()
+    // Once the pane has slid in.
+    await line.evaluate((el) => Promise.all(el.closest('.task-panel')!.getAnimations().map((a) => a.finished)))
+    const m = await line.evaluate((el) => {
+      const panel = el.closest('.task-panel')!
+      const p = panel.getBoundingClientRect()
+      const r = el.getBoundingClientRect()
+      return { overflow: getComputedStyle(el).textOverflow, cut: el.scrollWidth > el.clientWidth,
+        inside: r.right <= p.right + 0.5, panelFits: panel.scrollWidth <= panel.clientWidth, viewport: p.right <= innerWidth + 0.5 }
+    })
+    expect(m).toEqual({ overflow: 'ellipsis', cut: true, inside: true, panelFits: true, viewport: true })
+  })
+}
+
+// The header is always three lines: state and activity; stats; model, attempt and buttons.
+const rowTops = (page: Page) => page.locator('.task-panel .panel-meta > .meta-row').evaluateAll((rows) =>
+  rows.map((r) => { const b = r.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, height: b.height } }))
+const states: Record<string, Record<string, unknown>> = {
+  running: { state: 'running', activity: 'Write the widget', model: 'claude-opus-5-5', attempt: 2 },
+  queued: { state: 'queued', costUsd: 0, turns: null, model: null, canRerun: false, canArchive: false },
+  'failed, nothing to do': { state: 'failed', costUsd: 0, turns: null, model: null, canResume: false, canRerun: false },
+  succeeded: { state: 'succeeded' },
+}
+for (const width of [1920, 1280, 390]) {
+  for (const [name, p] of Object.entries(states)) {
+    test(`the header stays three lines: ${name} at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      patch = p
+      await open(page)
+      await expect(page.locator('.task-panel .panel-activity')).toBeVisible()
+      const rows = await rowTops(page)
+      expect(rows).toHaveLength(3)
+      for (const r of rows) expect(r.height).toBeGreaterThanOrEqual(24)
+      expect(rows[1].top).toBeGreaterThanOrEqual(rows[0].bottom)
+      expect(rows[2].top).toBeGreaterThanOrEqual(rows[1].bottom)
+    })
+  }
+}
+
+// Before the model's name, its maker's logo, the machine button's height.
+for (const [model, maker] of [
+  ['claude-opus-5-5', 'Anthropic'], ['oc:local/splash-qwen4-35b-a3b-q8', 'Qwen (Alibaba)'],
+  ['agy:gemini-4-carbon-medium', 'Google'], ['oc:local/nemotron-3-nano-omni', 'NVIDIA'], ['mystery-1', null],
+] as const) {
+  test(`the model's maker logo: ${model}`, async ({ page }) => {
+    patch = { state: 'running', model }
+    await open(page)
+    const row = page.locator('.task-panel .panel-actions')
+    await expect(row).toContainText(model.replace('claude-', ''))
+    const logo = row.locator('img.model-logo')
+    if (!maker) return expect(logo).toHaveCount(0)
+    await expect(logo).toHaveAttribute('alt', maker)
+    // Loaded, it comes right before the name, and is 24px like the 📊 button.
+    await expect.poll(() => logo.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0)).toBe(true)
+    expect(await logo.evaluate((el) => el.nextElementSibling?.textContent)).toBe(model.replace('claude-', ''))
+    const box = await logo.boundingBox()
+    expect([box?.width, box?.height]).toEqual([24, 24])
+  })
+}

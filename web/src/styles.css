@@ -513,7 +513,23 @@ pre, code, .code-view, .md-code, .tool-out, .error-box, .diff-line code {
 .progress-fill.paused { background: var(--accent); opacity: 0.5; }
 
 .paused-note { margin: 0; padding: 0 14px 8px; }
-.panel-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; }
+/* Three rows: the state and the activity one-liner (bold, ellipsised); the stats with the
+   machine button; the model, the attempt and the buttons.
+   Always three lines, whatever the width, the state or the pane: each row is a block of its own
+   (column direction, full width) and keeps a line's height when it has nothing in it. */
+.panel-meta { display: flex; flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 8px; padding: 10px 14px; }
+.meta-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0;
+  width: 100%; min-height: 24px; }
+.panel-status { flex-wrap: nowrap; }
+/* The model's maker, before its name: the machine button's size (24px tall). */
+.model-logo { width: 24px; height: 24px; flex: none; border-radius: 6px; border: 1px solid var(--line);
+  object-fit: cover; background: #fff; margin-right: -4px; }
+.panel-status .badge { font-weight: 600; flex: none; }
+/* width 0 + grow: the line asks for no width of its own, so a long one can never widen the
+   pane (a nowrap text otherwise counts its whole length toward the pane's minimum width);
+   it takes the room the row leaves and ends in "…". */
+.panel-activity { flex: 1 1 0; width: 0; font-size: 13px; font-weight: 600; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .badge {
   font-size: 11px; padding: 3px 9px; border-radius: 999px;
   background: var(--panel-2); border: 1px solid var(--line); color: var(--muted);
@@ -528,6 +544,10 @@ pre, code, .code-view, .md-code, .tool-out, .error-box, .diff-line code {
   background: var(--panel-2); border: 1px solid var(--line);
 }
 .ghost-btn.small { min-height: 32px; padding: 0 10px; font-size: 12px; }
+/* Stopping a task: red, and it asks first (TaskPanel).
+   A deeper red than --del, so the white label stays readable. */
+.ghost-btn.stop-btn { color: #fff; background: #dc2626; border-color: #dc2626; font-weight: 600; }
+.ghost-btn.stop-btn:hover { background: #b91c1c; border-color: #b91c1c; }
 .ghost-btn.accent { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
 .ghost-btn:disabled { opacity: 0.5; }
 
