@@ -33,7 +33,7 @@ happens when the window fills.
 |---|---|---|---|---|
 | Claude | `claude-…` | `ClaudeSDKClient` (Agent SDK) | Claude Code CLI over stdio, one per run | session id, resumed with `resume=` |
 | Codex | `codex:<model>#<effort>` | `codex.CodexClient` (design 29) | `codex app-server`, JSON-RPC, one per run | a thread, `thread/resume` |
-| OpenCode | `oc:<model>` (Go plan), `oc:local/<id>` (this Mac or Colab) | `opencode.OpencodeClient` (design 28) | `opencode run`, **one process per turn** | `ses_…`, `--session` |
+| OpenCode | `oc:<model>` (Go plan), `oc:local/<id>` (this Mac or Colab) | `opencode.OpencodeClient` (design 28) | `opencode acp` (ACP over stdio), one process per run | `ses_…`, `session/load` |
 | Antigravity | `agy:<model>` | `antigravity.AgyClient` (design 27) | `agy` print mode, stream-json, one per run | a conversation, `--conversation` |
 
 A local model (`oc:local/…`) is OpenCode with one more hop: its requests go
@@ -600,7 +600,7 @@ window size it declares for a local model:
 ```mermaid
 sequenceDiagram
     autonumber
-    participant H as OpenCode (opencode run)
+    participant H as OpenCode (opencode acp)
     participant B as Bridge relay
     participant L as Local model server
     participant R as TaskRunner

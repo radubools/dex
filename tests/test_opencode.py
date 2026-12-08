@@ -13,6 +13,7 @@ from claude_agent_sdk import (
     AssistantMessage,
     PermissionResultAllow,
     PermissionResultDeny,
+    ResultMessage,
     StreamEvent,
     SystemMessage,
     ThinkingBlock,
@@ -196,91 +197,168 @@ def test_the_gate_gets_the_policys_answer_and_shows_the_call() -> None:
         ("t1", "Bash"), ("t2", "Bash"), ("t3", "Bash"), ("t6", "mcp__dex__log_idea"), ("t6.1", "mcp__dex__log_idea")]
 
 
-def test_events_become_sdk_messages() -> None:
+def test_acp_updates_become_sdk_messages() -> None:
     async def decide(_name, data, _ctx):
         return PermissionResultAllow(updated_input=data)
 
     client = _client(decide)
     client._in_turn = True
-    asyncio.run(client._gate({"tool": "shell", "id": "toolu_1", "input": {"command": "ls"}}))
-    asyncio.run(client._gate({"tool": "execute", "id": "toolu_2", "input": {}}))
-    asyncio.run(client._gate({"tool": "dex_log_idea", "id": "toolu_2", "input": {"idea": "x"}}))
-    events = [
-        {"type": "step_start", "sessionID": "ses_1", "part": {}},
-        {"type": "reasoning", "sessionID": "ses_1", "part": {"text": "Count it. "}},
-        {"type": "tool_use", "sessionID": "ses_1", "part": {"id": "toolu_1", "tool": "shell", "state": {
-            "status": "completed", "input": {"command": "ls"}, "output": "a.txt"}}},
-        {"type": "tool_use", "sessionID": "ses_1", "part": {"id": "toolu_2", "tool": "execute", "state": {
-            "status": "completed", "input": {}, "output": "logged"}}},
-        {"type": "tool_use", "sessionID": "ses_1", "part": {"id": "toolu_3", "tool": "read", "state": {
-            "status": "error", "input": {"path": "x"}, "error": "no such file"}}},
-        {"type": "step_finish", "sessionID": "ses_1", "part": {"messageID": "msg_1", "tokens": {
-            "input": 6, "output": 50, "reasoning": 10, "cache": {"read": 100, "write": 20}}}},
-        {"type": "step_finish", "sessionID": "ses_1", "part": {"messageID": "msg_1", "tokens": {"input": 6}}},
-        {"type": "text", "sessionID": "ses_1", "part": {"text": "Done."}},
+    client.session = "ses_1"
+    run = asyncio.run
+    run(client._gate({"tool": "shell", "id": "toolu_1", "input": {"command": "ls"}}))
+    # The code tool runs unasked; a dex tool it calls comes to the gate under an id of its own.
+    run(client._gate({"tool": "execute", "id": "toolu_2", "input": {}}))
+    run(client._gate({"tool": "dex_log_idea", "id": "call_9", "input": {"idea": "x"}}))
+    updates = [
+        {"sessionUpdate": "agent_thought_chunk", "messageId": "m1:reasoning:0", "content": {"type": "text", "text": "Count "}},
+        {"sessionUpdate": "agent_thought_chunk", "messageId": "m1:reasoning:0", "content": {"type": "text", "text": "it."}},
+        {"sessionUpdate": "tool_call", "toolCallId": "toolu_1", "name": "shell", "status": "pending", "rawInput": {}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "status": "completed",
+         "content": [{"type": "content", "content": {"type": "text", "text": "a.txt"}}]},
+        {"sessionUpdate": "tool_call", "toolCallId": "toolu_2", "name": "execute", "status": "pending", "rawInput": {}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "toolu_2", "status": "completed",
+         "content": [{"type": "content", "content": {"type": "text", "text": "logged"}}]},
+        {"sessionUpdate": "tool_call", "toolCallId": "toolu_3", "name": "read", "status": "pending", "rawInput": {}},
+        {"sessionUpdate": "tool_call_update", "toolCallId": "toolu_3", "status": "failed", "rawInput": {"path": "x"},
+         "content": [{"type": "content", "content": {"type": "text", "text": "no such file"}}]},
+        {"sessionUpdate": "agent_message_chunk", "messageId": "m2", "content": {"type": "text", "text": "Do"}},
+        {"sessionUpdate": "agent_message_chunk", "messageId": "m2", "content": {"type": "text", "text": "ne."}},
+        {"sessionUpdate": "usage_update", "used": 10, "size": 100},
     ]
-    for event in events:
-        client._handle(event)
+    for update in updates:
+        client._update(update)
+    client._turn_tokens({"inputTokens": 6, "outputTokens": 50, "thoughtTokens": 10,
+                         "cachedReadTokens": 100, "cachedWriteTokens": 20})
     client._finish_turn(error=None)
     out = _drain(client)
-    assert client.session == "ses_1"
-    assert [m.data["provider"] for m in out if isinstance(m, SystemMessage)] == ["opencode"]
-    thinking = [b.thinking for m in out if isinstance(m, AssistantMessage) for b in m.content
-                if isinstance(b, ThinkingBlock)]
-    assert thinking == ["Count it."]
+    deltas = [m.event["delta"] for m in out if isinstance(m, StreamEvent) and m.event.get("type") == "content_block_delta"]
+    assert "".join(d.get("thinking", "") for d in deltas) == "Count it."
+    assert "".join(d.get("text", "") for d in deltas) == "Done."
     results = {b.tool_use_id: (b.content, b.is_error) for m in out if isinstance(m, UserMessage) for b in m.content}
-    assert results == {"toolu_1": ("a.txt", False), "toolu_2": ("logged", False), "toolu_3": ("no such file", True)}
+    assert results == {"toolu_1": ("a.txt", False), "call_9": ("logged", False), "toolu_3": ("no such file", True)}
     # A call the gate never saw is still shown, with its outcome.
     assert any(isinstance(b, ToolUseBlock) and b.id == "toolu_3" and b.name == "Read"
                for m in out if isinstance(m, AssistantMessage) for b in m.content)
     usages = [m for m in out if isinstance(m, AssistantMessage) and m.usage]
-    assert len(usages) == 1 and usages[0].message_id == "oc-msg_1"  # counted once
+    assert len(usages) == 1
     assert usages[0].usage == {"input_tokens": 6, "output_tokens": 60, "cache_read_input_tokens": 100,
                                "cache_creation_input_tokens": 20, "output_tokens_details": {"thinking_tokens": 10}}
-    text = "".join(m.event["delta"]["text"] for m in out
-                   if isinstance(m, StreamEvent) and m.event.get("type") == "content_block_delta")
-    assert text == "Done."
     result = out[-1]
-    assert (result.result, result.num_turns, result.total_cost_usd, result.is_error) == ("Done.", 1, None, False)
+    assert (result.result, result.num_turns, result.total_cost_usd, result.is_error) == ("Done.", 2, None, False)
 
 
-def test_a_turn_runs_the_model_at_its_effort_and_resumes_the_session() -> None:
-    client = _client(None)
-    args = client._args("hello")
-    assert args[args.index("-m") + 1] == "opencode-go/qwen3.8-flash#medium"
-    # The message goes in on stdin, never as an argument (OpenCode 2.2 recorded
-    # an argument message twice).
-    assert "hello" not in args and "--" not in args and "--session" not in args
-    client.session = "ses_9"
-    assert args != client._args("again") and "ses_9" in client._args("again")
+FAKE_AGENT = r"""
+import json, os, sys
+mode, marker = os.environ.get("FAKE_MODE", ""), os.environ.get("FAKE_MARKER", "")
+log = open(os.environ["FAKE_LOG"], "a")
+OPTS = [{"id": "model", "options": [{"value": "opencode-go/qwen3.8-flash"}, {"value": "opencode/big-pickle"}]},
+        {"id": "effort", "options": [{"value": v} for v in ["none", "low", "medium", "xhigh", "default"]]},
+        {"id": "mode", "options": [{"value": "build"}, {"value": "dex-task"}]}]
+def send(m):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **m}) + "\n"); sys.stdout.flush()
+def update(u):
+    send({"method": "session/update", "params": {"sessionId": "ses_f", "update": u}})
+for line in sys.stdin:
+    m = json.loads(line)
+    log.write(json.dumps({"method": m.get("method"), "params": m.get("params")}) + "\n"); log.flush()
+    method, mid = m.get("method"), m.get("id")
+    if method == "initialize":
+        send({"id": mid, "result": {"protocolVersion": 1}})
+    elif method == "session/new":
+        send({"id": mid, "result": {"sessionId": "ses_f", "configOptions": OPTS}})
+    elif method == "session/load":
+        update({"sessionUpdate": "agent_message_chunk", "messageId": "old", "content": {"type": "text", "text": "replayed"}})
+        send({"id": mid, "result": {"configOptions": OPTS}})
+    elif method == "session/set_config_option":
+        send({"id": mid, "result": {"configOptions": OPTS}})
+    elif method == "session/cancel":
+        pass
+    elif method == "session/prompt":
+        if mode == "stall" and not os.path.exists(marker):
+            open(marker, "w").close()
+            continue
+        if mode == "die":
+            sys.stderr.write("boom: the provider refused\n"); sys.stderr.flush(); sys.exit(3)
+        update({"sessionUpdate": "agent_thought_chunk", "messageId": "m1:reasoning:0", "content": {"type": "text", "text": "Think."}})
+        update({"sessionUpdate": "agent_message_chunk", "messageId": "m2", "content": {"type": "text", "text": "Done."}})
+        send({"id": mid, "result": {"stopReason": "end_turn", "usage": {"inputTokens": 6, "outputTokens": 5}}})
+"""
 
 
-def test_a_run_that_prints_nothing_is_started_once_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(opencode, "STARTUP_TIMEOUT_S", 0.5)
-    marker = tmp_path / "started"
-    # Stalls the first time; the second time it says one thing and ends.
-    script = (f'if [ -e {marker} ]; then echo \'{{"type":"text","sessionID":"ses_2","part":{{"text":"ok"}}}}\'; '
-              f"else touch {marker}; sleep 30; fi")
-    notices = []
+def _fake_turns(tmp_path: Path, prompts: list[str], *, mode: str = "", resume: str | None = None,
+                notices: list | None = None) -> tuple[list, list[dict]]:
+    """Runs turns against a scripted ACP agent; returns the messages and what dex sent it."""
+    import json as _json
+    import sys as _sys
+
+    script = tmp_path / "agent.py"
+    script.write_text(FAKE_AGENT)
+    log = tmp_path / "sent.jsonl"
+    env = {**opencode.os.environ, "FAKE_MODE": mode, "FAKE_MARKER": str(tmp_path / "stalled"), "FAKE_LOG": str(log)}
 
     async def run() -> list:
         client = _client(None)
         client.cwd = tmp_path
-        client.notice = notices.append
-        client._in_turn = True
-        client._launch = (["sh", "-c", script], dict(opencode.os.environ))
-
-        async def nothing() -> None:
-            return None
-
-        client._count_the_rest = nothing
-        client._proc = await client._start()
-        await client._run(client._proc)
-        return _drain(client)
+        client.session = resume
+        client._first_prompt = resume is None
+        client.notice = (notices if notices is not None else []).append
+        client._command = lambda: ([_sys.executable, str(script)], env)
+        out = []
+        try:
+            for prompt in prompts:
+                await client.query(prompt)
+                async for message in client.receive_response():
+                    out.append(message)
+        finally:
+            await client._end_process()
+        return out
 
     out = asyncio.run(run())
+    sent = [_json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    return out, sent
+
+
+def test_a_turn_opens_a_session_on_the_go_model_at_its_effort_as_dex_s_agent(tmp_path: Path) -> None:
+    out, sent = _fake_turns(tmp_path, ["hello", "again"])
+    methods = [m["method"] for m in sent]
+    # One process and one session for the run; each message is a prompt in it.
+    assert methods.count("initialize") == 1 and methods.count("session/new") == 1
+    assert methods.count("session/prompt") == 2
+    settings = {m["params"]["configId"]: m["params"]["value"] for m in sent if m["method"] == "session/set_config_option"}
+    assert settings == {"model": "opencode-go/qwen3.8-flash", "effort": "medium", "mode": "dex-task"}
+    new = next(m for m in sent if m["method"] == "session/new")["params"]
+    # dex's MCP servers are named in the session, so they are there from its first step.
+    assert [s["name"] for s in new["mcpServers"]] == ["dex"] and new["cwd"] == str(tmp_path)
+    prompts = [m["params"]["prompt"][0]["text"] for m in sent if m["method"] == "session/prompt"]
+    assert prompts[0].startswith("<dex-instructions>\nbe brief") and prompts[0].endswith("hello")
+    assert prompts[1] == "again"
+    results = [m for m in out if hasattr(m, "num_turns") and hasattr(m, "is_error")]
+    assert [(r.result, r.is_error) for r in results] == [("Done.", False), ("Done.", False)]
+    assert [m.data["session_id"] for m in out if isinstance(m, SystemMessage)] == ["ses_f"]
+
+
+def test_a_resumed_session_is_loaded_and_its_history_not_shown_again(tmp_path: Path) -> None:
+    out, sent = _fake_turns(tmp_path, ["carry on"], resume="ses_f")
+    assert [m["method"] for m in sent][:2] == ["initialize", "session/load"]
+    assert "session/new" not in [m["method"] for m in sent]
+    text = "".join(m.event["delta"].get("text", "") for m in out
+                   if isinstance(m, StreamEvent) and m.event.get("type") == "content_block_delta")
+    assert text == "Done."  # not "replayed"
+
+
+def test_a_turn_that_hears_nothing_is_started_once_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(opencode, "STARTUP_TIMEOUT_S", 0.5)
+    notices: list = []
+    out, sent = _fake_turns(tmp_path, ["hello"], mode="stall", notices=notices)
     assert notices == ["OpenCode did not start; starting it again."]
-    assert out[-1].result == "ok" and not out[-1].is_error
+    # A new process, which resumes the session rather than starting another.
+    assert [m["method"] for m in sent].count("session/load") == 1
+    assert out[-1].result == "Done." and not out[-1].is_error
+
+
+def test_an_agent_that_dies_fails_the_turn_with_what_it_said(tmp_path: Path) -> None:
+    out, _ = _fake_turns(tmp_path, ["hello"], mode="die")
+    assert out[-1].is_error and "boom: the provider refused" in out[-1].result
 
 
 def test_a_session_resumes_only_on_the_agent_that_kept_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -333,8 +411,7 @@ def test_a_local_model_runs_on_the_local_provider_at_its_efforts_variant(local) 
     options = SimpleNamespace(cwd=str(CWD), model="oc:local/qwen3.8-27b", effort="high", can_use_tool=None,
                               system_prompt="", resume=None, mcp_servers={}, env={}, stderr=None)
     client = OpencodeClient(options)
-    args = client._args("hi")
-    assert args[args.index("-m") + 1] == "local/qwen3.8-27b#high"
+    assert (client.acp_model, client.acp_effort) == ("local/qwen3.8-27b", "high")
     import json as _json
     provider = _json.loads(client._config())["provider"]["local"]
     assert provider["options"]["baseURL"] == "http://127.0.0.1:8100/v1"
@@ -450,31 +527,7 @@ def test_a_local_model_with_effort_fields_also_sends_the_effort_and_budget_by_th
     assert variants["high"]["reasoning_effort"] == "high"
 
 
-@pytest.mark.parametrize("outcome, failed", [("succeeded", False), (None, True), ("failed", True)])
-def test_an_exit_code_after_a_session_that_succeeded_is_not_a_failure(tmp_path: Path, outcome, failed) -> None:
-    # Says its last word, then exits 1 with nothing on stderr: OpenCode's shutdown.
-    script = 'echo \'{"type":"text","sessionID":"ses_3","part":{"text":"Done: package validated."}}\'; exit 1'
-
-    async def run() -> list:
-        client = _client(None)
-        client.cwd = tmp_path
-        client._in_turn = True
-        client._launch = (["sh", "-c", script], dict(opencode.os.environ))
-
-        async def export() -> str | None:
-            return outcome  # what the session's own record says
-
-        client._count_the_rest = export
-        client._proc = await client._start()
-        await client._run(client._proc)
-        return _drain(client)
-
-    last = asyncio.run(run())[-1]
-    assert last.is_error is failed
-    assert (last.result == "OpenCode exited (1)") if failed else (last.result == "Done: package validated.")
-
-
-def test_dex_instructions_say_dex_tools_stay_even_when_the_first_catalog_lacks_them() -> None:
+def test_dex_instructions_say_how_to_call_dex_tools_and_read_skills() -> None:
     options = SimpleNamespace(cwd=str(CWD), model="oc:qwen3.8-flash", effort=None, can_use_tool=None,
                               system_prompt={"type": "preset", "append": "Be dex."}, resume=None,
                               mcp_servers={"dex": object()}, env={}, stderr=None)
@@ -546,3 +599,70 @@ def test_nothing_changes_without_the_router_or_anything_loaded_or_for_a_go_model
     assert opencode.best_local("claude-opus-5-5") == ("claude-opus-5-5", None)
     monkeypatch.setattr(opencode, "router_models", lambda: None)
     assert opencode.best_local("oc:local/qwen4") == ("oc:local/qwen4", None)
+
+
+def test_background_work_is_tracked_and_the_turn_opencode_starts_for_it_ends_when_quiet(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """A command OpenCode moved to the background is pending until its process
+    ends; the turn OpenCode then starts by itself (no prompt, no result over ACP)
+    is shown like any other and ends once nothing more comes."""
+    import subprocess
+
+    monkeypatch.setattr(opencode, "WOKEN_QUIET_S", 0.2)
+
+    async def decide(_name, data, _ctx):
+        return PermissionResultAllow(updated_input=data)
+
+    async def main() -> None:
+        client = _client(decide)
+        client._in_turn, client.session = True, "ses_1"
+        job = subprocess.Popen(["sleep", "30"])
+        try:
+            client._update({"sessionUpdate": "tool_call", "toolCallId": "toolu_1", "name": "shell",
+                            "status": "pending", "rawInput": {"command": "npm run build", "background": True}})
+            client._update({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_1", "status": "completed",
+                            "content": [{"type": "content", "content": {"type": "text", "text":
+                                         "Command moved to the background (shell ID: sh_1)."}}],
+                            "rawOutput": {"metadata": {"status": "running", "shellID": "sh_1", "pid": job.pid}}})
+            client._finish_turn(error=None)
+            assert client.pending_background() == {"sh_1": "npm run build"}
+            assert not client.background_agents()
+            _drain(client)
+            # The command ends, and OpenCode wakes the session to report it.
+            job.kill()
+            job.wait()
+            client._update({"sessionUpdate": "agent_message_chunk", "messageId": "m2",
+                            "content": {"type": "text", "text": "The build passed."}})
+            assert client._in_turn and client.pending_background() == {}
+            await asyncio.sleep(0.6)
+            results = [m for m in _drain(client) if isinstance(m, ResultMessage)]
+            assert not client._in_turn
+            assert [r.result for r in results] == ["The build passed."] and not results[0].is_error
+        finally:
+            job.kill()
+
+    asyncio.run(main())
+
+
+def test_a_woken_turn_waits_for_the_call_it_is_making(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(opencode, "WOKEN_QUIET_S", 0.2)
+
+    async def decide(_name, data, _ctx):
+        return PermissionResultAllow(updated_input=data)
+
+    async def main() -> None:
+        client = _client(decide)
+        client.session = "ses_1"
+        client._background["ses_sub"] = {"what": "research", "pid": None, "agent": True}
+        assert client.background_agents()
+        client._update({"sessionUpdate": "tool_call", "toolCallId": "toolu_9", "name": "read",
+                        "status": "pending", "rawInput": {"filePath": "a.txt"}})
+        assert client._in_turn and client.pending_background() == {}  # the subagent was what ended
+        await asyncio.sleep(0.5)
+        assert client._in_turn  # its call has not come back yet
+        client._update({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_9", "status": "completed",
+                        "content": []})
+        await asyncio.sleep(0.6)
+        assert not client._in_turn
+
+    asyncio.run(main())

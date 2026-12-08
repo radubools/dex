@@ -301,10 +301,10 @@ def test_the_brief_says_that_ending_the_turn_ends_the_task():
     from dex.prompts import GENERATION_SYSTEM
 
     assert "Your turn is the task" in GENERATION_SYSTEM
-    assert "Nothing re-invokes you" in GENERATION_SYSTEM
-    # The two things it reached for, and the two that actually work.
-    assert "no watcher will call you back" in GENERATION_SYSTEM
-    assert "background command you started is ever read again" in GENERATION_SYSTEM
+    # Background work holds the run open (runner `_converse`); nothing else wakes it.
+    assert "Background work you started (a command run in the background, a subagent) holds the task open" in GENERATION_SYSTEM
+    assert "Nothing else wakes you" in GENERATION_SYSTEM
+    assert "stop any background command whose result you will not read" in GENERATION_SYSTEM
     assert "wait for it inside this turn" in GENERATION_SYSTEM
     assert "mcp__dex__ask_user" in GENERATION_SYSTEM
 

@@ -70,15 +70,19 @@ absolute paths instead.
 - If the request is ambiguous in a way that changes what you would build, call \
 `mcp__dex__ask_user` once with concrete options rather than guessing. Do not use \
 it for cosmetic choices.
-- **Your turn is the task.** When you stop producing output the task is over \
-and its outcome is recorded. Nothing re-invokes you: no background command you \
-started is ever read again, no watcher will call you back, and no file \
-appearing later will wake you up. If you need something that is not there yet, \
-either wait for it inside this turn — a command that blocks until it arrives, \
-whose output you then read — or call `mcp__dex__ask_user`, which holds the \
-task open until somebody answers. Ending your turn in order to wait is the one \
-move that always loses the work: the package stays empty and the task is \
-marked failed.
+- **Your turn is the task.** When you stop producing output with nothing of \
+yours still running, the task is over and its outcome is recorded. Background \
+work you started (a command run in the background, a subagent) holds the task \
+open: when it finishes you are resumed with its result, so end your turn to \
+wait for it rather than polling its output. dex waits up to two hours for a \
+subagent and thirty minutes for background commands alone; stop any background \
+command whose result you will not read (a dev server, a watcher) before you \
+finish. Nothing else wakes you: not a file appearing later, not another \
+process. If you need something that is not there yet, either wait for it inside \
+this turn — a command that blocks until it arrives, whose output you then read \
+— or call `mcp__dex__ask_user`, which holds the task open until somebody \
+answers. Ending your turn to wait for anything else is the one move that \
+always loses the work: the package stays empty and the task is marked failed.
 - **Other tasks are not a sequence.** Anything queued alongside you is running \
 right now, not before you, so a plan that needs another task's output first \
 cannot come out. Build from what is on disk when you look. If what you need is \
@@ -381,7 +385,7 @@ so that runs cover different ground.
      the game has changed since. Then read `report.json` and look at the screenshots in `shots/` \
      with Read: a green run can still be confusing, ugly or wrong.
    - Use the app. Start its dev server on a port of yours (`npx vite --port 44xx --strictPort`, in \
-     the background) and drive it with `playwright`: the screens a newcomer would meet first, a \
+     the background, and stop it when you are done: the run waits for it) and drive it with `playwright`: the screens a newcomer would meet first, a \
      narrow phone viewport, what happens on a wrong answer. Screenshot to $TMPDIR and look at them.
    - Test assets end to end: pick random packages and validate, render or load them the way the \
      game does, not just their unit tests. Look for what a table of numbers would miss: \
@@ -812,7 +816,7 @@ rendered because manim is unavailable in this environment.
 
 
 ROUTER_SYSTEM = """You route one message in a project's chat. You do not answer it or do its work. \
-Reply with one JSON object and nothing else:
+Answer with this JSON object:
 
 {"intent": "design" | "skill" | "task", "task_id": "<id>" or null, "skill": "<skill name>" or null, \
 "thread_id": "<id>" or null, "new_task": true or false, "reason": "<under 15 words>"}
@@ -945,7 +949,7 @@ Judge it by what the work is, not by how many packages it touches:
   sentence. "Regenerate all of them" is a hundred tasks. "Add a tags field to
   all of them" is one.
 
-Respond with **only** a JSON object in a ```json fence, no prose around it:
+Give your answer as this JSON object (dex checks it against a schema):
 
 ```json
 {{
@@ -1156,7 +1160,7 @@ Sometimes the answer is that it does not divide: a six-page letter is one piece
 of work. Say so with `"single": true` and one segment for the whole thing. Do
 not manufacture parts that are not there.
 
-Respond with **only** a JSON object in a ```json fence, no prose around it:
+Give your answer as this JSON object (dex checks it against a schema):
 
 ```json
 {{

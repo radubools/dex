@@ -75,18 +75,21 @@ async def test_the_bridge_relays_a_local_models_stream_and_reads_its_deltas() ->
         await task
 
 
-def test_streamed_tokens_become_blocks_and_the_whole_parts_are_not_shown_again(monkeypatch) -> None:
+def test_streamed_tokens_become_blocks_and_acp_s_chunks_are_not_shown_again(monkeypatch) -> None:
     entry = {"id": "m", "url": "http://127.0.0.1:9/v1", "served": "m"}
     monkeypatch.setattr(opencode, "_local", lambda _id: entry)
     options = SimpleNamespace(cwd=".", model="oc:local/m", effort="medium", can_use_tool=None, system_prompt="",
                               resume=None, mcp_servers={}, env={}, stderr=None)
     client = opencode.OpencodeClient(options)
+    client._in_turn = True  # the prompt's turn (an update outside one is a turn OpenCode starts itself)
     assert client._bridge.relay[0] == entry["url"]
     for call in [("start",), ("reasoning", "Let me "), ("reasoning", "think."), ("text", "Done."), ("end",)]:
         client._stream(*call)
-    # OpenCode prints the same reply's parts once they are whole.
-    client._handle({"type": "reasoning", "part": {"text": "Let me think."}})
-    client._handle({"type": "text", "part": {"text": "Done."}})
+    # OpenCode's ACP sends the same reply as chunks too.
+    client._update({"sessionUpdate": "agent_thought_chunk", "messageId": "m1:reasoning:0",
+                    "content": {"type": "text", "text": "Let me think."}})
+    client._update({"sessionUpdate": "agent_message_chunk", "messageId": "m1",
+                    "content": {"type": "text", "text": "Done."}})
     events = []
     while not client._messages.empty():
         m = client._messages.get_nowait()
@@ -99,6 +102,3 @@ def test_streamed_tokens_become_blocks_and_the_whole_parts_are_not_shown_again(m
                      ("content_block_start", "text"), ("content_block_delta", "text_delta"),
                      ("content_block_stop", None)]
     assert client._response == ["Done."]  # the turn's result still has the text
-    # Without streaming (a Go model), whole parts are shown as before.
-    client._handle({"type": "text", "part": {"text": "Again."}})
-    assert client._messages.qsize() == 3

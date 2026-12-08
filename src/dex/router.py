@@ -13,12 +13,25 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, TextBlock, query
+from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock, query
 
 from .config import Config
-from .permissions import NO_TOOLS
 from .prompts import ROUTER_SYSTEM, router_prompt
 from .threads import intent_of
+
+#: The route's shape, as structured output (`output_format`).
+ROUTE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "intent": {"type": "string", "enum": ["design", "skill", "task"]},
+        "task_id": {"type": ["string", "null"]},
+        "skill": {"type": ["string", "null"]},
+        "thread_id": {"type": ["string", "null"]},
+        "new_task": {"type": "boolean"},
+        "reason": {"type": "string"},
+    },
+    "required": ["intent"],
+}
 
 log = logging.getLogger("dex.router")
 
@@ -43,18 +56,21 @@ def _intent(thread: Any) -> str:
 
 
 def parse_route(
-    reply: str, here: Any, threads: list[Any], tasks: list[dict[str, Any]], declared: dict[str, str] | None = None,
+    reply: str | dict[str, Any], here: Any, threads: list[Any], tasks: list[dict[str, Any]], declared: dict[str, str] | None = None,
 ) -> Route | None:
     """What the reply can be trusted for: ids and skills are checked against what it was shown.
 
     `declared` is each enabled skill's thread title, for those that have one.
     None means the message stays where it was posted.
     """
-    found = _OBJECT.search(reply)
-    try:
-        data = json.loads(found.group(0)) if found else None
-    except json.JSONDecodeError:
-        data = None
+    if isinstance(reply, dict):
+        data: Any = reply
+    else:
+        found = _OBJECT.search(reply)
+        try:
+            data = json.loads(found.group(0)) if found else None
+        except json.JSONDecodeError:
+            data = None
     if not isinstance(data, dict) or data.get("intent") not in ("design", "skill", "task"):
         return None
     intent, reason = data["intent"], str(data.get("reason") or "")[:200]
@@ -99,8 +115,8 @@ async def route_message(
     if config.fake_agent:
         return None
     options = ClaudeAgentOptions(
-        system_prompt=ROUTER_SYSTEM, model=model or config.planner_model, allowed_tools=[],
-        disallowed_tools=NO_TOOLS, max_turns=1, permission_mode="dontAsk", setting_sources=[],
+        system_prompt=ROUTER_SYSTEM, model=model or config.planner_model, tools=[],
+        output_format={"type": "json_schema", "schema": ROUTE_SCHEMA}, max_turns=1, permission_mode="dontAsk", setting_sources=[],
         cwd=str(config.workspace),
     )
     prompt = router_prompt(
@@ -113,11 +129,15 @@ async def route_message(
         guide,
     )
     chunks: list[str] = []
+    structured: Any = None
     try:
         async for event in query(prompt=prompt, options=options):
             if isinstance(event, AssistantMessage):
                 chunks += [b.text for b in event.content if isinstance(b, TextBlock)]
+            elif isinstance(event, ResultMessage):
+                structured = event.structured_output
     except Exception:
         log.exception("routing failed")
         return None
-    return parse_route("".join(chunks), here, threads, tasks, declared)
+    reply = structured if isinstance(structured, dict) else "".join(chunks)
+    return parse_route(reply, here, threads, tasks, declared)

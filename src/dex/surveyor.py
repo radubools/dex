@@ -327,6 +327,33 @@ def survey_server(project_dir: Path, attached: list[str] | None = None) -> Any:
 # -------------------------------------------------------------------- parsing
 
 
+def _survey_schema() -> dict[str, Any]:
+    from .sources import ANCHOR_SCHEMA  # noqa: PLC0415
+
+    return {
+        "type": "object",
+        "properties": {
+            "overview": {"type": "string"}, "clarified": {"type": "string"},
+            "single": {"type": "boolean"},
+            "segments": {"type": "array", "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"}, "summary": {"type": "string"},
+                    "extent": {"type": "string"}, "anchor": ANCHOR_SCHEMA,
+                },
+                "required": ["title"],
+            }},
+            "gaps": {"type": "string"},
+        },
+        "required": ["overview", "segments"],
+    }
+
+
+#: The survey's verdict, as structured output (`output_format`): the run's
+#: result is then this JSON, and `parse_survey` reads it whole.
+SURVEY_SCHEMA: dict[str, Any] = _survey_schema()
+
+
 _FENCE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
 

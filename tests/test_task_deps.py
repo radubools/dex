@@ -609,6 +609,8 @@ class StubbornClient(Client):
     """Parks with wait_for_tasks, then keeps calling tools instead of ending its turn."""
 
     interrupted = 0
+    stopped = 0
+    runs_hooks = True
     on_park = None
     poll_with = "mcp__dex__task_status"
 
@@ -620,9 +622,17 @@ class StubbornClient(Client):
         yield AssistantMessage(content=[ToolUseBlock(id="w1", name="mcp__dex__wait_for_tasks", input={})],
                                model="local")
         StubbornClient.on_park()  # the tool ran: the run is parked
+        hooks = (self.options.hooks or {}).get("PreToolUse", []) if StubbornClient.runs_hooks else []
         for i in range(5):  # ...and the agent polls on, with the very same call
             yield AssistantMessage(content=[ToolUseBlock(id=f"s{i}", name=StubbornClient.poll_with, input={})],
                                    model="local")
+            # Claude's CLI runs its PreToolUse hooks before the call; `continue_: False` ends the turn.
+            outs = [await h({"tool_name": StubbornClient.poll_with}, f"s{i}", None) for m in hooks for h in m.hooks]
+            if any(o.get("continue_") is False for o in outs):
+                StubbornClient.stopped += 1
+                yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1,
+                                    is_error=False, num_turns=1, session_id="sess-2", stop_reason="tool_use")
+                return
             if StubbornClient.interrupted:
                 yield ResultMessage(subtype="error_during_execution", duration_ms=1, duration_api_ms=1,
                                     is_error=True, num_turns=1, session_id="sess-2")
@@ -632,11 +642,19 @@ class StubbornClient(Client):
         StubbornClient.interrupted += 1
 
 
+@pytest.mark.parametrize("hooks", [True, False], ids=["claude-hooks", "gate-only"])
 @pytest.mark.parametrize("poll_with", ["mcp__dex__task_status", "mcp__dex__wait_for_tasks"])
-async def test_a_parked_run_that_carries_on_is_ended_by_dex_and_blocked(manager, db, config, monkeypatch, poll_with):
+async def test_a_parked_run_that_carries_on_is_ended_by_dex_and_blocked(manager, db, config, monkeypatch, poll_with,
+                                                                        hooks):
+    """On Claude a PreToolUse hook denies the call and ends the turn; on an agent that
+    reaches dex only through its gate (OpenCode, Codex, Antigravity), dex interrupts it."""
     await threads(db)
     StubbornClient.poll_with = poll_with
+    StubbornClient.runs_hooks = hooks
+    StubbornClient.stopped = 0
     monkeypatch.setattr("dex.runner.ClaudeSDKClient", StubbornClient, raising=False)
+    if not hooks:
+        monkeypatch.setattr(TaskRunner, "_on_claude", lambda self, model: False)
     parent = await manager.submit("tell a story", title="Story", slug="story-stubborn")
     child = await manager.graph.spawn(parent, thread="Backgrounds", title="Prop", brief="prop")
     runner = TaskRunner(parent, config, manager.bus, manager.tasks, SettingsStore(db))
@@ -644,11 +662,14 @@ async def test_a_parked_run_that_carries_on_is_ended_by_dex_and_blocked(manager,
     StubbornClient.interrupted = 0
     StubbornClient.on_park = lambda: setattr(runner, "_park_on", [child.id])
     await runner.run()
+    await runner.settled()  # as the queue does: the state is written in the background
     stored = await manager.tasks.get(parent.id)
     # dex cut the turn at the first call after parking: blocked on the child, not failed.
-    assert StubbornClient.interrupted == 1
+    assert (StubbornClient.stopped, StubbornClient.interrupted) == ((1, 0) if hooks else (0, 1))
     assert stored.state is TaskState.BLOCKED, stored.error
     assert stored.waiting_on == [child.id] and stored.error is None
+    if hooks:
+        return
     # And while parked, the gate refuses any tool before it runs.
     decide = runner._with_diffs(lambda *a: None)
     refused = await decide("Bash", {"command": "node story-e2e.mjs"}, SimpleNamespace(tool_use_id="x"))

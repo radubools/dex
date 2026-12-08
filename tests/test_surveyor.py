@@ -269,3 +269,17 @@ def test_every_segment_reaches_the_rendering():
     for i in range(1, 21):
         assert f"Linked article {i}" in rendered
         assert f"https://x/{i}" in rendered
+
+
+def test_the_survey_schema_reads_back_as_a_survey():
+    """What the survey's structured output holds is what `parse_survey` takes."""
+    import json as _json
+
+    from dex.surveyor import SURVEY_SCHEMA, parse_survey
+
+    assert set(SURVEY_SCHEMA["required"]) <= set(SURVEY_SCHEMA["properties"])
+    verdict = {"overview": "A book.", "single": False, "gaps": "",
+               "segments": [{"title": "Ch 1", "summary": "s", "extent": "pp. 1-9",
+                             "anchor": {"source": "book.pdf", "page": 1, "endPage": 9}}]}
+    survey = parse_survey(_json.dumps(verdict))
+    assert survey.overview == "A book." and [s.title for s in survey.segments] == ["Ch 1"]

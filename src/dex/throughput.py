@@ -26,7 +26,7 @@ out t/s is over the whole call, boundary to last token: what the model took to
 answer, reading included.
 
 A turn's first call also waits for the agent's own process to start (the CLI,
-`opencode run`), which is not the model reading, so its prefill is left out
+`opencode acp`), which is not the model reading, so its prefill is left out
 ("cold"). A call with no token seen is untimed and left out altogether, as is a
 side with no time to divide by: a figure is only ever tokens over the time they
 took.

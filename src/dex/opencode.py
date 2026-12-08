@@ -7,11 +7,12 @@ Claude's and Google's are. OpenCode's pay-as-you-go models (Zen, `opencode/…`)
 and every provider reached with an API key are never offered, and API keys
 are stripped from its environment.
 
-Each turn is one `opencode run --format json` on a private server
-(`--standalone`), resuming the task's session with `--session`.
-`OpencodeClient` turns its events into the Claude Agent SDK's own messages, as
-`antigravity.AgyClient` does for `agy`, so the runner drives it with the code it
-has for Claude.
+Each run is one `opencode acp` process: the Agent Client Protocol, JSON-RPC
+over stdio. The task's session is `session/new` (or `session/load` to resume
+it), each turn a `session/prompt`, an interrupt `session/cancel`, which keeps
+the process. `OpencodeClient` turns its updates into the Claude Agent SDK's own
+messages, as `codex.CodexClient` does for Codex's app-server, so the runner
+drives it with the code it has for Claude.
 
 **Permissions.** dex decides every call. The session runs as `dex-task`, a
 primary agent in dex's own OpenCode config directory (never the operator's),
@@ -22,12 +23,12 @@ the gate is what decides; a gate that cannot reach dex denies.
 
 **dex's tools** are served over HTTP on the loopback interface from the same
 in-process MCP servers a Claude run gets (`antigravity.Bridge`), and named to
-OpenCode as a remote MCP server in the session's inline config.
+OpenCode in `session/new` and `session/load`, so they are connected before the
+session's first step.
 
-**Usage.** Each model call's tokens arrive as it finishes, except the last
-one's, which `opencode run` exits before printing; the session's export has it.
-OpenCode prices a Go call at nothing, so dex prices it at the plan's own list
-rates for that model (`rates`): that is what the plan's limits are counted in.
+**Usage.** ACP reports a turn's tokens with its result. OpenCode prices a Go
+call at nothing, so dex prices it at the plan's own list rates for that model
+(`rates`): that is what the plan's limits are counted in.
 """
 
 from __future__ import annotations
@@ -51,7 +52,6 @@ from claude_agent_sdk import (
     ResultMessage,
     StreamEvent,
     SystemMessage,
-    ThinkingBlock,
     ToolPermissionContext,
     ToolResultBlock,
     ToolUseBlock,
@@ -74,24 +74,14 @@ PREFERRED = ("qwen3.8-flash",)
 #: The agent every dex session runs as, and where dex keeps its config.
 AGENT = "dex-task"
 
-#: Added to dex's instructions for an OpenCode run with dex's tools. OpenCode
-#: lists in a run's first step only the MCP servers connected by then, and
-#: dex's connects a moment after the run starts: a task's first step, and the
-#: first after dex resumed it, saw no dex tools, or was told they were "no
-#: longer available", and one decided it could not start its dependency tasks.
+#: Added to dex's instructions for an OpenCode run with dex's tools: how to call them.
 TOOLS_NOTE = """
 
 **dex's own tools are always yours.** Asking the operator, starting a task this
 one depends on (`start_task`), a power task for code you may not change
 (`start_power_task`), waiting for tasks, a task's status, continuing a task and
 the project's threads are dex's MCP server, called as `tools.dex.<name>` inside
-`execute`. OpenCode connects to that server a moment after each run starts, so
-the first step of a run (and the first after dex resumes a task) may list none
-of them, or say they are "no longer available"; the next step lists them again.
-That is the connection, not a change in what this task may do. Do work that
-needs none of them first and call them a step later; never skip a dependency
-task, a question or a wait because the catalog once said its tool was missing.
-Only if one is still missing several steps on, say so in your summary.
+`execute`.
 
 **Skills are read with the `read` tool**: each skill's `SKILL.md`, at the path
 the skills list in the brief gives."""
@@ -114,6 +104,14 @@ STARTUP_TIMEOUT_S = 150.0
 #: minutes for a 27B), and its first output waits for the whole prompt to be read
 #: on this Mac, with other tasks' prompts batched beside it.
 LOCAL_STARTUP_TIMEOUT_S = 900.0
+
+#: A turn OpenCode starts by itself when background work it left running ends
+#: (a command past its two minutes or run with `background: true`, a subagent):
+#: ACP sends no prompt result for it, so it is taken as over once nothing has
+#: come for this long with no call under way. A local model can think for a
+#: while before its first token.
+WOKEN_QUIET_S = float(os.environ.get("DEX_OC_WOKEN_QUIET_S", 30))
+LOCAL_WOKEN_QUIET_S = float(os.environ.get("DEX_OC_LOCAL_WOKEN_QUIET_S", 180))
 #: How long a local model's request waits in the model router for memory to load it, while
 #: other models are busy, before a capacity error: short enough that the load fits in
 #: LOCAL_STARTUP_TIMEOUT_S after it.
@@ -626,17 +624,22 @@ class OpencodeError(RuntimeError):
 
 
 class OpencodeClient:
-    """`ClaudeSDKClient`'s interface, over `opencode run --format json`.
+    """`ClaudeSDKClient`'s interface, over OpenCode's ACP server (`opencode acp`).
 
     Takes the `ClaudeAgentOptions` the Claude run is built with and reads what
     applies: the directory, the model and effort, the appended system prompt,
     the permission callback, dex's MCP servers, the session to resume and the
-    environment. Yields Claude SDK messages: text as `StreamEvent`s, reasoning
-    as a `ThinkingBlock`, each tool call as an `AssistantMessage` with its
-    `ToolUseBlock` and its outcome as a `UserMessage`, each model call's tokens
-    as an `AssistantMessage` with usage, and one `ResultMessage` per turn.
+    environment. Yields Claude SDK messages: text and reasoning as
+    `StreamEvent`s as they arrive, each tool call as an `AssistantMessage`
+    with its `ToolUseBlock` and its outcome as a `UserMessage`, the turn's
+    tokens as an `AssistantMessage` with usage, and one `ResultMessage` per
+    turn.
 
-    A turn is one process, so an interrupt ends it and the session stays.
+    One `opencode acp` process serves the task's whole run: JSON-RPC over
+    stdio (the Agent Client Protocol). A session is `session/new`, or
+    `session/load` to resume one, with dex's MCP servers named in it, so they
+    are connected before the first step; each turn is a `session/prompt`, and
+    an interrupt is `session/cancel`, which keeps the process and the session.
     """
 
     def __init__(self, options: Any, *, notice: Callable[[str], None] | None = None,
@@ -661,19 +664,30 @@ class OpencodeClient:
         if local and local.get("working", True):
             self.system = (self.system + "\n\n" if self.system else "") + LOCAL_WORKING
         # A local model's requests go through this run's bridge, which streams
-        # its reasoning and text into dex as they arrive (OpenCode's run prints
-        # a part only once it is whole).
+        # its reasoning and text into dex as they arrive, with the proxy's
+        # machine readings; ACP's own chunks of them are then not shown twice.
         entry = _local(self.model) if is_local(self.model) else None
         self._bridge = Bridge(servers, self._gate,
                               relay=(str(entry["url"]), self._stream) if entry else None)
-        #: The streamed block open now, (kind, index), and whether text or
-        #: thinking streamed since OpenCode last printed a whole part of it.
+        #: The streamed block open now, (kind, index), and the ACP message it belongs to.
         self._stream_block: tuple[str, int] | None = None
+        self._stream_message: str | None = None
         self._streamed_text = False
         self._streamed_thinking = False
         self._servers = tuple(sorted(self._bridge.servers, key=len, reverse=True))
         self._proc: asyncio.subprocess.Process | None = None
-        self._runner: asyncio.Task[Any] | None = None
+        self._readers: list[asyncio.Task[Any]] = []
+        self._stderr: list[str] = []
+        #: JSON-RPC requests waiting for their answer, by id.
+        self._pending: dict[int, asyncio.Future[Any]] = {}
+        self._seq = 0
+        #: The session this process has open and configured, if any.
+        self._open_session: str | None = None
+        #: While `session/load` replays the session's history: not shown again.
+        self._loading = False
+        #: Whether anything came from the agent since the turn's prompt went in.
+        self._heard = False
+        self._turn: asyncio.Task[Any] | None = None
         self._messages: asyncio.Queue[Any] = asyncio.Queue()
         self._first_prompt = not options.resume
         self._in_turn = False
@@ -683,31 +697,47 @@ class OpencodeClient:
         self._index = 0
         self._error: str | None = None
         self._response: list[str] = []
+        self._response_message: str | None = None
         self._turn_usage: dict[str, Any] = {}
+        #: The model calls of this turn (ACP message ids), counted as its steps.
+        self._message_ids: set[str] = set()
         #: Model calls whose tokens have been counted, by message id.
         self._counted: set[str] = set()
         #: Calls shown when the gate saw them, waiting for their outcome; every
-        #: call shown; and how many calls each code tool's run has made.
+        #: call shown; how many calls each code tool's run has made; the calls
+        #: dex allowed at the gate; and each call ACP told of, its tool and input.
         self._open_tools: set[str] = set()
         self._shown: set[str] = set()
         self._calls: dict[str, int] = {}
+        self._allowed: set[str] = set()
+        self._acp_calls: dict[str, dict[str, Any]] = {}
         self._announced = False
-        #: How the turn's process is started, for a start that stalls.
-        self._launch: tuple[list[str], dict[str, str]] = ([], {})
-        self._stdin = b""
+        #: Background work still running, by id: what it is, its process id
+        #: (a command's) and whether it is a subagent; oldest first.
+        self._background: dict[str, dict[str, Any]] = {}
+        #: The turn under way is one OpenCode started itself (see WOKEN_QUIET_S).
+        self._woken = False
+        self._woken_watch: asyncio.Task[Any] | None = None
+        self._last_update = 0.0
 
     @property
     def _startup_timeout(self) -> float:
         return LOCAL_STARTUP_TIMEOUT_S if is_local(self.model) else STARTUP_TIMEOUT_S
 
     @property
+    def acp_model(self) -> str:
+        """The model as OpenCode's ACP names it: `local/<id>`, else the Go plan's."""
+        return self.model if is_local(self.model) else f"{PROVIDER}/{self.model}"
+
+    @property
+    def acp_effort(self) -> str | None:
+        """The model's variant for this effort (a local model's carries its thinking budget)."""
+        return local_variant(self.effort) if is_local(self.model) else variant(self.model, self.effort)
+
+    @property
     def model_ref(self) -> str:
-        if is_local(self.model):
-            # "local/<id>": the provider _config declares, at the variant for
-            # this effort (its thinking budget and reply cap).
-            return f"{self.model}#{local_variant(self.effort)}"
-        chosen = variant(self.model, self.effort)
-        return f"{PROVIDER}/{self.model}" + (f"#{chosen}" if chosen else "")
+        chosen = self.acp_effort
+        return self.acp_model + (f"#{chosen}" if chosen else "")
 
     # -------------------------------------------------------------- lifecycle
 
@@ -723,11 +753,9 @@ class OpencodeClient:
         await self._bridge.stop()
 
     def _config(self) -> str:
-        """The session's inline config: dex's MCP servers, at this run's address,
-        and the local provider when the model is a local one."""
-        config: dict[str, Any] = {"mcp": {"servers": {
-            name: {"type": "remote", "url": self._bridge.url(f"mcp/{name}"), "oauth": False}
-            for name in self._bridge.servers}}}
+        """The process's inline config: the local provider when the model is a
+        local one. dex's MCP servers are named per session (`_mcp_servers`)."""
+        config: dict[str, Any] = {}
         entry = _local(self.model) if is_local(self.model) else None
         if entry:
             provider = local_provider(entry, local_api_key(self.project), self.task_id)
@@ -738,12 +766,38 @@ class OpencodeClient:
             config["compaction"] = {**LOCAL_COMPACTION, **(entry.get("compaction") or {})}
         return json.dumps(config)
 
-    def _args(self, prompt: str) -> list[str]:
-        return [str(cli()), "run", "--standalone", "--format", "json", "--thinking", "--agent", AGENT,
-                "-m", self.model_ref, *(["--session", self.session] if self.session else [])]
+    def _mcp_servers(self) -> list[dict[str, Any]]:
+        return [{"type": "http", "name": name, "url": self._bridge.url(f"mcp/{name}"), "headers": []}
+                for name in self._bridge.servers]
+
+    def _command(self) -> tuple[list[str], dict[str, str]]:
+        env = _env()
+        env.update({k: v for k, v in (self.options.env or {}).items() if not API_KEY_PATTERN.search(k)})
+        env.update({"OPENCODE_CONFIG_DIR": str(HOME), "OPENCODE_CONFIG_CONTENT": self._config(),
+                    "DEX_OC_GATE": self._bridge.url("gate"),
+                    # OpenCode takes its directory from PWD, not the process's.
+                    "PWD": str(self.cwd)})
+        return [str(cli()), "acp"], env
+
+    async def _start(self) -> None:
+        args, env = self._command()
+        self._stderr = []
+        proc = await asyncio.create_subprocess_exec(
+            *args, cwd=str(self.cwd), env=env, start_new_session=True,
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            limit=64 * 1024 * 1024,
+        )
+        self._proc = proc
+        self._open_session = None
+        self._readers = [asyncio.create_task(self._read(proc), name="dex-opencode-acp"),
+                         asyncio.create_task(self._read_stderr(proc), name="dex-opencode-stderr")]
+        await self._request("initialize", {"protocolVersion": 1, "clientCapabilities": {
+            "fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}},
+            timeout=self._startup_timeout)
 
     async def _end_process(self) -> None:
         proc, self._proc = self._proc, None
+        self._open_session = None
         if proc is not None and proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGINT)
@@ -753,62 +807,224 @@ class OpencodeClient:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL)
                 await proc.wait()
-        runner, self._runner = self._runner, None
-        if runner is not None and runner is not asyncio.current_task():
-            runner.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await runner
+        readers, self._readers = self._readers, []
+        for reader in readers:
+            if reader is not asyncio.current_task():
+                reader.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await reader
+        self._fail_pending("OpenCode was stopped")
+
+    def _fail_pending(self, why: str) -> None:
+        pending, self._pending = self._pending, {}
+        for future in pending.values():
+            if not future.done():
+                future.set_exception(OpencodeError(why))
+
+    # ------------------------------------------------------------ JSON-RPC
+
+    def _write(self, message: dict[str, Any]) -> None:
+        proc = self._proc
+        if proc is None or proc.stdin is None or proc.returncode is not None:
+            raise OpencodeError("OpenCode is not running")
+        proc.stdin.write((json.dumps({"jsonrpc": "2.0", **message}) + "\n").encode())
+
+    async def _request(self, method: str, params: dict[str, Any], *, timeout: float | None = None) -> dict[str, Any]:
+        self._seq += 1
+        request_id = self._seq
+        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = future
+        try:
+            self._write({"id": request_id, "method": method, "params": params})
+            assert self._proc is not None and self._proc.stdin is not None
+            await self._proc.stdin.drain()
+            reply = await (asyncio.wait_for(future, timeout) if timeout else future)
+        finally:
+            self._pending.pop(request_id, None)
+        if "error" in reply:
+            error = reply["error"] if isinstance(reply["error"], dict) else {"message": str(reply["error"])}
+            data = error.get("data")
+            detail = data.get("message") if isinstance(data, dict) and data.get("message") else ""
+            raise OpencodeError(f"OpenCode: {detail or error.get('message') or error} ({method})")
+        return reply.get("result") or {}
+
+    async def _notify(self, method: str, params: dict[str, Any]) -> None:
+        self._write({"method": method, "params": params})
+        assert self._proc is not None and self._proc.stdin is not None
+        await self._proc.stdin.drain()
+
+    async def _read(self, proc: asyncio.subprocess.Process) -> None:
+        assert proc.stdout is not None
+        while line := await proc.stdout.readline():
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            try:
+                if "method" in message and "id" in message:
+                    await self._answer(message)
+                elif "method" in message:
+                    params = message.get("params") or {}
+                    if message["method"] == "session/update" and not self._loading:
+                        self._update(params.get("update") or {})
+                elif "id" in message:
+                    future = self._pending.get(message["id"])
+                    if future is not None and not future.done():
+                        future.set_result(message)
+            except Exception:
+                log.exception("could not handle an OpenCode message")
+        await proc.wait()
+        if proc is self._proc:
+            self._open_session = None
+            tail = self._stderr[-1] if self._stderr else ""
+            self._fail_pending(tail or f"OpenCode exited ({proc.returncode})")
+
+    async def _read_stderr(self, proc: asyncio.subprocess.Process) -> None:
+        assert proc.stderr is not None
+        while line := await proc.stderr.readline():
+            text = line.decode(errors="replace").rstrip()
+            if text:
+                self._stderr = [*self._stderr[-50:], text]
+                if self.options.stderr is not None and not text.startswith("timestamp="):
+                    with contextlib.suppress(Exception):
+                        self.options.stderr(text)
+
+    async def _answer(self, message: dict[str, Any]) -> None:
+        """A request from OpenCode. Only permission is answered: dex's gate has
+        decided each call before OpenCode asks (its agent allows everything),
+        so a call the gate allowed is allowed, and any other is put to the gate."""
+        request_id, params = message["id"], message.get("params") or {}
+        if message["method"] != "session/request_permission":
+            self._write({"id": request_id, "error": {"code": -32601, "message": "not supported by dex"}})
+            return
+        call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+        options = [o for o in params.get("options") or [] if isinstance(o, dict)]
+        call_id = str(call.get("toolCallId") or "")
+        allowed = call_id in self._allowed
+        if not allowed:
+            known = self._acp_calls.get(call_id, {})
+            verdict = await self._gate({"tool": call.get("name") or known.get("name"), "id": call_id,
+                                        "input": call.get("rawInput") or known.get("input") or {}})
+            allowed = verdict.get("decision") == "allow"
+        kind = "allow_once" if allowed else "reject_once"
+        chosen = next((o["optionId"] for o in options if o.get("kind") == kind), None)
+        outcome = {"outcome": "selected", "optionId": chosen} if chosen else {"outcome": "cancelled"}
+        self._write({"id": request_id, "result": {"outcome": outcome}})
 
     # ---------------------------------------------------- the SDK's interface
 
+    async def _session(self) -> None:
+        """This process, with the task's session open on the right model and agent."""
+        if self._proc is None or self._proc.returncode is not None:
+            await self._start()
+        if self._open_session and self._open_session == self.session:
+            return
+        params = {"cwd": str(self.cwd), "mcpServers": self._mcp_servers()}
+        if self.session:
+            # Its history comes back as updates first: already on record, not shown again.
+            self._loading = True
+            try:
+                opened = await self._request("session/load", {"sessionId": self.session, **params},
+                                             timeout=self._startup_timeout)
+            finally:
+                self._loading = False
+        else:
+            opened = await self._request("session/new", params, timeout=self._startup_timeout)
+            self.session = str(opened["sessionId"])
+        await self._configure(opened.get("configOptions") or [])
+        self._open_session = self.session
+        if not self._announced:
+            self._announced = True
+            self._messages.put_nowait(SystemMessage(subtype="init", data={
+                "session_id": self.session, "model": PREFIX + self.model, "provider": "opencode"}))
+
+    async def _configure(self, offered: list[dict[str, Any]]) -> None:
+        """The session's model (the Go plan's, or a local one), its effort, and dex's agent."""
+        def values(options: list[dict[str, Any]], key: str) -> set[str]:
+            entry = next((o for o in options if o.get("id") == key), {})
+            return {str(v.get("value")) for v in entry.get("options") or [] if isinstance(v, dict)}
+
+        if self.acp_model not in values(offered, "model"):
+            raise OpencodeError(f"OpenCode does not offer {self.acp_model}")
+        settings = await self._request("session/set_config_option", {
+            "sessionId": self.session, "configId": "model", "value": self.acp_model})
+        offered = settings.get("configOptions") or offered
+        chosen = self.acp_effort
+        if chosen and chosen in values(offered, "effort"):
+            await self._request("session/set_config_option", {
+                "sessionId": self.session, "configId": "effort", "value": chosen})
+        await self._request("session/set_config_option", {
+            "sessionId": self.session, "configId": "mode", "value": AGENT})
+
     async def query(self, prompt: str) -> None:
         """Start a turn. Its messages, and its result, arrive on the stream."""
-        await self._end_process()
+        if self._turn is not None and not self._turn.done():
+            await self.interrupt()
         if self._first_prompt and self.system:
             # OpenCode keeps its own system prompt, which is what teaches the
             # model its tools; dex's part goes in front of the first message.
             prompt = f"<dex-instructions>\n{self.system}\n</dex-instructions>\n\n{prompt}"
         self._first_prompt = False
-        self._in_turn, self._interrupted = True, False
+        if self._woken and self._in_turn:
+            self._finish_turn(error=None)
+        self._in_turn, self._interrupted, self._woken = True, False, False
         self._turn_started, self._steps = time.time(), 0
         self._error, self._response, self._turn_usage = None, [], {}
-        env = _env()
-        env.update({k: v for k, v in (self.options.env or {}).items() if not API_KEY_PATTERN.search(k)})
-        env.update({"OPENCODE_CONFIG_DIR": str(HOME), "OPENCODE_CONFIG_CONTENT": self._config(),
-                    "DEX_OC_GATE": self._bridge.url("gate"),
-                    # OpenCode takes its directory from PWD, not the process's.
-                    "PWD": str(self.cwd)})
-        self._launch = (self._args(prompt), env)
-        # The message goes in on stdin, as it is. Given as arguments (after
-        # `--`, so that one starting with a dash is not read as a flag),
-        # OpenCode 2.2 recorded it twice, each copy in quotes: every task's
-        # brief was sent to the model twice over.
-        self._stdin = prompt.encode()
-        self._proc = await self._start()
-        self._runner = asyncio.create_task(self._run(self._proc), name="dex-opencode-run")
+        self._response_message = None
+        self._message_ids = set()
+        self._turn = asyncio.create_task(self._run_turn(prompt), name="dex-opencode-turn")
 
-    async def _start(self) -> asyncio.subprocess.Process:
-        args, env = self._launch
-        message = self._stdin
-        proc = await asyncio.create_subprocess_exec(
-            *args, cwd=str(self.cwd), env=env, start_new_session=True,
-            stdin=asyncio.subprocess.PIPE if message else asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            limit=64 * 1024 * 1024,
-        )
-        if message and proc.stdin is not None:
-            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                proc.stdin.write(message)
-                await proc.stdin.drain()
-            proc.stdin.close()
-        return proc
+    async def _run_turn(self, prompt: str) -> None:
+        try:
+            await self._session()
+            reply = await self._prompt(prompt)
+        except (OpencodeError, OSError, TimeoutError) as exc:
+            error: str | None = str(exc) or type(exc).__name__
+        else:
+            self._turn_tokens(reply.get("usage"))
+            stop = reply.get("stopReason")
+            error = None if stop in (None, "end_turn") else (
+                "interrupted" if stop == "cancelled" else f"OpenCode stopped: {stop}")
+        if self._interrupted:
+            return  # `interrupt` ends the turn
+        self._finish_turn(error=self._error or error)
+
+    async def _prompt(self, prompt: str, *, retried: bool = False) -> dict[str, Any]:
+        """One `session/prompt`. OpenCode has been seen to stall before its
+        server answers, with nothing said, now and then: a turn that hears
+        nothing at all for the startup timeout is started once more, on a new
+        process that resumes the session."""
+        self._heard = False
+        sent = asyncio.ensure_future(self._request("session/prompt", {
+            "sessionId": self.session, "prompt": [{"type": "text", "text": prompt}]}))
+        deadline = time.monotonic() + self._startup_timeout
+        while True:
+            done, _ = await asyncio.wait({sent}, timeout=min(5.0, self._startup_timeout))
+            if done:
+                return sent.result()
+            if self._heard or time.monotonic() < deadline:
+                continue
+            sent.cancel()
+            if retried or self._interrupted:
+                raise OpencodeError(f"OpenCode said nothing for {self._startup_timeout:.0f}s")
+            self.notice("OpenCode did not start; starting it again.")
+            await self._end_process()
+            await self._session()
+            return await self._prompt(prompt, retried=True)
 
     async def interrupt(self) -> None:
-        """Stop the turn under way: the process ends, the session stays."""
+        """Stop the turn under way: `session/cancel`; the process and the session stay."""
         if not self._in_turn:
             return
         self._interrupted = True
-        await self._end_process()
+        turn = self._turn
+        try:
+            if self.session and self._proc is not None and self._proc.returncode is None:
+                await self._notify("session/cancel", {"sessionId": self.session})
+            if turn is not None and turn is not asyncio.current_task():
+                await asyncio.wait_for(asyncio.shield(turn), 15)
+        except (OpencodeError, OSError, TimeoutError):
+            await self._end_process()
         self._finish_turn(error="interrupted")
 
     async def receive_messages(self) -> AsyncIterator[Any]:
@@ -827,6 +1043,12 @@ class OpencodeClient:
     # --------------------------------------------------------------- the gate
 
     async def _gate(self, payload: dict[str, Any]) -> dict[str, Any]:
+        verdict = await self._judge(payload)
+        if verdict.get("decision") == "allow" and payload.get("id"):
+            self._allowed.add(str(payload["id"]))
+        return verdict
+
+    async def _judge(self, payload: dict[str, Any]) -> dict[str, Any]:
         """The plugin's question: may this call run? The policy answers.
 
         The stream shows a call only once it has finished, so the call is
@@ -907,14 +1129,6 @@ class OpencodeClient:
             self._event({"type": "content_block_stop", "index": self._stream_block[1]})
             self._stream_block = None
 
-    def _text(self, text: str) -> None:
-        """A finished text part, as one block: OpenCode's run prints whole parts."""
-        self._index += 1
-        self._event({"type": "content_block_start", "index": self._index, "content_block": {"type": "text"}})
-        self._event({"type": "content_block_delta", "index": self._index, "delta": {"type": "text_delta", "text": text}})
-        self._event({"type": "content_block_stop", "index": self._index})
-        self._response.append(text)
-
     def _tool_use(self, tool_id: str, name: str, shaped: dict[str, Any]) -> None:
         if tool_id in self._open_tools:
             return
@@ -942,140 +1156,167 @@ class OpencodeClient:
         self._messages.put_nowait(AssistantMessage(
             content=[], model=PREFIX + self.model, usage=usage, message_id=f"oc-{message_id}"))
 
-    def _handle(self, event: dict[str, Any]) -> None:
-        if event.get("sessionID") and not self.session:
-            self.session = str(event["sessionID"])
-        if not self._announced and self.session:
-            self._announced = True
-            self._messages.put_nowait(SystemMessage(subtype="init", data={
-                "session_id": self.session, "model": PREFIX + self.model, "provider": "opencode"}))
-        kind = event.get("type")
-        part = event.get("part") if isinstance(event.get("part"), dict) else {}
-        if kind == "text" and part.get("text"):
-            if self._streamed_text:
-                # Already shown as it streamed: kept for the turn's result only.
-                self._streamed_text = False
-                self._response.append(str(part["text"]))
-            else:
-                self._text(str(part["text"]))
-        elif kind == "reasoning" and self._streamed_thinking:
-            self._streamed_thinking = False  # already shown as it streamed
-        elif kind == "reasoning" and str(part.get("text") or "").strip():
-            self._messages.put_nowait(AssistantMessage(
-                content=[ThinkingBlock(thinking=str(part["text"]).strip(), signature="")], model=PREFIX + self.model))
-        elif kind == "tool_use":
-            state = part.get("state") if isinstance(part.get("state"), dict) else {}
-            tool_id = str(part.get("id") or part.get("callID") or "")
-            ok = state.get("status") == "completed"
-            output = str(state.get("output") if ok else state.get("error") or "") or str(state.get("output") or "")
-            if part.get("tool") == CODE_TOOL:
-                # Its calls were shown as they were asked about; they end with it.
-                for inner in [t for t in self._open_tools if t.startswith(tool_id + ".") or t == tool_id]:
-                    self._tool_result(inner, output, ok=ok)
-                return
-            if tool_id not in self._open_tools and tool_id not in self._shown:
-                # Never gated (refused before it reached the gate, or a tool
-                # the gate is not asked about): shown now, as it was called.
-                name, shaped = claude_shape(part.get("tool"), state.get("input"), self.cwd, self._servers)
-                self._tool_use(tool_id, name, shaped)
-            self._tool_result(tool_id, output, ok=ok)
-        elif kind == "step_finish":
-            self._usage(str(part.get("messageID") or ""), part.get("tokens"))
-        elif kind == "error":
-            error = event.get("error") if isinstance(event.get("error"), dict) else {}
-            data = error.get("data") if isinstance(error.get("data"), dict) else {}
-            self._error = str(data.get("message") or error.get("message") or error.get("name") or event)
+    def _chunk(self, kind: str, text: str, message_id: str) -> None:
+        """A piece of the model's text or reasoning, streamed as it arrives."""
+        base = message_id.split(":")[0]
+        if base:
+            self._message_ids.add(base)
+        if kind == "text":
+            if base != self._response_message or not self._response:
+                self._response.append("")
+                self._response_message = base
+            self._response[-1] += text
+        if self._bridge.relay:
+            return  # a local model's tokens are streamed by the bridge
+        if message_id != self._stream_message:
+            self._close_stream()
+            self._stream_message = message_id
+        self._stream("reasoning" if kind == "thinking" else "text", text)
 
-    async def _run(self, proc: asyncio.subprocess.Process, *, retried: bool = False) -> None:
-        stderr: list[str] = []
+    def _update(self, update: dict[str, Any]) -> None:
+        """One ACP `session/update`, as the SDK's messages."""
+        self._heard = True
+        self._last_update = time.monotonic()
+        kind = update.get("sessionUpdate")
+        if not self._in_turn and kind in ("agent_message_chunk", "agent_thought_chunk", "tool_call"):
+            self._wake()
+        content = update.get("content") if isinstance(update.get("content"), dict) else {}
+        if kind in ("agent_message_chunk", "agent_thought_chunk"):
+            if content.get("type") == "text" and content.get("text"):
+                self._chunk("text" if kind == "agent_message_chunk" else "thinking",
+                            str(content["text"]), str(update.get("messageId") or ""))
+            return
+        if kind not in ("tool_call", "tool_call_update"):
+            return
+        call_id = str(update.get("toolCallId") or "")
+        known = self._acp_calls.setdefault(call_id, {"name": None, "input": {}})
+        if update.get("name"):
+            known["name"] = str(update["name"])
+        if isinstance(update.get("rawInput"), dict) and update["rawInput"]:
+            known["input"] = update["rawInput"]
+        if kind == "tool_call":
+            self._close_stream()
+        status = update.get("status")
+        if status not in ("completed", "failed"):
+            return
+        output = "\n".join(
+            str(part["content"].get("text") or "") for part in update.get("content") or []
+            if isinstance(part, dict) and isinstance(part.get("content"), dict))
+        ok = status == "completed"
+        known["done"] = True
+        self._backgrounded(call_id, known, update, output)
+        if known["name"] == CODE_TOOL:
+            # Its calls were shown as they were asked about; they end with it.
+            # The gate names them by the code tool's id, or by ids of their own
+            # that ACP never announces as calls.
+            for inner in [t for t in self._open_tools if t.startswith(call_id + ".") or t == call_id
+                          or t.split(".")[0] not in self._acp_calls]:
+                self._tool_result(inner, output, ok=ok)
+            return
+        if call_id not in self._open_tools and call_id not in self._shown:
+            # Never gated (refused before it reached the gate, or a tool the
+            # gate is not asked about): shown now, as it was called.
+            name, shaped = claude_shape(known["name"], known["input"], self.cwd, self._servers)
+            self._tool_use(call_id, name, shaped)
+        self._tool_result(call_id, output, ok=ok)
 
-        async def read_stderr() -> None:
-            assert proc.stderr is not None
-            while line := await proc.stderr.readline():
-                text = line.decode(errors="replace").rstrip()
-                if text:
-                    stderr.append(text)
-                    if self.options.stderr is not None and not text.startswith("timestamp="):
-                        with contextlib.suppress(Exception):
-                            self.options.stderr(text)
+    def _backgrounded(self, call_id: str, known: dict[str, Any], update: dict[str, Any], output: str) -> None:
+        """Note a call whose work went on in the background: a command OpenCode
+        moved there (or started there), a subagent."""
+        raw = update.get("rawOutput") if isinstance(update.get("rawOutput"), dict) else {}
+        meta = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+        running = meta.get("status") == "running" or "moved to the background" in output \
+            or "running in the background" in output
+        if not running:
+            return
+        job = str(meta.get("shellID") or meta.get("sessionId") or meta.get("sessionID") or call_id)
+        args = known.get("input") or {}
+        what = str(args.get("description") or args.get("command") or args.get("prompt")
+                   or update.get("title") or known.get("name") or "a job")
+        self._background[job] = {
+            "what": what.strip().splitlines()[0][:120] if what.strip() else "a job",
+            "pid": meta.get("pid") if isinstance(meta.get("pid"), int) else None,
+            "agent": "shellID" not in meta and known.get("name") not in ("shell", "bash", "execute"),
+        }
 
-        reading = asyncio.create_task(read_stderr())
-        assert proc.stdout is not None
-        try:
-            # OpenCode has been seen to stall before its server answers, with
-            # nothing printed, now and then; a run that says nothing at all
-            # for this long is started once more.
-            first = await asyncio.wait_for(proc.stdout.readline(), self._startup_timeout)
-        except TimeoutError:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            await proc.wait()
-            reading.cancel()
-            if retried or self._interrupted or proc is not self._proc:
-                self._error = self._error or f"OpenCode printed nothing for {self._startup_timeout:.0f}s"
-                if proc is self._proc and not self._interrupted:
-                    self._finish_turn(error=self._error)
-                return
-            self.notice("OpenCode did not start; starting it again.")
-            self._proc = await self._start()
-            return await self._run(self._proc, retried=True)
-        lines = [first] if first else []
-        while line := (lines.pop() if lines else await proc.stdout.readline()):
-            try:
-                event = json.loads(line)
-            except ValueError:
+    def _settle_background(self) -> None:
+        """Drop the background work that has ended: commands whose process is
+        gone. A woken turn means at least one job ended; when no command can be
+        seen to have, it was the oldest subagent."""
+        before = len(self._background)
+        for job, info in list(self._background.items()):
+            pid = info.get("pid")
+            if pid is None:
                 continue
             try:
-                self._handle(event)
-            except Exception:
-                log.exception("could not translate an OpenCode event")
-        code = await proc.wait()
-        with contextlib.suppress(Exception):
-            await reading
-        if self._interrupted or proc is not self._proc:
-            return
-        outcome = await self._count_the_rest()
-        if code != 0 and not self._error:
-            if outcome == "succeeded" and not stderr:
-                # OpenCode's own record says the session finished, and it printed
-                # no error: the exit code is its shutdown's, not the work's. (It
-                # has exited 1 after a session it marked succeeded, reading tasks
-                # with large contexts most often, and every one was reported as
-                # failed with its work done and its summary written.)
-                log.info("OpenCode exited %s after session %s succeeded: not a failure", code, self.session)
-            else:
-                self._error = (stderr[-1] if stderr else "") or f"OpenCode exited ({code})"
-        self._finish_turn(error=self._error)
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                self._background.pop(job, None)
+            except OSError:
+                pass
+        if len(self._background) == before:
+            for job, info in list(self._background.items()):
+                if info.get("pid") is None:
+                    self._background.pop(job, None)
+                    break
 
-    async def _count_the_rest(self) -> str | None:
-        """The tokens the stream did not print: its last model call's, which
-        `opencode run` exits before reporting. Read from the session's export,
-        which also says how the session ended (its `outcome`), returned."""
-        if not self.session:
-            return None
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                str(cli()), "session", "export", "--standalone", self.session, cwd=str(self.cwd),
-                env={**_env(), "OPENCODE_CONFIG_DIR": str(HOME), "PWD": str(self.cwd)},
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, limit=256 * 1024 * 1024)
-            out, _ = await asyncio.wait_for(proc.communicate(), 60)
-            exported = json.loads(out)
-        except (OSError, TimeoutError, ValueError):
-            log.warning("could not read the usage of OpenCode session %s", self.session)
-            return None
-        started = self._turn_started * 1000
-        for message in exported.get("messages") or []:
-            info = message.get("info") if isinstance(message.get("info"), dict) else message
-            created = ((info.get("time") or {}).get("created") or 0) if isinstance(info, dict) else 0
-            if isinstance(info, dict) and info.get("tokens") and created >= started - 1000:
-                self._usage(str(info.get("id") or ""), info["tokens"])
-        session = exported.get("info") if isinstance(exported.get("info"), dict) else {}
-        return str(session.get("outcome")) if session.get("outcome") else None
+    def pending_background(self) -> dict[str, str]:
+        """Background work still running, id -> what it is (see the runner's
+        wait for it)."""
+        for job, info in list(self._background.items()):
+            pid = info.get("pid")
+            if pid is not None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, 0)
+                    continue
+                self._background.pop(job, None)
+        return {job: info["what"] for job, info in self._background.items()}
+
+    def background_agents(self) -> bool:
+        return any(info.get("agent") for info in self._background.values())
+
+    def _wake(self) -> None:
+        """OpenCode began a turn of its own: background work ended."""
+        self._settle_background()
+        for call in self._acp_calls.values():
+            call["done"] = True  # the turns before this one are over
+        self._in_turn, self._interrupted, self._woken = True, False, True
+        self._turn_started, self._steps = time.time(), 0
+        self._error, self._response, self._turn_usage = None, [], {}
+        self._response_message = None
+        self._message_ids = set()
+        if self._woken_watch is None or self._woken_watch.done():
+            with contextlib.suppress(RuntimeError):  # no loop: nothing to watch with
+                self._woken_watch = asyncio.get_running_loop().create_task(
+                    self._watch_woken(), name="dex-opencode-woken")
+
+    async def _watch_woken(self) -> None:
+        quiet = LOCAL_WOKEN_QUIET_S if is_local(self.model) else WOKEN_QUIET_S
+        while self._in_turn and self._woken:
+            await asyncio.sleep(min(1.0, quiet / 4))
+            calling = any(not c.get("done") for c in self._acp_calls.values()) or self._pending_prompt()
+            if not calling and time.monotonic() - self._last_update >= quiet:
+                self._steps = max(self._steps, len(self._message_ids))
+                self._finish_turn(error=None)
+
+    def _pending_prompt(self) -> bool:
+        return self._turn is not None and not self._turn.done()
+
+    def _turn_tokens(self, usage: Any) -> None:
+        """The turn's tokens, from the `session/prompt` result (ACP reports them per turn)."""
+        if not isinstance(usage, dict):
+            return
+        count = lambda key: int(usage.get(key) or 0)  # noqa: E731
+        tokens = {"input": count("inputTokens"), "output": count("outputTokens"),
+                  "reasoning": count("thoughtTokens"),
+                  "cache": {"read": count("cachedReadTokens"), "write": count("cachedWriteTokens")}}
+        self._usage(f"{self.session}-{self._turn_started:.3f}", tokens)
+        self._steps = max(self._steps, len(self._message_ids))
 
     def _finish_turn(self, *, error: str | None) -> None:
         if not self._in_turn:
             return
-        self._in_turn = False
+        self._in_turn, self._woken = False, False
         for tool_id in [*self._open_tools]:
             self._tool_result(tool_id, "", ok=error is None)
         took = int((time.time() - self._turn_started) * 1000)

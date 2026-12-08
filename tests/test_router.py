@@ -277,3 +277,29 @@ def test_with_routing_off_a_message_stays_where_it_was_typed(client, monkeypatch
     assert not asked  # the router is not even asked
     messages = client.get(f"/api/threads/{main_id}").json()["thread"]["messages"]
     assert not any(m["kind"] == "routed" for m in messages)
+
+
+def test_the_router_takes_its_structured_output(monkeypatch):
+    """The route arrives as `structured_output` (ROUTE_SCHEMA) and is checked like a parsed reply."""
+    from claude_agent_sdk import ResultMessage
+
+    from dex import router
+
+    seen = {}
+
+    async def fake_query(prompt, options):
+        seen["options"] = options
+        yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
+                            session_id="s", structured_output={"intent": "skill", "skill": "game-music", "reason": "music"})
+
+    monkeypatch.setattr(router, "query", fake_query)
+    config = Row(fake_agent=False, planner_model="m", workspace="/tmp")
+    full = [{"id": "t1", "state": "done", "title": "t", "thread": "Main"}]
+    got = asyncio.run(router.route_message("a battle theme", config, here=main, threads=threads, tasks=full,
+                                           skills=["game-music"], guide="", declared=declared))
+    assert got is not None and got.thread_id == "s"
+    assert seen["options"].output_format["schema"] is router.ROUTE_SCHEMA and seen["options"].tools == []
+
+
+def test_a_structured_route_is_checked_like_any_other():
+    assert parse_route({"intent": "task", "task_id": "made-up"}, main, threads, tasks) is None

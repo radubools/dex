@@ -243,3 +243,173 @@ async def test_a_note_that_misses_every_call_is_the_runs_next_turn(config, db):
     assert client.interrupts == 0
     assert client.sent == ["opening", note_between_steps(["make it blue"], call=False)]
     assert await TaskMessageStore(db).pending(task.id) == [] and not task.notes_waiting
+
+
+async def test_on_claude_a_note_follows_the_call_that_ran_instead_of_refusing_the_next(config, db):
+    """Claude runs hooks: a note is added after a call as `additionalContext`,
+    and the permission gate lets every call through."""
+    from claude_agent_sdk import PermissionResultAllow
+
+    from dex.runner import note_between_steps
+
+    task = Task(problem="Two Sum", title="Two Sum", slug="two-sum")
+    runner = _runner(config, db, task)
+    await runner.store.create(task)
+    task.inbox = asyncio.Queue()
+    runner._native_hooks = True
+
+    async def allow(*_args):
+        return PermissionResultAllow()
+
+    decide = runner._with_diffs(allow)
+    ctx = type("Ctx", (), {"tool_use_id": "t1"})()
+    after = runner._hooks()["PostToolUse"][0].hooks[0]
+
+    await TaskMessageStore(db).add(task.id, "make it blue", {"e2e": False})
+    task.notes_waiting = True
+    # The call is not refused for it...
+    assert isinstance(await decide("Read", {"file_path": "x"}, ctx), PermissionResultAllow)
+    # ...the note comes with what the call returned.
+    out = await after({}, "t1", None)
+    assert out["hookSpecificOutput"]["additionalContext"] == note_between_steps(["make it blue"], call=False)
+    assert task.options["e2e"] is False and await TaskMessageStore(db).pending(task.id) == []
+    assert await after({}, "t2", None) == {}
+
+
+async def test_on_claude_a_parked_task_has_its_next_call_denied_and_its_turn_ended(config, db):
+    task = Task(problem="Two Sum", title="Two Sum", slug="two-sum")
+    runner = _runner(config, db, task)
+    await runner.store.create(task)
+    runner._native_hooks = True
+    before = runner._hooks()["PreToolUse"][0].hooks[0]
+
+    assert await before({}, "t1", None) == {}
+    runner._park_on = ["other"]
+    out = await before({}, "t2", None)
+    assert out["continue_"] is False
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    assert runner._park_cut  # `_converse` ends the run as blocked on its result
+
+
+def test_only_claude_runs_get_hooks(config, db):
+    task = Task(problem="Two Sum", title="Two Sum", slug="two-sum")
+    runner = _runner(config, db, task)
+    assert runner._on_claude("claude-opus-5-5")
+    assert not runner._on_claude("oc:qwen3.8-flash")
+    assert not runner._on_claude("codex:gpt-5.6-sol#medium")
+
+
+def _result():
+    from claude_agent_sdk import ResultMessage
+    return ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
+                         num_turns=1, session_id="s")
+
+
+def _started(task_id, task_type="local_bash"):
+    from claude_agent_sdk import TaskStartedMessage
+    return TaskStartedMessage(subtype="task_started", data={}, task_id=task_id, description="sleep 1",
+                              uuid="u", session_id="s", task_type=task_type)
+
+
+def _notified(task_id):
+    from claude_agent_sdk import TaskNotificationMessage
+    return TaskNotificationMessage(subtype="task_notification", data={}, task_id=task_id, status="completed",
+                                   output_file="", summary="sleep 1 finished", uuid="u", session_id="s")
+
+
+class _Scripted:
+    """Hands out messages from a queue the test fills, as the CLI's stream."""
+
+    def __init__(self):
+        self.messages, self.sent, self.interrupts, self.closed = asyncio.Queue(), [], 0, False
+
+    async def query(self, text):
+        self.sent.append(text)
+
+    async def interrupt(self):
+        self.interrupts += 1
+
+    async def receive_messages(self):
+        try:
+            while True:
+                yield await self.messages.get()
+        finally:
+            self.closed = True
+
+
+async def test_a_run_stays_open_for_background_work_and_its_wake_up_turn(config, db):
+    """A turn that ends with a background job running does not end the run: the
+    harness's own turn when the job finishes is read, then the run ends."""
+    from claude_agent_sdk import AssistantMessage, TextBlock
+
+    task = Task(problem="Two Sum", title="Two Sum", slug="two-sum")
+    runner = _runner(config, db, task)
+    await runner.store.create(task)
+    client = _Scripted()
+    run = asyncio.create_task(runner._converse(client))
+    client.messages.put_nowait(_started("b1"))
+    client.messages.put_nowait(_result())  # the turn ends; the job runs on
+    await asyncio.sleep(0.05)
+    assert not run.done() and "waiting on background work" in (task.activity or "")
+    assert runner._background == {"b1": "sleep 1"}
+    # The job ends and the harness starts a turn of its own.
+    client.messages.put_nowait(_notified("b1"))
+    client.messages.put_nowait(AssistantMessage(content=[TextBlock(text="It printed done.")], model="m"))
+    await asyncio.sleep(0.05)
+    assert not run.done()  # the woken turn is under way
+    client.messages.put_nowait(_result())
+    await asyncio.wait_for(run, timeout=3)
+    assert runner._background == {} and client.closed and client.interrupts == 0
+
+
+async def test_a_message_while_waiting_on_background_work_does_not_interrupt(config, db):
+    task = Task(problem="Two Sum", title="Two Sum", slug="two-sum")
+    runner = _runner(config, db, task)
+    await runner.store.create(task)
+    client = _Scripted()
+    run = asyncio.create_task(runner._converse(client))
+    client.messages.put_nowait(_started("b1"))
+    client.messages.put_nowait(_result())
+    await asyncio.sleep(0.05)
+    task.inbox.put_nowait("make it blue")
+    await asyncio.sleep(0.05)
+    assert client.interrupts == 0 and len(client.sent) == 1  # no turn to stop: the message is the next turn
+    client.messages.put_nowait(_notified("b1"))
+    client.messages.put_nowait(_result())  # the message's turn
+    await asyncio.wait_for(run, timeout=3)
+
+
+async def test_waiting_on_background_work_gives_up_at_the_cap(config, db, monkeypatch):
+    import dex.runner as runner_module
+
+    monkeypatch.setattr(runner_module, "BACKGROUND_SHELL_WAIT_S", 0.1)
+    monkeypatch.setattr(runner_module, "BACKGROUND_WAIT_S", 60)
+    task = Task(problem="Two Sum", title="Two Sum", slug="two-sum")
+    runner = _runner(config, db, task)
+    await runner.store.create(task)
+    said = []
+    runner.emit = lambda kind, **data: said.append(data.get("text") or "")
+    client = _Scripted()
+    run = asyncio.create_task(runner._converse(client))
+    client.messages.put_nowait(_started("b1"))  # a command, not an agent: the short cap
+    client.messages.put_nowait(_result())
+    await asyncio.wait_for(run, timeout=3)
+    assert any("Stopped waiting for background work" in s for s in said)
+
+
+def test_the_client_count_of_background_work_wins(config, db):
+    task = Task(problem="Two Sum", title="Two Sum", slug="two-sum")
+    runner = _runner(config, db, task)
+    runner._background = {"x": "stale"}
+
+    class OC:
+        def pending_background(self):
+            return {"sh1": "npm run build"}
+
+        def background_agents(self):
+            return False
+
+    import dex.runner as runner_module
+
+    assert runner._background_jobs(OC()) == {"sh1": "npm run build"}
+    assert runner._background_cap(OC()) == runner_module.BACKGROUND_SHELL_WAIT_S

@@ -50,6 +50,18 @@ MAX_DEPTH = 4
 # --------------------------------------------------------------------- anchors
 
 
+#: An anchor as a JSON schema, for structured output (planner, survey).
+ANCHOR_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "source": {"type": "string"}, "label": {"type": "string"},
+        "page": {"type": "integer"}, "endPage": {"type": "integer"},
+        "line": {"type": "integer"}, "endLine": {"type": "integer"},
+        "heading": {"type": "string"}, "sheet": {"type": "string"}, "url": {"type": "string"},
+    },
+}
+
+
 @dataclass(frozen=True)
 class Anchor:
     """Where in a source something is, in whatever terms that source has.

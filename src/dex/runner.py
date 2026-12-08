@@ -23,9 +23,14 @@ from claude_agent_sdk import (
     StreamEvent,
     ClaudeAgentOptions,
     ClaudeSDKClient,
+    HookMatcher,
     RateLimitEvent,
     ResultMessage,
     SystemMessage,
+    TERMINAL_TASK_STATUSES,
+    TaskNotificationMessage,
+    TaskStartedMessage,
+    TaskUpdatedMessage,
     TextBlock,
     ThinkingBlock,
     ToolResultBlock,
@@ -178,8 +183,9 @@ def chat_interjection(text: str, chat: bool = True) -> str:
 def note_between_steps(bodies: list[str], *, call: bool) -> str:
     """Follow-up notes that arrived while the task was working, at its next step.
 
-    At a tool call they take that call's place (it is refused); at the end of
-    a turn they are the next one.
+    On Claude they follow the call that just ran (a PostToolUse hook); on the
+    other agents they take the next call's place (it is refused); at the end
+    of a turn they are the next one.
     """
     notes = "\n\n".join(f"- {b.strip()}" for b in bodies)
     head = ("Not run: a follow-up note for this task arrived while you were working, and it comes "
@@ -215,6 +221,18 @@ CONNECTION_ERROR = re.compile(
 )
 CONNECTION_RETRIES = 5
 RETRY_BASE_S = 5.0
+
+#: How long a run stays open after its last turn for background work the agent
+#: started (a command run with run_in_background, a background subagent; in
+#: OpenCode a command that outgrew its two minutes, or a subagent). The harness
+#: starts a turn of its own when each one finishes, so the agent reads the
+#: result; closing the session earlier kills the job and loses that turn.
+BACKGROUND_WAIT_S = float(os.environ.get("DEX_BACKGROUND_WAIT_S", 2 * 60 * 60))
+#: The same when only background commands are left: a dev server or a `tail -f`
+#: never ends, so a run waiting on one alone gives up sooner.
+BACKGROUND_SHELL_WAIT_S = float(os.environ.get("DEX_BACKGROUND_SHELL_WAIT_S", 30 * 60))
+#: Claude task types that are delegated agent work (the SDK's own list).
+AGENT_TASK_TYPES = frozenset({"local_agent", "local_workflow", "remote_agent", "subagent"})
 
 #: What a retried turn is told: the session holds the turn up to the failure.
 CARRY_ON = (
@@ -269,6 +287,11 @@ class TaskRunner:
         #: Whether dex ended a parked run's turn itself: the agent was parked by
         #: wait_for_tasks and carried on calling tools instead of ending its turn.
         self._park_cut = False
+        #: Whether this run's agent is Claude's CLI, which runs `hooks`: notes
+        #: and parking then go through hooks (`_hooks`). The other agents reach
+        #: dex only through the permission gate, so for them both are refusals
+        #: of the next call (`_with_diffs`).
+        self._native_hooks = False
         #: The task graph (deps.Dependencies), set by the queue.
         self.graph = None
         #: The enabled skills as they were before this task ran, so a
@@ -962,6 +985,50 @@ class TaskRunner:
         self.emit("approval_resolved", id=approval_id, decision=decision)
         return decision
 
+    def _hooks(self) -> dict[str, list[HookMatcher]]:
+        """Claude's hooks for a task: notes after a call, and the end of a parked turn.
+
+        - **A follow-up note** (a parent's, or one typed in the activity) is
+          added to what the model reads after the call that just ran, as
+          `additionalContext`: the call is not lost and nothing reads as a
+          failure, as it did when the note replaced the next call.
+        - **A parked task** (wait_for_tasks) that goes on calling tools has the
+          call denied and its turn ended (`continue_: False`), so it gives up its
+          slot; `_converse` then ends the run as blocked.
+
+        The permission policy stays in `can_use_tool`: an approval waits for the
+        operator for as long as they take, and a hook times out.
+        """
+
+        async def end_parked_turn(_input: Any, _tool_use_id: Any, _context: Any) -> dict[str, Any]:
+            if not self._park_on:
+                return {}
+            if not self._park_cut:
+                self._park_cut = True
+                self.emit("text", text="Parked, but the agent went on working: ending its turn so what "
+                                       "it waits on can run.")
+            reason = ("This task is parked: it waits on other tasks (wait_for_tasks). dex resumes this "
+                      "session when they are done, with their results.")
+            return {"continue_": False, "stopReason": reason, "hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}
+
+        async def deliver_notes(_input: Any, _tool_use_id: Any, _context: Any) -> dict[str, Any]:
+            if self._park_on:
+                return {}  # held for when it is resumed
+            held = await self.take_notes()
+            if not held:
+                return {}
+            return {"hookSpecificOutput": {
+                "hookEventName": "PostToolUse", "additionalContext": note_between_steps(held, call=False)}}
+
+        return {"PreToolUse": [HookMatcher(hooks=[end_parked_turn])],
+                "PostToolUse": [HookMatcher(hooks=[deliver_notes])]}
+
+    def _on_claude(self, model: str | None) -> bool:
+        """Whether `_client` runs this task on Claude's CLI."""
+        other = antigravity.is_agy(model) or opencode.is_oc(model) or codex.is_codex(model)
+        return not other or self.task.is_survey
+
     def _with_diffs(self, decide: Any) -> Any:
         """Emit a `diff` event for any tool that is about to change a file.
 
@@ -971,7 +1038,7 @@ class TaskRunner:
         """
 
         async def wrapped(tool_name: str, input_data: dict[str, Any], context: Any) -> Any:
-            if self._park_on:
+            if self._park_on and not self._native_hooks:
                 # Parked by wait_for_tasks: the turn is over. Some models carry
                 # on (polling, or doing the waited-on work themselves); refused,
                 # and the turn is ended for them (`_converse`).
@@ -980,9 +1047,10 @@ class TaskRunner:
                 return PermissionResultDeny(message=(
                     "This task is parked: it waits on other tasks (wait_for_tasks). End your turn now, "
                     "with no further work; dex resumes this session when they are done, with their results."))
-            if held := await self.take_notes():
+            if not self._native_hooks and (held := await self.take_notes()):
                 # A note queued while it works (a parent's follow-up): handed
                 # over at this step, in place of the call, not after the run.
+                # (On Claude a PostToolUse hook adds it after the call instead.)
                 from claude_agent_sdk import PermissionResultDeny  # noqa: PLC0415
 
                 return PermissionResultDeny(message=note_between_steps(held, call=True))
@@ -1129,6 +1197,8 @@ class TaskRunner:
             # the panel's collapsed thinking step fills in as it arrives.
             thinking={"type": "adaptive", "display": "summarized"},
             can_use_tool=decide,
+            # Claude only; the other agents ignore them (see `_native_hooks`).
+            hooks=self._hooks(),
             mcp_servers=(
                 {
                     "survey": surveyor.survey_server(
@@ -1160,6 +1230,13 @@ class TaskRunner:
                 if self.task.is_survey
                 else {}
             ),
+            # A survey's verdict comes back as structured output: the result
+            # is its JSON, checked against the schema, never prose around it.
+            **(
+                {"output_format": {"type": "json_schema", "schema": surveyor.SURVEY_SCHEMA}}
+                if self.task.is_survey
+                else {}
+            ),
             max_turns=(
                 surveyor.MAX_TURNS if self.task.is_survey else self.config.max_turns
             ),
@@ -1175,6 +1252,7 @@ class TaskRunner:
             **({"env": {"DEX_SKIP_E2E": "1"}} if not self.task.e2e else {}),
         )
 
+        self._native_hooks = self._on_claude(options.model)
         self._refresh_utils_index()
         if self.task.is_survey:
             payload = self.task.survey_payload()
@@ -1332,6 +1410,10 @@ class TaskRunner:
             elif waiting := await self._unfinished_dependencies():
                 self.task.state = TaskState.BLOCKED
                 self.task.activity = f"waiting on {len(waiting)} task{'s' if len(waiting) != 1 else ''}"
+                # The state writes still in flight (`set_state` writes in the
+                # background) land first, or one of them can put the row back
+                # to running after the park wrote blocked.
+                await self.settled()
                 await self.graph.park(self.task, waiting)
                 # Whether this half of the work wrote anything: the run that
                 # resumes it is judged on both halves (see `_woken_wrote`).
@@ -1794,8 +1876,15 @@ class TaskRunner:
         interrupted: asyncio.Event | None = None
         retries = 0
 
+        # Set while every turn has finished but background work is still
+        # running: the next turn is one the harness starts when a job ends.
+        idle = False
+        idle_since = 0.0
+        self._background = {}
+        self._background_agents = set()
+
         async def feed() -> None:
-            nonlocal due, interrupted
+            nonlocal due, interrupted, idle
             while True:
                 text = await inbox.get()
                 # Stop the turn under way and wait for it to wind down, so its
@@ -1805,10 +1894,15 @@ class TaskRunner:
                 # message is what it gets instead.
                 for waiting in list(self.task.pending.values()):
                     waiting.cancel()
-                with contextlib.suppress(Exception):
-                    await client.interrupt()
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(interrupted.wait(), timeout=20)
+                if idle:
+                    # Between turns, waiting on background work: there is no
+                    # turn to stop, and no interrupted result will come.
+                    idle = False
+                else:
+                    with contextlib.suppress(Exception):
+                        await client.interrupt()
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(interrupted.wait(), timeout=20)
                 interrupted = None
                 due += 1
                 who = "player" if self.task.is_chat else "operator"
@@ -1816,8 +1910,32 @@ class TaskRunner:
                 await self._query(client, chat_interjection(text, chat=self.task.is_chat))
 
         feeder = asyncio.create_task(feed(), name=f"dex-chat-inbox-{self.task.slug}")
+        messages = client.receive_messages().__aiter__()
         try:
-            async for message in client.receive_messages():
+            while True:
+                try:
+                    if idle:
+                        left = idle_since + self._background_cap(client) - time.monotonic()
+                        message = await asyncio.wait_for(messages.__anext__(), max(left, 0.001))
+                    else:
+                        message = await messages.__anext__()
+                except StopAsyncIteration:
+                    break
+                except TimeoutError:
+                    jobs = self._background_jobs(client)
+                    self.emit("text", text=f"Stopped waiting for background work after "
+                                           f"{self._background_cap(client) / 60:.0f} minutes: "
+                                           + "; ".join(jobs.values() or ["unnamed"]) + ".")
+                    break
+                self._track_background(message)
+                if idle and not isinstance(message, (ResultMessage, SystemMessage, RateLimitEvent)):
+                    # The harness started a turn of its own: a job finished and
+                    # the agent is reading its result.
+                    idle = False
+                    due += 1
+                    self.task.activity = None
+                    if self.task.state is TaskState.RUNNING:
+                        self.set_state(TaskState.RUNNING)
                 if isinstance(message, ResultMessage) and interrupted is not None and not interrupted.is_set():
                     # The turn the player's message cut short ends as an error;
                     # that is the interrupt, not a failure, so it is not reported.
@@ -1836,7 +1954,8 @@ class TaskRunner:
                     continue
                 if isinstance(message, ResultMessage) and self._park_cut:
                     break  # the parked turn dex cut short: blocked by `run`, not failed
-                if (self._park_on and not self._park_cut and isinstance(message, AssistantMessage)
+                if (self._park_on and not self._park_cut and not self._native_hooks
+                        and isinstance(message, AssistantMessage)
                         and any(isinstance(b, ToolUseBlock) for b in message.content)):
                     # Parked, and the agent carried on instead of ending its turn
                     # (any call, wait_for_tasks again included: one agent called
@@ -1861,11 +1980,24 @@ class TaskRunner:
                         due += 1
                         await self._query(client, note_between_steps(held, call=False))
                         continue
+                    if not self._park_on and (jobs := self._background_jobs(client)):
+                        # Work the agent left running: the session stays open
+                        # until it finishes and the agent has read the result.
+                        if not idle:
+                            idle, idle_since = True, time.monotonic()
+                        self.task.activity = (f"waiting on background work: "
+                                              + "; ".join(jobs.values()))[:200]
+                        if self.task.state is TaskState.RUNNING:
+                            self.set_state(TaskState.RUNNING)
+                        continue
                     break
         finally:
             feeder.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await feeder
+            if hasattr(messages, "aclose"):
+                with contextlib.suppress(Exception):
+                    await messages.aclose()
             self.task.inbox = None
             # Still unread in the database: delivered as the next attempt.
             self.task.notes_waiting = False
@@ -1874,6 +2006,63 @@ class TaskRunner:
                 text = inbox.get_nowait()
                 with contextlib.suppress(Exception):
                     await TaskMessageStore(self.store.db).add(self.task.id, text)
+
+    _background: dict[str, str] = {}
+
+    def _track_background(self, message: Any) -> None:
+        """Keep `_background` (job id -> what it is) up to date from Claude's
+        task messages, and say in the activity when a job starts or ends.
+
+        `background_tasks_changed` carries the whole list and is taken as it
+        is; a start adds a job, a terminal status from either a notification
+        or an update removes it (the CLI sends only one of the two at times).
+        """
+        try:
+            if isinstance(message, TaskStartedMessage):
+                self._background[message.task_id] = message.description or message.task_type or "a job"
+                if (message.task_type or "") in AGENT_TASK_TYPES:
+                    self._background_agents.add(message.task_id)
+            elif isinstance(message, TaskNotificationMessage):
+                if self._background.pop(message.task_id, None) is not None or message.summary:
+                    self.emit("text", text=f"Job {message.status}: "
+                                           f"{(message.summary or message.task_id).strip()[:300]}")
+            elif isinstance(message, TaskUpdatedMessage):
+                status = (message.patch or {}).get("status") or getattr(message, "status", None)
+                if status in TERMINAL_TASK_STATUSES and message.task_id in self._background:
+                    what = self._background.pop(message.task_id)
+                    self.emit("text", text=f"Job {status}: {what}")
+            elif isinstance(message, SystemMessage) and message.subtype == "background_tasks_changed":
+                tasks = (message.data or {}).get("tasks")
+                if isinstance(tasks, list):
+                    self._background = {
+                        str(t.get("task_id") or t.get("id")): str(t.get("description") or t.get("task_type") or "a job")
+                        for t in tasks if isinstance(t, dict) and (t.get("task_id") or t.get("id"))
+                        and t.get("status", "running") not in TERMINAL_TASK_STATUSES
+                    }
+        except Exception:
+            log.exception("could not track background work for %s", self.task.id)
+
+    _background_agents: set[str] = set()
+
+    def _background_cap(self, client: Any) -> float:
+        """How long to wait for what is left: the long wait while agent work
+        is among it, the shorter one for commands alone."""
+        agents = getattr(client, "background_agents", None)
+        if callable(agents):
+            with contextlib.suppress(Exception):
+                return BACKGROUND_WAIT_S if agents() else BACKGROUND_SHELL_WAIT_S
+        live = set(self._background_jobs(client))
+        return BACKGROUND_WAIT_S if live & self._background_agents else BACKGROUND_SHELL_WAIT_S
+
+    def _background_jobs(self, client: Any) -> dict[str, str]:
+        """Background work still running: the client's own count when it keeps
+        one (OpenCode), else what Claude's task messages said."""
+        pending = getattr(client, "pending_background", None)
+        if callable(pending):
+            with contextlib.suppress(Exception):
+                return dict(pending())
+            return {}
+        return dict(self._background)
 
     async def _post_design_reply(
         self, thread_id: str, summary: str, failed: bool = False
@@ -2431,6 +2620,8 @@ class TaskRunner:
                 self.task.tokens = counts
                 asyncio.create_task(self._store_tokens(counts))
             self.task.turns = message.num_turns
+            if self.task.is_survey and isinstance(message.structured_output, dict):
+                message.result = json.dumps(message.structured_output)
             if self.task.is_survey and self.task.thread_id and message.result:
                 # A survey is a means, not an end: nothing it says is useful
                 # until the planner has turned it into tasks the operator can

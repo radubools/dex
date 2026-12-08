@@ -8,12 +8,38 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, TextBlock, query
+from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock, query
 
 from .config import Config
-from .permissions import NO_TOOLS
 from .models import slugify
 from .prompts import PLANNER_SYSTEM, planner_prompt
+from .sources import ANCHOR_SCHEMA
+
+#: The plan's shape, given to the CLI as structured output (`output_format`):
+#: the reply arrives parsed in `ResultMessage.structured_output`, so nothing is
+#: scraped out of prose. `parse_plan` stays for a reply that carries none.
+PLAN_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "tasks": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"}, "problem": {"type": "string"},
+                "slug": {"type": "string"},
+                "scope": {"type": "string", "enum": ["package", "project"]},
+                "skill": {"type": "string"}, "updates": {"type": "string"},
+                "package": {"type": "string"},
+                "anchor": {"anyOf": [ANCHOR_SCHEMA, {"type": "null"}]},
+            },
+            "required": ["title", "problem", "slug"],
+        }},
+        "notes": {"type": "string"},
+        "needs_clarification": {"type": "string"},
+        "options": {"type": "array", "items": {"type": "string"}},
+        "remaining": {"type": "string"},
+    },
+    "required": ["tasks"],
+}
 
 log = logging.getLogger("dex.planner")
 
@@ -104,10 +130,10 @@ async def plan_from_message(
     options = ClaudeAgentOptions(
         system_prompt=PLANNER_SYSTEM,
         model=model or config.planner_model,
-        allowed_tools=[],
-        # An empty `allowed_tools` leaves every tool available; this is
-        # what makes the run actually tool-less. See `NO_TOOLS`.
-        disallowed_tools=NO_TOOLS,
+        # No built-in tools at all (`--tools ""`). `allowed_tools=[]` would
+        # not do it: the SDK drops an empty list and the CLI keeps its defaults.
+        tools=[],
+        output_format={"type": "json_schema", "schema": PLAN_SCHEMA},
         max_turns=1,
         permission_mode="dontAsk",
         setting_sources=[],
@@ -115,13 +141,18 @@ async def plan_from_message(
     )
 
     chunks: list[str] = []
+    structured: Any = None
     prompt = planner_prompt(
         message, existing, project, guide, survey, project_files=project_files, skills=skills
     )
     async for msg in query(prompt=prompt, options=options):
         if isinstance(msg, AssistantMessage):
             chunks.extend(b.text for b in msg.content if isinstance(b, TextBlock))
+        elif isinstance(msg, ResultMessage):
+            structured = msg.structured_output
 
+    if isinstance(structured, dict):
+        return plan_from_payload(structured, existing)
     return parse_plan("".join(chunks), existing)
 
 
@@ -253,6 +284,11 @@ def parse_plan(raw: str, existing: list[str]) -> Plan:
                 needs_clarification="I could not turn that into a task list — can you restate it?"
             )
 
+    return plan_from_payload(payload, existing)
+
+
+def plan_from_payload(payload: dict[str, Any], existing: list[str]) -> Plan:
+    """A plan from its JSON, checked against what exists (the structured or the parsed reply)."""
     taken = set(existing)
     tasks: list[PlannedTask] = []
     for entry in payload.get("tasks") or []:
