@@ -1,0 +1,7 @@
+{
+  "name": "traduceri-bitext",
+  "description": "The bitext format: the checks a finished translation has to pass, the .docx it is delivered as (each source paragraph followed by its translation, merged up a book's chapter tasks), the plan that splits a book into chapter tasks in groups of 50, and the viewer for .bitext.json.",
+  "version": "ed4dc5",
+  "updated": 1796796849.919691,
+  "requires": []
+}

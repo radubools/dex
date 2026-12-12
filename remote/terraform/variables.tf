@@ -59,5 +59,6 @@ variable "native_games" {
     "games.Romans"        = "Aeterna"
     "games.ManyBuilders"  = "Many Builders"
     "games.ModelWorkshop" = "Model Workshop"
+    "games.Chinese"       = "Chinese"
   }
 }
