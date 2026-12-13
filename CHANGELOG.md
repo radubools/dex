@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-13
 
+- Fix: `plan_from_payload` let two sibling tasks in the same plan `updates` the same existing package, and a plan's tasks run at the same time, so the two became unsynchronized agents writing into one package directory where whichever finished last clobbered the other's work with nothing surfaced to the operator (DEX-385). A task whose `updates` names a target an earlier task already claimed now loses it and writes into its own directory, exactly like an invented target; a project-scope task, which drops `updates` anyway, claims nothing. On the other instance: none needed.
+  Files: `src/dex/planner.py`, `tests/test_project_confinement.py`
+
 - `find`, `sed` and `awk` are no longer auto-approved: each can run another program as a sub-command (`find -exec`, `awk system()`, sed's `e` command), and the allowlist checks only the first word of a command, so `find … -exec rm -rf {} +` slipped past the `DANGEROUS` list a literal `rm` hits (DEX-365). They go to the operator like any unlisted command; the sweep guidance no longer suggests `sed` for reading. On the other instance: none needed.
   Files: `src/dex/permissions.py`, `src/dex/prompts.py`, `tests/test_permissions.py`
 
