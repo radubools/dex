@@ -454,7 +454,8 @@ def power_prompt(problem: str, task_dir: Path, workspace: Path, ship: dict | Non
             f"Read `{follow_up}` before anything else: it holds the Linear issue's description and "
             "comments, the new ones marked, and says how to find the request to carry out now. That request comes before the original one above where they differ. If a new comment "
             f"asks a question, only answer, in `{task_dir}/ANSWER.md`, and change nothing: dex posts the "
-            "answer on the issue as a reply and waits for the operator before any change is made."
+            "answer on the issue as a reply and waits for the operator before any change is made. If a "
+            f"new comment plainly rejects the task, write why to `{task_dir}/REJECTED.md` and stop."
         )
     if not ship:
         return brief

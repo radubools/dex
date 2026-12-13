@@ -113,10 +113,12 @@ ENDED = (TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED)
 FOLLOWUP = "FOLLOWUP.md"
 ANSWER = "ANSWER.md"
 ANSWERED = "**dex's answer:**"
+REJECTED = "REJECTED.md"
+CANCELED_NOTE = "**dex canceled this:**"
 PICKED_UP = "dex is running a follow-up,"
 #: How the comments dex posts begin (ship.py, push), told apart from the operator's.
 DEX_COMMENTS = ("**Pull request:**", "dex's run failed", "dex finished this", "dex could not ship",
-                "Not merged locally", "Could not merge", PICKED_UP, ANSWERED)
+                "Not merged locally", "Could not merge", PICKED_UP, ANSWERED, CANCELED_NOTE)
 ACTIVE = (TaskState.QUEUED, TaskState.RUNNING, TaskState.AWAITING_INPUT, TaskState.BLOCKED, TaskState.PAUSED)
 #: dex's footer, as written and as Linear gives it back: it rewrites Markdown
 #: it stores (`_a `b` c_` comes back as `*a* `b` *c*`, links in `<>`).
@@ -426,9 +428,10 @@ def spec_hash(text: str) -> str:
     return hashlib.sha256(text.strip().encode()).hexdigest()[:16]
 
 
-def desired_state(task: Task, shipped: bool, review: bool = False) -> str:
+def desired_state(task: Task, shipped: bool, review: bool = False, rejected: bool = False) -> str:
     """The Linear state a task's dex state stands for. A run that only answered
-    questions (`review`, ship.py) waits In Review for the operator."""
+    questions (`review`, ship.py) waits In Review for the operator; one that
+    found the operator rejected it (`rejected`) is Canceled."""
     approval = (task.options or {}).get("approval")
     if task.state is TaskState.TODO:
         if approval == "rejected":
@@ -442,6 +445,8 @@ def desired_state(task: Task, shipped: bool, review: bool = False) -> str:
     if task.state is TaskState.SUCCEEDED:
         if not shipped:
             return IN_PROGRESS
+        if rejected:
+            return CANCELED
         return IN_REVIEW if review else DONE
     return CANCELED
 
@@ -690,7 +695,8 @@ class LinearSync:
                 elif where in space.projects:
                     to_create.append((idea, where))
                 continue
-            desired = desired_state(task, bool(row.ship.get("done")), bool(row.ship.get("review")))
+            desired = desired_state(task, bool(row.ship.get("done")), bool(row.ship.get("review")),
+                                    bool(row.ship.get("rejected")))
             if desired != row.pushed_state:
                 updated += 1
                 if not dry_run:
@@ -919,7 +925,7 @@ class LinearSync:
         attempt = task.attempt + 1
         previous = directory / "previous" / f"attempt-{task.attempt}"
         with contextlib.suppress(OSError):
-            for name in ("PR.md", "report.md", ANSWER):
+            for name in ("PR.md", "report.md", ANSWER, REJECTED):
                 if (directory / name).exists():
                     previous.mkdir(parents=True, exist_ok=True)
                     (directory / name).replace(previous / name)
@@ -1058,6 +1064,12 @@ def followup_text(task: Task, row: Row, thread: dict[str, Any], spec: str, previ
         ]
     lines += [
         "",
+        "**A rejection ends it.** If a NEW comment says plainly that this should not be done (it is "
+        "rejected, not wanted, to be dropped), with no hesitation and no question about it, write why in "
+        f"a sentence or two to `{REJECTED}` in your directory and do nothing else: no investigation, no "
+        "change, no commit. dex replies with it on the issue and moves the issue to Canceled. A comment "
+        "that only doubts the task (\"should we?\", \"maybe not\") is a question, not a rejection.",
+        "",
         "**Questions come first.** If any NEW comment asks a question, answer the questions and do "
         "nothing else: investigate (read the code, run what you need) and write the answers to "
         f"`{ANSWER}` in your directory, plainly and with what you found to back them. Make no change and "
@@ -1159,10 +1171,11 @@ def newest_request(new: list[dict[str, Any]]) -> str | None:
     return (c.get("parent") or {}).get("id") or c.get("id")
 
 
-def answer_text(directory: Path) -> str:
-    """ANSWER.md, a follow-up's reply to a question asked on its issue."""
+def answer_text(directory: Path, name: str = ANSWER) -> str:
+    """ANSWER.md, a run's reply to a question asked on its issue (or
+    REJECTED.md, its reading of the operator rejecting the task)."""
     try:
-        return (directory / ANSWER).read_text(encoding="utf-8").strip()
+        return (directory / name).read_text(encoding="utf-8").strip()
     except OSError:
         return ""
 
