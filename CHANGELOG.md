@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-13
 
+- AGENTS.md (here and in ~/games) says how changes reach the branches. A direct change by an agent goes into `main`, is pushed, and `main` is merged into the local `develop`. A power-skill change goes on `dex/<issue>` with a pull request awaiting review on GitHub, and is merged into the local `develop` straight away; afterwards dex reloads itself, and games are deployed to TestFlight. `develop` is local only: `main` plus everything not yet merged into it. On the other instance: copy the same section into both AGENTS.md files.
+  Files: `AGENTS.md`, `~/games/AGENTS.md`
+
 - Every run of a Linear-mirrored idea, the first included, now reads the issue's comments: a question asked before the idea was approved (DEX-365, approved in dex two minutes after the question) was never seen, because comments reached only follow-ups. As the run starts, `linear_context` (replacing `follow_up_brief`) fetches the description and comments; if any operator comment has not been shown to a run of the idea, or the attempt is a follow-up, it writes FOLLOWUP.md (new comments marked NEW by id, not by time), records the newest new comment's thread as `reply_to` = `<attempt>:<comment id>` (replacing `follow_up_comment`), and adds every comment id to `linear_issues.seen_comments` (new JSONB column). Moving an issue to Todo no longer writes FOLLOWUP.md itself; the run does, so comments added after the move are included. ship.py replies with ANSWER.md to `reply_target(task)`. On the other instance: none needed (the column is added on start; existing ideas' runs see their operator comments as new once).
   Files: `src/dex/linear.py`, `src/dex/ship.py`, `src/dex/prompts.py`, `src/dex/runner.py`, `src/dex/schema.sql`, `tests/test_linear.py`, `design/32_linear.md`
 
