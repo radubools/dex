@@ -169,7 +169,7 @@ flowchart TB
 | `queue` | Claims tasks, enforces capacity, pause / resume / archive |
 | `linear` | Ideas mirrored to Linear and driven from it: issues, states, priority, issues made there (32) |
 | `ship` | A finished mirrored idea as a pull request, a comment on its issue and a merge into the local `develop` (32) |
-| `upstream` | GitHub's `main` followed locally: local `main` fast-forwarded, landed pull requests' changelog entries written on `main`, `main` merged into `develop` (32) |
+| `upstream` | GitHub's `main` followed locally: local `main` fast-forwarded, open pull requests brought up to it (conflicts to a follow-up attempt), `main` merged into `develop` (32) |
 | `remote` | The dex-remote bridge: pulls a project's Pub/Sub queue, runs requests as local tasks, mirrors one-liners, questions and files to Firestore and the bucket |
 | `runner` | One task through the SDK, translated into events |
 | `steps` | A tool call in words: the title its event carries, paths cut short |
