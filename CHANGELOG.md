@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-13
 
+- Fix: an OpenCode tool call was taken for background work when its output merely contained "moved to the background" or "running in the background" anywhere (DEX-365's run read CHANGELOG.md with `sed`, whose text mentions it), and a `Bash` tool (capitalised) counted as a subagent, so the finished task waited up to two hours on a job with no process. Now only OpenCode's notice on the result's first line (or `metadata.status == "running"`) counts, and a call with a `command`, or a tool named shell/bash/execute in any case, is a command, not a subagent. On the other instance: none needed.
+  Files: `src/dex/opencode.py`, `tests/test_opencode.py`
+
 - Fix: a follow-up that only answered a question, on an issue whose earlier pull request is not merged yet, shipped as a code change (the branch still had the earlier attempt's commits) and failed when Linear refused to link the pull request again (DEX-365: "Unable to create issue attachment", three tries, no answer posted). Moving an issue to Todo now records where `dex/<issue>` stands (`ship.since`); shipping treats a branch still at that commit as no change, so the answer is replied and the issue goes to In Review. A refused pull-request link is logged and shipping goes on (the comment carries the link). On the other instance: none needed.
   Files: `src/dex/ship.py`, `src/dex/linear.py`, `tests/test_linear.py`, `design/32_linear.md`
 
