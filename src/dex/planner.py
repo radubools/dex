@@ -290,6 +290,7 @@ def parse_plan(raw: str, existing: list[str]) -> Plan:
 def plan_from_payload(payload: dict[str, Any], existing: list[str]) -> Plan:
     """A plan from its JSON, checked against what exists (the structured or the parsed reply)."""
     taken = set(existing)
+    claimed: set[str] = set()
     tasks: list[PlannedTask] = []
     for entry in payload.get("tasks") or []:
         if not isinstance(entry, dict):
@@ -316,6 +317,14 @@ def plan_from_payload(payload: dict[str, Any], existing: list[str]) -> Plan:
         # it writes into one particular package, which is not what it does.
         if scope == "project":
             updates = package = ""
+        # A plan's tasks run at the same time, and only one agent may rewrite a
+        # package in place: two claiming the same target would race and clobber
+        # each other silently. The later claim loses `updates` and writes into
+        # a directory of its own, exactly like an invented target.
+        if updates and updates in claimed:
+            updates = ""
+        elif updates:
+            claimed.add(updates)
         slug = slugify(str(entry.get("slug") or title), taken)
         taken.add(slug)
         tasks.append(
