@@ -98,10 +98,12 @@ CODE_GROUP, ASSET_GROUP, PROJECT_GROUP = "Code size", "Asset size", "dex project
 #: A run that ended: Todo in Linear starts a follow-up attempt.
 ENDED = (TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED)
 FOLLOWUP = "FOLLOWUP.md"
+ANSWER = "ANSWER.md"
+ANSWERED = "**dex's answer:**"
 PICKED_UP = "dex is running a follow-up,"
 #: How the comments dex posts begin (ship.py, push), told apart from the operator's.
 DEX_COMMENTS = ("**Pull request:**", "dex's run failed", "dex finished this", "dex could not ship",
-                "Not merged locally", "Could not merge", PICKED_UP)
+                "Not merged locally", "Could not merge", PICKED_UP, ANSWERED)
 ACTIVE = (TaskState.QUEUED, TaskState.RUNNING, TaskState.AWAITING_INPUT, TaskState.BLOCKED, TaskState.PAUSED)
 #: dex's footer, as written and as Linear gives it back: it rewrites Markdown
 #: it stores (`_a `b` c_` comes back as `*a* `b` *c*`, links in `<>`).
@@ -773,7 +775,7 @@ class LinearSync:
         previous = directory / "previous" / f"attempt-{task.attempt}"
         with contextlib.suppress(OSError):
             directory.mkdir(parents=True, exist_ok=True)
-            for name in ("PR.md", "report.md"):
+            for name in ("PR.md", "report.md", ANSWER):
                 if (directory / name).exists():
                     previous.mkdir(parents=True, exist_ok=True)
                     (directory / name).replace(previous / name)
@@ -786,6 +788,13 @@ class LinearSync:
         await self.m.tasks.set_option(task.id, "approval", "approved")
         # The attempt that is the follow-up (options hold text): later attempts are not.
         await self.m.tasks.set_option(task.id, "follow_up", str(attempt))
+        # The newest new comment of the operator's: a question answered in
+        # ANSWER.md is posted as a reply to it (ship.py).
+        asked = newest_request(thread, task.finished_at or 0.0)
+        if asked:
+            await self.m.tasks.set_option(task.id, "follow_up_comment", asked)
+        else:
+            await self.m.tasks.drop_option(task.id, "follow_up_comment")
         await self.store.update(task.id, ship={})
         await self.m.tasks.set_state(task.id, TaskState.TODO, session_id=None, resumed_from=None,
                                      attempt=attempt, started_at=None, finished_at=None,
@@ -860,7 +869,7 @@ class LinearSync:
 async def issue_thread(client: Client, issue_id: str) -> dict[str, Any]:
     """An issue's description and its comments, oldest first."""
     data = await client.gql("""query($id: String!) { issue(id: $id) {
-      description comments(first: 100) { nodes { body createdAt user { name } } } } }""", {"id": issue_id})
+      description comments(first: 100) { nodes { id body createdAt user { name } parent { id } } } } }""", {"id": issue_id})
     issue = data.get("issue") or {}
     comments = sorted((issue.get("comments") or {}).get("nodes") or [], key=lambda c: c.get("createdAt") or "")
     return {"description": strip_footer(issue.get("description") or "")[0], "comments": comments}
@@ -896,6 +905,12 @@ def followup_text(task: Task, row: Row, thread: dict[str, Any], spec: str, previ
         "If the earlier attempt failed and nothing new is asked, finish what SPEC.md asks. Say in PR.md "
         "(or report.md) which request you took this to be.",
         "",
+        f"The request may be only a question, needing no change. Then investigate (read the code, run "
+        f"what you need, look at what the earlier attempt left) and write the answer to `{ANSWER}` in "
+        "your directory, plainly and with what you found to back it; commit nothing. dex posts it as a "
+        "reply to the question on the issue and moves the issue to Done. If a question comes with a "
+        f"change, make the change as usual and answer the question in `{ANSWER}` as well.",
+        "",
         "## The issue's description now",
         "",
         thread["description"] or "(empty)",
@@ -921,9 +936,31 @@ def follow_up_brief(task: Task, task_dir: Path) -> Path | None:
     return path if path.exists() else None
 
 
-async def comment(client: Client, issue_id: str, body: str) -> None:
+async def comment(client: Client, issue_id: str, body: str, reply_to: str | None = None) -> None:
+    """A comment on the issue; with `reply_to`, a reply in that comment's thread."""
+    made: dict[str, Any] = {"issueId": issue_id, "body": body}
+    if reply_to:
+        made["parentId"] = reply_to
     await client.gql("""mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success } }""",
-                     {"input": {"issueId": issue_id, "body": body}})
+                     {"input": made})
+
+
+def newest_request(thread: dict[str, Any], since: float) -> str | None:
+    """The thread (its top comment's id) of the newest comment the operator
+    made after `since`: where a follow-up's answer is posted."""
+    for c in reversed(thread["comments"]):
+        body = c.get("body") or ""
+        if not from_dex(body) and _epoch(c.get("createdAt") or "") > since:
+            return (c.get("parent") or {}).get("id") or c.get("id")
+    return None
+
+
+def answer_text(directory: Path) -> str:
+    """ANSWER.md, a follow-up's reply to a question asked on its issue."""
+    try:
+        return (directory / ANSWER).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
 
 
 async def changed_issues(client: Client, team_id: str, since: str | None) -> list[dict[str, Any]]:
