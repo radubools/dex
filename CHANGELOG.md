@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-13
 
+- A question a Linear-mirrored idea's run parks on is posted to its issue and can be answered there. `ask_user` in the runner starts `linear.relay_question` beside the park: it comments "**dex has a question:**" with the question, numbered options and a link to the idea in dex, then reads the issue's comments every 15 s (`QUESTION_POLL_S`); the operator's first reply (in the question's thread, or a top-level comment after it) answers the parked question (`Runner._answer_pending`), a bare number or "option N" picking that option, anything else passed as written. Answered in dex first, polling stops and dex replies "**Answered in dex:** …" on the issue (`answered_in_dex`). The reply goes into `seen_comments`. `comment()` now returns the new comment's id. On the other instance: none needed.
+  Files: `src/dex/linear.py`, `src/dex/runner.py`, `tests/test_linear.py`, `design/32_linear.md`
+
 - Fix: `plan_from_payload` let two sibling tasks in the same plan `updates` the same existing package, and a plan's tasks run at the same time, so the two became unsynchronized agents writing into one package directory where whichever finished last clobbered the other's work with nothing surfaced to the operator (DEX-385). A task whose `updates` names a target an earlier task already claimed now loses it and writes into its own directory, exactly like an invented target; a project-scope task, which drops `updates` anyway, claims nothing. On the other instance: none needed.
   Files: `src/dex/planner.py`, `tests/test_project_confinement.py`
 

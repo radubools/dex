@@ -78,6 +78,16 @@ Linear to dex (polled every 30 s; dex has no public URL for webhooks):
   the idea rejected, pushes nothing, and moves the issue to Canceled
   (`ship["rejected"]`). A comment that only doubts the task is a question,
   answered as above. A later comment on the Canceled issue brings it back.
+- **A run's question goes to the issue.** When a mirrored idea's run asks the
+  operator something (`ask_user`) and parks on it, dex posts it to the issue
+  ("**dex has a question:**", the options numbered, a link to answer in dex)
+  and reads the issue every 15 s (`relay_question`, `QUESTION_POLL_S`). The
+  operator's first reply, in the question's thread or a new comment after
+  it, answers it: a bare number picks that option, anything else is given to
+  the run as written. An answer given in dex first ends the polling, and dex
+  replies on the issue "**Answered in dex:** …". The reply is recorded in
+  `seen_comments`, so a later follow-up does not take it for a new request;
+  a comment on an In Progress issue moves nothing (`COMMENT_STARTS`).
 - **A comment is a Todo.** While dex signs in as its app, a comment of the
   operator's on an issue in Backlog, In Review, Done or Canceled moves it to Todo
   (`_comments`, every tick, from `linear:comments-cursor`; the first tick
