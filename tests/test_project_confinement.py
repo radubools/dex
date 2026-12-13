@@ -75,6 +75,39 @@ def test_an_invented_target_is_ignored():
     assert plan.tasks[0].updates == ""
 
 
+def test_a_sibling_cannot_claim_the_same_updates_target():
+    """`updates` is one task's exclusive in-place rewrite: a plan runs its tasks
+    at the same time, so two claiming the same package would race and clobber
+    each other. The later one loses `updates` and writes to its own directory."""
+    raw = """```json
+    {"tasks": [
+      {"title": "Add intro narration", "slug": "two-sum-intro", "problem": "add narration to the intro",
+       "updates": "two-sum"},
+      {"title": "Fix ending formatting", "slug": "two-sum-end", "problem": "fix the ending",
+       "updates": "two-sum"}
+    ], "notes": "", "needs_clarification": "", "remaining": ""}
+    ```"""
+    plan = parse_plan(raw, ["two-sum"])
+    assert plan.tasks[0].updates == "two-sum"
+    assert plan.tasks[1].updates == ""
+
+
+def test_a_project_task_does_not_claim_its_dropped_updates_target():
+    """A sweep drops `updates` (test_project_scope), so it must not claim the
+    package for itself: a package task later in the same plan still gets it."""
+    raw = """```json
+    {"tasks": [
+      {"title": "Tag everything", "slug": "tag", "problem": "tag them",
+       "scope": "project", "updates": "two-sum"},
+      {"title": "Fix two-sum", "slug": "two-sum-fix", "problem": "fix it",
+       "updates": "two-sum"}
+    ], "notes": "", "needs_clarification": "", "remaining": ""}
+    ```"""
+    plan = parse_plan(raw, ["two-sum"])
+    assert plan.tasks[0].updates == ""
+    assert plan.tasks[1].updates == "two-sum"
+
+
 async def test_confirming_an_edit_writes_into_the_existing_directory(client, config):
     thread = client.post("/api/threads", json={}).json()["thread"]
     body = client.post(
