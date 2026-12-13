@@ -50,11 +50,23 @@ if TYPE_CHECKING:
 log = logging.getLogger("dex.linear")
 
 URL = "https://api.linear.app/graphql"
+TOKEN_URL = "https://api.linear.app/oauth/token"
+#: What dex's app asks for: reading, and writing issues and comments.
+APP_SCOPES = "read,write"
+#: The app's token (client credentials, 30 days, no refresh token), kept between restarts.
+TOKEN_FILE = Path.home() / ".dex" / "linear-token.json"
+#: A token this close to expiring is replaced.
+TOKEN_MARGIN_S = 86400.0
 TICK_S = 30.0
 #: The setting that turns the mirror on (scripts/backfill_linear_ideas.py --enable).
 ENABLED = "linear:enabled"
 #: The setting holding the newest `updatedAt` read from Linear.
 CURSOR = "linear:cursor"
+#: The setting holding the newest comment's `createdAt` read from Linear.
+COMMENTS_CURSOR = "linear:comments-cursor"
+#: The states an operator's comment moves an issue out of, to Todo: it is a
+#: request (or a question) for dex, and Todo is what runs it.
+COMMENT_STARTS = ("Backlog", "In Review", "Done")
 #: At most this many issues created per tick; the backfill script has no cap.
 CREATE_PER_TICK = 100
 BATCH = 50
@@ -84,10 +96,10 @@ HOMES = {"dex": "dex", "ml-workshop": "ml", "romans": "romans", "chinese": "chin
 REPOS = {"dex": "~/dex", "ml-workshop": "~/games", "romans": "~/games", "chinese": "~/games",
          "many-builders": "~/games"}
 
-BACKLOG, TODO, IN_PROGRESS, DONE, CANCELED, DUPLICATE = (
-    "Backlog", "Todo", "In Progress", "Done", "Canceled", "Duplicate")
+BACKLOG, TODO, IN_PROGRESS, IN_REVIEW, DONE, CANCELED, DUPLICATE = (
+    "Backlog", "Todo", "In Progress", "In Review", "Done", "Canceled", "Duplicate")
 #: The state each name stands for, should a team rename them.
-STATE_TYPES = {BACKLOG: "backlog", TODO: "unstarted", IN_PROGRESS: "started", DONE: "completed",
+STATE_TYPES = {BACKLOG: "backlog", TODO: "unstarted", IN_PROGRESS: "started", IN_REVIEW: "started", DONE: "completed",
                CANCELED: "canceled", DUPLICATE: "duplicate"}
 
 #: An idea's severity (todos.SEVERITIES) as Linear priority: 1 urgent ... 4 low, 0 none.
@@ -121,23 +133,68 @@ class LinearError(RuntimeError):
     pass
 
 
-def api_key(zshrc: Path = Path.home() / ".zshrc") -> str:
-    """LINEAR_API_KEY from the environment, else ~/.zshrc's last export of it."""
-    if os.environ.get("LINEAR_API_KEY"):
-        return os.environ["LINEAR_API_KEY"]
+def _zshrc_var(name: str, zshrc: Path) -> str:
+    """The last `export NAME=` in ~/.zshrc, unquoted."""
     try:
         lines = zshrc.read_text().splitlines()
     except OSError:
         return ""
     found = ""
     for line in lines:
-        m = re.match(r"\s*(?:export\s+)?LINEAR_API_KEY=(.*)$", line)
+        m = re.match(rf"\s*(?:export\s+)?{name}=(.*)$", line)
         if m:
             value = m.group(1).strip()
             if value[:1] in "\"'" and value[-1:] == value[:1]:
                 value = value[1:-1]
             found = value.split()[0] if value else ""
     return found
+
+
+def api_key(zshrc: Path = Path.home() / ".zshrc") -> str:
+    """LINEAR_API_KEY from the environment, else ~/.zshrc's last export of it."""
+    return os.environ.get("LINEAR_API_KEY") or _zshrc_var("LINEAR_API_KEY", zshrc)
+
+
+@dataclass(frozen=True)
+class AppCredentials:
+    """dex's own Linear OAuth app: it acts as itself (the app user), so what it
+    posts is told apart from what the operator writes by who wrote it."""
+    client_id: str
+    client_secret: str
+
+
+def credentials(zshrc: Path = Path.home() / ".zshrc") -> str | AppCredentials | None:
+    """How dex signs in to Linear: its app (LINEAR_CLIENT_ID and
+    LINEAR_CLIENT_SECRET), else the operator's key (LINEAR_API_KEY). The
+    environment wins over ~/.zshrc, so a test's key is never swapped for the
+    app found there."""
+    env_id, env_secret = os.environ.get("LINEAR_CLIENT_ID"), os.environ.get("LINEAR_CLIENT_SECRET")
+    if env_id and env_secret:
+        return AppCredentials(env_id, env_secret)
+    if os.environ.get("LINEAR_API_KEY"):
+        return os.environ["LINEAR_API_KEY"]
+    client_id, secret = _zshrc_var("LINEAR_CLIENT_ID", zshrc), _zshrc_var("LINEAR_CLIENT_SECRET", zshrc)
+    if client_id and secret:
+        return AppCredentials(client_id, secret)
+    return _zshrc_var("LINEAR_API_KEY", zshrc) or None
+
+
+def _cached_token(client_id: str) -> str | None:
+    try:
+        data = json.loads(TOKEN_FILE.read_text())
+    except (OSError, ValueError):
+        return None
+    if data.get("client_id") == client_id and float(data.get("expires_at", 0)) > time.time() + TOKEN_MARGIN_S:
+        return data.get("access_token")
+    return None
+
+
+def _store_token(client_id: str, token: str, expires_in: float) -> None:
+    with contextlib.suppress(OSError):
+        TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        TOKEN_FILE.write_text(json.dumps({"client_id": client_id, "access_token": token,
+                                          "expires_at": time.time() + expires_in}))
+        TOKEN_FILE.chmod(0o600)
 
 
 @dataclass
@@ -167,17 +224,49 @@ class Mapping:
 
 
 class Client:
-    """Linear's GraphQL API, with the key in the Authorization header."""
+    """Linear's GraphQL API, signed in with the operator's key or as dex's app
+    (a bearer token from the client-credentials grant, fetched and renewed here)."""
 
-    def __init__(self, key: str, transport: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(self, auth: str | AppCredentials | None, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self.auth = auth
         self._http = httpx.AsyncClient(timeout=30, transport=transport,
-                                       headers={"Authorization": key, "Content-Type": "application/json"})
+                                       headers={"Content-Type": "application/json"})
+
+    @property
+    def as_app(self) -> bool:
+        return isinstance(self.auth, AppCredentials)
 
     async def close(self) -> None:
         await self._http.aclose()
 
+    async def _authorization(self, *, fresh: bool = False) -> str:
+        if not isinstance(self.auth, AppCredentials):
+            return self.auth or ""
+        creds = self.auth
+        token = None if fresh else _cached_token(creds.client_id)
+        if token is None:
+            response = await self._http.post(
+                TOKEN_URL, data={"grant_type": "client_credentials", "scope": APP_SCOPES},
+                auth=(creds.client_id, creds.client_secret),
+                headers={"Content-Type": "application/x-www-form-urlencoded"})
+            try:
+                body = response.json()
+            except ValueError:
+                body = {}
+            if response.status_code >= 400 or not body.get("access_token"):
+                raise LinearError(f"Linear refused dex's app a token ({response.status_code}): "
+                                  f"{str(body.get('error_description') or body.get('error') or response.text)[:200]}")
+            token = body["access_token"]
+            _store_token(creds.client_id, token, float(body.get("expires_in") or 30 * 86400))
+        return f"Bearer {token}"
+
     async def gql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
-        response = await self._http.post(URL, json={"query": query, "variables": variables or {}})
+        payload = {"query": query, "variables": variables or {}}
+        response = await self._http.post(URL, json=payload, headers={"Authorization": await self._authorization()})
+        if response.status_code == 401 and self.as_app:
+            # The token was revoked or ran out early: one fresh one, once.
+            response = await self._http.post(URL, json=payload,
+                                             headers={"Authorization": await self._authorization(fresh=True)})
         try:
             body = response.json()
         except ValueError:
@@ -336,8 +425,9 @@ def spec_hash(text: str) -> str:
     return hashlib.sha256(text.strip().encode()).hexdigest()[:16]
 
 
-def desired_state(task: Task, shipped: bool) -> str:
-    """The Linear state a task's dex state stands for."""
+def desired_state(task: Task, shipped: bool, review: bool = False) -> str:
+    """The Linear state a task's dex state stands for. A run that only answered
+    questions (`review`, ship.py) waits In Review for the operator."""
     approval = (task.options or {}).get("approval")
     if task.state is TaskState.TODO:
         if approval == "rejected":
@@ -349,7 +439,9 @@ def desired_state(task: Task, shipped: bool) -> str:
     if task.state in ACTIVE or task.state is TaskState.FAILED:
         return IN_PROGRESS
     if task.state is TaskState.SUCCEEDED:
-        return DONE if shipped else IN_PROGRESS
+        if not shipped:
+            return IN_PROGRESS
+        return IN_REVIEW if review else DONE
     return CANCELED
 
 
@@ -503,7 +595,7 @@ class LinearSync:
         self._wake.set()
 
     async def enabled(self) -> bool:
-        return bool(await self.m.settings.get(ENABLED, False)) and bool(api_key())
+        return bool(await self.m.settings.get(ENABLED, False)) and bool(credentials())
 
     async def _run(self) -> None:
         while True:
@@ -551,7 +643,7 @@ class LinearSync:
             await client.close()
 
     def client(self) -> Client:
-        return Client(api_key(), transport=self._transport)
+        return Client(credentials(), transport=self._transport)
 
     # ---------------------------------------------------------------- sync
 
@@ -561,6 +653,8 @@ class LinearSync:
         try:
             space = await Workspace.load(client, self.mapping, create_labels=not dry_run)
             counts = {"pulled": 0, "imported": 0} if dry_run else await self.pull(client, space)
+            if not dry_run:
+                counts["commented"] = await self._comments(client, space)
             counts.update(await self.push(client, space, create_limit=create_limit, dry_run=dry_run))
             if not dry_run:
                 await self._ship_next(client, space)
@@ -595,7 +689,7 @@ class LinearSync:
                 elif where in space.projects:
                     to_create.append((idea, where))
                 continue
-            desired = desired_state(task, bool(row.ship.get("done")))
+            desired = desired_state(task, bool(row.ship.get("done")), bool(row.ship.get("review")))
             if desired != row.pushed_state:
                 updated += 1
                 if not dry_run:
@@ -706,6 +800,50 @@ class LinearSync:
         newest = max(i["updatedAt"] for i in issues)
         await self.m.settings.set(CURSOR, newest)
         return {"pulled": pulled, "imported": imported}
+
+    async def _comments(self, client: Client, space: Workspace) -> int:
+        """The operator's new comments: each moves its issue to Todo, from
+        Backlog, In Review or Done, which runs it (`_apply`). Only while dex
+        signs in as its own app: with the operator's key, dex's comments and
+        the operator's are one user's, and dex would wake itself."""
+        me = await dex_user(client)
+        if me is None:
+            return 0
+        cursor = await self.m.settings.get(COMMENTS_CURSOR, None)
+        if cursor is None:
+            # From now on: comments made before dex had its app are not requests.
+            await self.m.settings.set(COMMENTS_CURSOR, time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()))
+            return 0
+        data = await client.gql("""query($filter: CommentFilter) {
+          comments(filter: $filter, first: 100, orderBy: createdAt) {
+            nodes { id body createdAt user { id } issue { id state { name } } } } }""",
+                                {"filter": {"createdAt": {"gt": cursor}, "issue": {"team": {"id": {"eq": space.team_id}}}}})
+        found = sorted(data["comments"]["nodes"], key=lambda c: c["createdAt"])
+        if not found:
+            return 0
+        rows = {r.issue_id: r for r in (await self.store.rows()).values()}
+        moved = 0
+        for c in found:
+            issue = c.get("issue") or {}
+            row = rows.get(issue.get("id"))
+            state = (issue.get("state") or {}).get("name")
+            if row is None or from_dex(c, me) or state not in COMMENT_STARTS:
+                continue
+            task = await self.m.tasks.get(row.task_id)
+            if task is None:
+                continue
+            await self._apply(task, TODO, client, row)
+            await self._set_state(client, space, row, TODO)
+            row = await self.store.get(row.task_id) or row
+            rows[row.issue_id] = row
+            moved += 1
+            # The issue is in Todo now: more comments on it this tick move nothing.
+            issue["state"] = {"name": TODO}
+            for later in found:
+                if (later.get("issue") or {}).get("id") == row.issue_id:
+                    later["issue"]["state"] = {"name": TODO}
+        await self.m.settings.set(COMMENTS_CURSOR, found[-1]["createdAt"])
+        return moved
 
     async def _pulled(self, client: Client, issue: dict[str, Any], row: Row) -> None:
         """One issue that changed in Linear: its state, priority and spec."""
@@ -861,15 +999,37 @@ class LinearSync:
 async def issue_thread(client: Client, issue_id: str) -> dict[str, Any]:
     """An issue's description and its comments, oldest first."""
     data = await client.gql("""query($id: String!) { issue(id: $id) {
-      description comments(first: 100) { nodes { id body createdAt user { name } parent { id } } } } }""", {"id": issue_id})
+      description comments(first: 100) { nodes { id body createdAt user { id name } parent { id } } } } }""", {"id": issue_id})
     issue = data.get("issue") or {}
     comments = sorted((issue.get("comments") or {}).get("nodes") or [], key=lambda c: c.get("createdAt") or "")
+    me = await dex_user(client)
+    for c in comments:
+        c["dex"] = from_dex(c, me)
     return {"description": strip_footer(issue.get("description") or "")[0], "comments": comments}
 
 
-def from_dex(body: str) -> bool:
-    """A comment dex posted (they are posted with the operator's own key)."""
-    return body.lstrip().startswith(DEX_COMMENTS)
+def from_dex(c: dict[str, Any], me: str | None = None) -> bool:
+    """A comment dex posted: by dex's app user (`me`), or, from before dex had
+    one or while it signs in with the operator's key, one that begins the way
+    dex's comments do."""
+    if me and ((c.get("user") or {}).get("id") == me):
+        return True
+    return (c.get("body") or "").lstrip().startswith(DEX_COMMENTS)
+
+
+_ME: dict[str, str] = {}
+
+
+async def dex_user(client: Client) -> str | None:
+    """The id of dex's app user, when dex signs in as its app; None with the
+    operator's key (dex then is the operator, and only its wording tells)."""
+    if not isinstance(client.auth, AppCredentials):
+        return None
+    key = client.auth.client_id
+    if key not in _ME:
+        data = await client.gql("{ viewer { id } }")
+        _ME[key] = (data.get("viewer") or {}).get("id") or ""
+    return _ME[key] or None
 
 
 def followup_text(task: Task, row: Row, thread: dict[str, Any], spec: str, previous: Path | None,
@@ -893,16 +1053,16 @@ def followup_text(task: Task, row: Row, thread: dict[str, Any], spec: str, previ
             f"# Comments on {row.identifier}",
             "",
             f"The operator commented on Linear issue {row.identifier} ({row.url}), which mirrors this idea. "
-            "Read the comments marked NEW before you start: they come before SPEC.md where they differ, "
-            "and a question in them is to be answered.",
+            "Read the comments marked NEW before you start: they come before SPEC.md where they differ.",
         ]
     lines += [
         "",
-        f"A comment may be only a question, needing no change. Then investigate (read the code, run what "
-        f"you need) and write the answer to `{ANSWER}` in your directory, plainly and with what you found "
-        "to back it. If the question is all that is asked, commit nothing: dex posts the answer as a reply "
-        "to the question on the issue and moves the issue to Done. If there is a change to make as well, "
-        f"make it as usual and still answer the question in `{ANSWER}`.",
+        "**Questions come first.** If any NEW comment asks a question, answer the questions and do "
+        "nothing else: investigate (read the code, run what you need) and write the answers to "
+        f"`{ANSWER}` in your directory, plainly and with what you found to back them. Make no change and "
+        "commit nothing, even where a comment or SPEC.md asks for one: dex posts the answer as a reply "
+        "on the issue and moves it to In Review, and the operator moves it back to Todo once the "
+        "questions are settled. Only when no NEW comment asks a question, carry out the request.",
         "",
         "## The issue's description now",
         "",
@@ -915,7 +1075,7 @@ def followup_text(task: Task, row: Row, thread: dict[str, Any], spec: str, previ
         lines.append("(none)")
     for c in thread["comments"]:
         body = (c.get("body") or "").strip()
-        who = "dex" if from_dex(body) else ((c.get("user") or {}).get("name") or "someone")
+        who = "dex" if c.get("dex") else ((c.get("user") or {}).get("name") or "someone")
         tag = " · NEW" if c.get("id") in new else ""
         lines += [f"### {who} · {c.get('createdAt', '')}{tag}", "", body, ""]
     return "\n".join(lines).rstrip() + "\n"
@@ -944,7 +1104,7 @@ async def linear_context(tasks: Any, task: Task, task_dir: Path, client: Client 
     path = task_dir / FOLLOWUP
     own = client is None
     try:
-        client = client or Client(api_key())
+        client = client or Client(credentials())
         thread = await issue_thread(client, row.issue_id)
     except Exception as exc:
         log.warning("could not read %s's comments for its run: %s", row.identifier, exc)
@@ -953,7 +1113,7 @@ async def linear_context(tasks: Any, task: Task, task_dir: Path, client: Client 
         if own and client is not None:
             await client.close()
     seen = set(row.seen_comments)
-    new = [c for c in thread["comments"] if c.get("id") not in seen and not from_dex(c.get("body") or "")]
+    new = [c for c in thread["comments"] if c.get("id") not in seen and not c.get("dex")]
     if not follow_up and not new:
         path.unlink(missing_ok=True)  # an earlier attempt's: nothing in it is news
         return None
