@@ -32,7 +32,8 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .linear import ANSWERED, CANCELED_NOTE, REJECTED, Client, LinearError, Row, answer_text, branch_name, comment, reply_target
+from .linear import (ANSWERED, CANCELED_NOTE, REJECTED, Client, LinearError, Row, answer_text, branch_name, comment,
+                     reply_target, strip_footer)
 
 if TYPE_CHECKING:
     from .linear import LinearSync
@@ -203,7 +204,7 @@ async def _ship(sync: LinearSync, client: Client, task: Task, row: Row) -> None:
     if code != 0:
         raise RuntimeError(f"push failed: {out[-500:]}")
 
-    url = await _pull_request(repo, task, row, branch, text)
+    url = await _pull_request(repo, task, row, branch, pr_body(task, row, directory, text))
     try:
         await client.gql("""mutation($issueId: String!, $url: String!, $title: String) {
           attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success } }""",
@@ -229,15 +230,30 @@ async def _answer(client: Client, task: Task, row: Row, directory: Path) -> bool
     return True
 
 
-async def _pull_request(repo: Path, task: Task, row: Row, branch: str, text: str) -> str:
-    code, out = await run("gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url",
-                          "--jq", ".[0].url", cwd=repo)
-    if code == 0 and out.startswith("http"):
-        return out.splitlines()[0]
-    body = f"{text}\n\n---\nLinear: [{row.identifier}]({row.url}) · dex task `{task.id}`"
+def pr_body(task: Task, row: Row, directory: Path, report: str) -> str:
+    """The pull request's text: the issue (its SPEC.md, which opens with the
+    TL;DR, as on the Linear issue), then what the run did (report.md)."""
+    try:
+        spec = strip_footer((directory / "SPEC.md").read_text(encoding="utf-8"))[0].strip()
+    except OSError:
+        spec = ""
+    issue = f"# The issue\n\n{spec}\n\n# What was done\n\n" if spec else ""
+    return f"{issue}{report}\n\n---\nLinear: [{row.identifier}]({row.url}) · dex task `{task.id}`"
+
+
+async def _pull_request(repo: Path, task: Task, row: Row, branch: str, body: str) -> str:
+    """The open pull request for `branch`, its text brought up to date, or a new one."""
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
         handle.write(body)
     try:
+        code, out = await run("gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url",
+                              "--jq", ".[0].url", cwd=repo)
+        if code == 0 and out.startswith("http"):
+            url = out.splitlines()[0]
+            code, out = await run("gh", "pr", "edit", url, "--body-file", handle.name, cwd=repo)
+            if code != 0:
+                log.info("%s: could not update %s's text: %s", row.identifier, url, out[-300:])
+            return url
         code, out = await run("gh", "pr", "create", "--base", BASE, "--head", branch,
                               "--title", f"{row.identifier}: {task.title}", "--body-file", handle.name, cwd=repo)
     finally:
