@@ -42,6 +42,7 @@ log = logging.getLogger("dex.ship")
 
 DEVELOP = "develop"
 BASE = "main"
+CHANGELOG = "CHANGELOG.md"
 #: A push or a pull request that keeps failing is given up on after this many ticks.
 MAX_TRIES = 3
 
@@ -62,6 +63,77 @@ def https_remote(url: str) -> str:
     """git@github.com:owner/repo.git -> https://github.com/owner/repo.git."""
     m = re.match(r"^(?:ssh://)?git@github\.com[:/](.+?)(?:\.git)?$", url.strip())
     return f"https://github.com/{m.group(1)}.git" if m else url.strip()
+
+
+async def push(repo: Path, refspec: str) -> tuple[int, str]:
+    """Push to origin over HTTPS with `gh`'s credentials (dex-api has no SSH agent)."""
+    _, origin = await git(repo, "remote", "get-url", "origin")
+    return await run("git", "-C", str(repo), "-c", "credential.helper=",
+                     "-c", "credential.helper=!gh auth git-credential", "push", https_remote(origin), refspec)
+
+
+async def keep_changelog_out(repo: Path, branch: str) -> bool:
+    """Take an edit to CHANGELOG.md off `branch`, in a commit of its own.
+
+    Every branch that adds to the changelog conflicts with every other one; the
+    entry travels in PR.md instead, and upstream.py writes it on `main` once the
+    pull request lands. True when there was one to take off.
+    """
+    _, base = await git(repo, "merge-base", f"origin/{BASE}", branch)
+    code, _ = await git(repo, "diff", "--quiet", base.strip(), branch, "--", CHANGELOG)
+    if code == 0:
+        return False
+    with tempfile.TemporaryDirectory(prefix="dex-changelog-") as tmp:
+        work = Path(tmp) / "w"
+        _, listed = await git(repo, "worktree", "list", "--porcelain")
+        held = _worktree_of(listed, branch)
+        if held is None:
+            code, out = await git(repo, "worktree", "add", "--quiet", str(work), branch)
+            if code != 0:
+                raise RuntimeError(f"could not check out {branch}: {out[-300:]}")
+        here = held or work
+        try:
+            code, _ = await git(here, "cat-file", "-e", f"{base.strip()}:{CHANGELOG}")
+            if code == 0:
+                await git(here, "checkout", base.strip(), "--", CHANGELOG)
+                await git(here, "add", CHANGELOG)
+            else:
+                await git(here, "rm", "--quiet", "--cached", "--ignore-unmatch", CHANGELOG)
+                (here / CHANGELOG).unlink(missing_ok=True)
+            code, out = await git(here, "-c", "user.name=dex", "-c", "user.email=dex@localhost", "commit",
+                                  "--quiet", "--no-verify", "-m",
+                                  f"Leave {CHANGELOG} to main: dex writes the entry when this lands",
+                                  "--", CHANGELOG)
+            if code != 0:
+                raise RuntimeError(f"could not take {CHANGELOG} off {branch}: {out[-300:]}")
+        finally:
+            if held is None:
+                await git(repo, "worktree", "remove", "--force", str(work))
+    log.info("took %s off %s", CHANGELOG, branch)
+    return True
+
+
+def _worktree_of(porcelain: str, branch: str) -> Path | None:
+    path = None
+    for line in porcelain.splitlines():
+        if line.startswith("worktree "):
+            path = Path(line[len("worktree "):])
+        elif line == f"branch refs/heads/{branch}" and path is not None:
+            return path
+    return None
+
+
+def changelog_entry(text: str) -> str:
+    """PR.md's `## Changelog` section, as CHANGELOG.md lines: its first line a
+    `- ` bullet, the rest (the `Files:` line) indented under it."""
+    m = re.search(r"^##\s*Changelog\s*$(.*?)(?=^##\s|\Z)", text, flags=re.M | re.S | re.I)
+    if not m:
+        return ""
+    lines = [line.strip() for line in m.group(1).strip().splitlines() if line.strip()]
+    if not lines:
+        return ""
+    first = lines[0] if lines[0].startswith("- ") else f"- {lines[0].lstrip('-* ').strip()}"
+    return "\n".join([first, *(f"  {line.lstrip('-* ').strip()}" for line in lines[1:])])
 
 
 def pr_text(task: Task, directory: Path) -> str:
@@ -139,10 +211,8 @@ async def _ship(sync: LinearSync, client: Client, task: Task, row: Row) -> None:
         return
 
     assert repo is not None
-    _, origin = await git(repo, "remote", "get-url", "origin")
-    code, out = await run("git", "-C", str(repo), "-c", "credential.helper=",
-                          "-c", "credential.helper=!gh auth git-credential",
-                          "push", https_remote(origin), f"{branch}:{branch}")
+    await keep_changelog_out(repo, branch)
+    code, out = await push(repo, f"{branch}:{branch}")
     if code != 0:
         raise RuntimeError(f"push failed: {out[-500:]}")
 

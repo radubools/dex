@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from dex import linear, ship
+from dex import linear, ship, upstream
 from dex.bus import EventBus
 from dex.linear import (from_dex, linear_context, reply_target, IN_REVIEW, BACKLOG, CANCELED, DONE, IN_PROGRESS, TODO, LinearStore, LinearSync, Mapping,
                         desired_state, strip_footer)
@@ -389,8 +389,9 @@ def test_a_mirrored_idea_is_told_to_ship_as_a_pull_request(tmp_path):
                          ship={"identifier": "DEX-7", "url": "u", "repo": "/r", "branch": "dex/dex-7"})
     assert "do not merge into any checkout, and do not push" in brief
     assert "worktree add ~/.dex-power/todo-fix -b dex/dex-7 origin/main" in brief
-    for section in ("## Summary", "## Findings", "## Reasoning", "## Changes", "## Testing"):
+    for section in ("## Summary", "## Findings", "## Reasoning", "## Changes", "## Testing", "## Changelog"):
         assert section in brief
+    assert "**Do not edit `CHANGELOG.md`**" in brief
 
 
 def test_ssh_remotes_are_pushed_over_https():
@@ -853,3 +854,86 @@ async def test_a_question_answered_in_dex_says_so_on_the_issue(as_app, monkeypat
     before = len(fake.comments)
     await answered_in_dex({"id": "c-7", "issue_id": issue_id, "answered_by_linear": True}, "Keep it")
     assert len(fake.comments) == before
+
+
+# ------------------------------------------------- CHANGELOG.md, following main
+
+def test_pr_md_carries_the_changelog_entry():
+    text = "## Summary\nx\n\n## Changelog\nAdds b, so c.\nFiles: `b.txt`\n\n## Testing\nran it\n"
+    assert ship.changelog_entry(text) == "- Adds b, so c.\n  Files: `b.txt`"
+    assert ship.changelog_entry("## Summary\nno entry\n") == ""
+
+
+def test_an_entry_goes_first_under_today():
+    head = "# Changelog\n\nIntro.\n\n"
+    assert upstream.add_entries(head + "## 2026-12-12\n\n- old\n", ["- new"], "2026-12-13") == (
+        head + "## 2026-12-13\n\n- new\n\n## 2026-12-12\n\n- old\n")
+    assert upstream.add_entries(head + "## 2026-12-13\n\n- old\n", ["- a", "- b"], "2026-12-13") == (
+        head + "## 2026-12-13\n\n- a\n\n- b\n\n- old\n")
+
+
+async def test_a_branch_edit_to_the_changelog_is_taken_off_before_the_push(repo):
+    _git(repo, "checkout", "-q", "dex/dex-1")
+    (repo / "CHANGELOG.md").write_text("# Changelog\n\n- b\n")
+    _git(repo, "add", "CHANGELOG.md")
+    _git(repo, "commit", "-qm", "changelog")
+    _git(repo, "checkout", "-q", "develop")
+    _git(repo, "fetch", "-q", "origin")
+    assert await ship.keep_changelog_out(repo, "dex/dex-1")
+    assert _git(repo, "diff", "--name-only", "origin/main", "dex/dex-1") == "b.txt"
+    assert not await ship.keep_changelog_out(repo, "dex/dex-1")
+
+
+def _merge_on_github(tmp_path, branch):
+    """What the merge button does: a merge commit of `branch` on origin's main."""
+    other = tmp_path / "github"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "origin.git"), str(other)], check=True, capture_output=True)
+    for args in (("config", "user.email", "g@g"), ("config", "user.name", "g"), ("fetch", "-q", "origin", branch),
+                 ("merge", "-q", "--no-ff", "-m", f"Merge {branch}", "FETCH_HEAD"), ("push", "-q", "origin", "main")):
+        _git(other, *args)
+
+
+async def test_a_merged_pull_request_reaches_main_develop_and_the_changelog(setup, config, repo, tmp_path):
+    m, sync, fake = setup
+    sync.mapping.repos = {"dex": str(repo)}
+    (idea,) = await propose(m, "Add b")
+    await sync.sync()
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    (directory / "PR.md").write_text("## Summary\nAdds b.\n\n## Changelog\nAdds b.\nFiles: `b.txt`\n")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    follow = upstream.Upstream(sync)
+    await follow.follow(repo)
+    assert not (await row(sync, idea)).ship.get("landed")  # not merged on GitHub yet
+
+    seed = tmp_path / "seed"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "origin.git"), str(seed)], check=True, capture_output=True)
+    (seed / "CHANGELOG.md").write_text("# Changelog\n\n## 2020-01-01\n\n- old\n")
+    for args in (("config", "user.email", "g@g"), ("config", "user.name", "g"), ("add", "CHANGELOG.md"),
+                 ("commit", "-qm", "changelog"), ("push", "-q", "origin", "main")):
+        _git(seed, *args)
+    _merge_on_github(tmp_path, "dex/dex-1")
+    await follow.follow(repo)
+    assert (await row(sync, idea)).ship["landed"] and (await row(sync, idea)).ship["changelog"] == "written"
+    assert "- Adds b.\n  Files: `b.txt`" in _git(repo, "show", "origin/main:CHANGELOG.md")
+    assert _git(repo, "rev-parse", "main") == _git(repo, "rev-parse", "origin/main")
+    assert subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", "main", "develop"]).returncode == 0
+    assert _git(repo, "branch", "--show-current") == "develop"
+
+
+async def test_a_main_that_would_conflict_leaves_develop_alone(setup, repo, tmp_path):
+    m, sync, fake = setup
+    sync.mapping.repos = {"dex": str(repo)}
+    (repo / "a.txt").write_text("develop's a\n")
+    _git(repo, "commit", "-qam", "develop edits a")
+    other = tmp_path / "github"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "origin.git"), str(other)], check=True, capture_output=True)
+    (other / "a.txt").write_text("main's a\n")
+    for args in (("config", "user.email", "g@g"), ("config", "user.name", "g"), ("commit", "-qam", "main edits a"),
+                 ("push", "-q", "origin", "main")):
+        _git(other, *args)
+    before = _git(repo, "rev-parse", "develop")
+    await upstream.Upstream(sync).follow(repo)
+    assert _git(repo, "rev-parse", "develop") == before and _git(repo, "status", "--porcelain") == ""
+    assert _git(repo, "rev-parse", "main") == _git(repo, "rev-parse", "origin/main")  # main still follows
+    assert (await m.settings.get(upstream.BLOCKED))[str(repo)] == _git(repo, "rev-parse", "main")

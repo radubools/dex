@@ -11,6 +11,12 @@ feature works, not before you start:
 - Write one line that says what changed. Under it, list the files modified on a
   `Files:` line. Give only paths: no line numbers, no code.
 
+**A change on a feature branch (`dex/<issue>`, a power task's pull request)
+does not edit `CHANGELOG.md`**: every branch that does conflicts with every
+other one. Its entry, written the same way, goes in a `## Changelog` section of
+the pull request's PR.md, and dex writes it into `CHANGELOG.md` on `main` once
+the pull request is merged (`src/dex/upstream.py`).
+
 The list is used to port the same changes to destiny, another dex instance on a
 different computer. An entry needs enough detail that someone can redo the
 change from it alone.

@@ -475,12 +475,19 @@ bringing a change in: **do not merge into any checkout, and do not push.** dex d
    (if `{branch}` exists already, from an earlier attempt: `git -C {repo} worktree add ~/.dex-power/{slug} {branch}`,
    then `git merge origin/main` in it, since that attempt's pull request may have been merged already).
 2. Make the change and test it there, then commit it on `{branch}` (several commits are fine).
+   **Do not edit `CHANGELOG.md`**, whatever the repository's AGENTS.md says: every branch adding
+   to it conflicts with every other. Its entry goes in PR.md (step 3), and dex writes it into
+   `CHANGELOG.md` on `main` when the pull request lands; an edit left on the branch is taken off.
 3. Write `{task_dir}/PR.md`, the pull request's description, which dex also posts to the issue:
    - `## Summary`: what changed and why, in a few sentences.
    - `## Findings`: what you saw, measured or reproduced before changing anything.
    - `## Reasoning`: why this approach, and what you considered and set aside.
    - `## Changes`: one line per file you changed, `path` — what changed in it.
    - `## Testing`: what you ran and what it printed.
+   - `## Changelog`: the entry for `CHANGELOG.md`, as that file's entries are written: one line
+     saying what changed (with a backfill script to run once on the other instance, if any),
+     then a `Files:` line listing the paths changed. It covers the whole branch, earlier
+     attempts included.
 4. Leave the worktree and the branch in place, and write report.md as usual. dex then pushes
    `{branch}`, opens the pull request against `main`, posts PR.md to {ship["identifier"]}, and
    merges the branch into the checkout's local `develop` (in dex's repository that reloads dex).
