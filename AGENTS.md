@@ -47,6 +47,16 @@ GitHub, and it is what is checked out in `~/dex`: the running dex is this branch
   `develop` again. The feature branch is then merged in both places.
 - Never push `develop`, and never commit to it directly: it only ever
   receives merges, from `main` and from feature branches.
+- **A worktree lacks the checkout's symlinks.** `assets/` and `datasets/`
+  are symlinks to the external volumes on this machine, and a worktree cut
+  from `origin/main` carries only the tracked `README.md` placeholders, so a
+  test that reads the real data fails in it. Connect a worktree before
+  testing in one:
+  `~/dex/.venv/bin/python ~/dex/scripts/link_worktree.py <worktree>`. It is
+  idempotent, refuses to replace a placeholder that has changes of its own,
+  and hides the link from `git status` the way the main checkout does
+  (`skip-worktree` plus an `info/exclude` line), so the worktree reads as
+  clean. `--dry-run` to see what it would do.
 
 ## Do not touch the user's running servers
 
