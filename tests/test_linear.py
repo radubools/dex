@@ -11,7 +11,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from dex import linear, ship
+from dex import linear, ship, upstream
 from dex.bus import EventBus
 from dex.linear import (from_dex, linear_context, reply_target, IN_REVIEW, BACKLOG, CANCELED, DONE, IN_PROGRESS, TODO, LinearStore, LinearSync, Mapping,
                         desired_state, strip_footer)
@@ -393,6 +393,8 @@ def test_a_mirrored_idea_is_told_to_ship_as_a_pull_request(tmp_path):
     assert f"{tmp_path}/.venv/bin/python {tmp_path}/scripts/link_worktree.py ~/.dex-power/todo-fix" in brief
     for section in ("## Summary", "## Findings", "## Reasoning", "## Changes", "## Testing"):
         assert section in brief
+    assert "**Do not edit `CHANGELOG.md`**" in brief
+    assert "write no PR.md" in brief and "posts report.md to DEX-7" in brief
 
 
 def test_ssh_remotes_are_pushed_over_https():
@@ -438,7 +440,7 @@ async def test_a_finished_idea_ships_a_pull_request_comments_and_merges_into_dev
     (idea,) = await propose(m, "Add b")
     await sync.sync()
     directory = idea.output_dir(config.assets_dir, config.default_project)
-    (directory / "PR.md").write_text("## Summary\nAdds b.\n\n## Changes\n- `b.txt` — new file\n")
+    (directory / "report.md").write_text("## Summary\nAdds b.\n\n## Changes\n- `b.txt` — new file\n")
     await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
     r = await row(sync, idea)
     await ship.ship(sync, await m.tasks.get(idea.id), r)
@@ -778,7 +780,7 @@ async def test_a_follow_up_that_only_answers_on_an_unmerged_branch_replies_not_s
     await sync.sync()
     (issue_id,) = fake.issues
     directory = idea.output_dir(config.assets_dir, config.default_project)
-    (directory / "PR.md").write_text("## Summary\nAdds b.\n")
+    (directory / "report.md").write_text("## Summary\nAdds b.\n")
     await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
     fake.limit_links = len(fake.links)  # Linear refuses the pull request's link: shipping goes on
     await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
@@ -855,3 +857,138 @@ async def test_a_question_answered_in_dex_says_so_on_the_issue(as_app, monkeypat
     before = len(fake.comments)
     await answered_in_dex({"id": "c-7", "issue_id": issue_id, "answered_by_linear": True}, "Keep it")
     assert len(fake.comments) == before
+
+
+# ------------------------------------------------- CHANGELOG.md, following main
+
+async def test_a_branch_edit_to_the_changelog_is_taken_off_before_the_push(repo):
+    _git(repo, "checkout", "-q", "dex/dex-1")
+    (repo / "CHANGELOG.md").write_text("# Changelog\n\n- b\n")
+    _git(repo, "add", "CHANGELOG.md")
+    _git(repo, "commit", "-qm", "changelog")
+    _git(repo, "checkout", "-q", "develop")
+    _git(repo, "fetch", "-q", "origin")
+    assert await ship.keep_changelog_out(repo, "dex/dex-1")
+    assert _git(repo, "diff", "--name-only", "origin/main", "dex/dex-1") == "b.txt"
+    assert not await ship.keep_changelog_out(repo, "dex/dex-1")
+
+
+def _merge_on_github(tmp_path, branch):
+    """What the merge button does: a merge commit of `branch` on origin's main."""
+    other = tmp_path / "github"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "origin.git"), str(other)], check=True, capture_output=True)
+    for args in (("config", "user.email", "g@g"), ("config", "user.name", "g"), ("fetch", "-q", "origin", branch),
+                 ("merge", "-q", "--no-ff", "-m", f"Merge {branch}", "FETCH_HEAD"), ("push", "-q", "origin", "main")):
+        _git(other, *args)
+
+
+async def test_a_merged_pull_request_reaches_main_and_develop(setup, config, repo, tmp_path):
+    m, sync, fake = setup
+    sync.mapping.repos = {"dex": str(repo)}
+    (idea,) = await propose(m, "Add b")
+    await sync.sync()
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    (directory / "report.md").write_text("## Summary\nAdds b.\n")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    follow = upstream.Upstream(sync)
+    await follow.follow(repo)
+    assert not (await row(sync, idea)).ship.get("landed")  # not merged on GitHub yet
+
+    _merge_on_github(tmp_path, "dex/dex-1")
+    await follow.follow(repo)
+    assert (await row(sync, idea)).ship["landed"]
+    assert _git(repo, "rev-parse", "main") == _git(repo, "rev-parse", "origin/main")
+    assert "CHANGELOG.md" not in _git(repo, "ls-tree", "--name-only", "origin/main")
+    assert subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", "main", "develop"]).returncode == 0
+    assert _git(repo, "branch", "--show-current") == "develop"
+
+
+async def test_a_main_that_would_conflict_leaves_develop_alone(setup, repo, tmp_path):
+    m, sync, fake = setup
+    sync.mapping.repos = {"dex": str(repo)}
+    (repo / "a.txt").write_text("develop's a\n")
+    _git(repo, "commit", "-qam", "develop edits a")
+    other = tmp_path / "github"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "origin.git"), str(other)], check=True, capture_output=True)
+    (other / "a.txt").write_text("main's a\n")
+    for args in (("config", "user.email", "g@g"), ("config", "user.name", "g"), ("commit", "-qam", "main edits a"),
+                 ("push", "-q", "origin", "main")):
+        _git(other, *args)
+    before = _git(repo, "rev-parse", "develop")
+    await upstream.Upstream(sync).follow(repo)
+    assert _git(repo, "rev-parse", "develop") == before and _git(repo, "status", "--porcelain") == ""
+    assert _git(repo, "rev-parse", "main") == _git(repo, "rev-parse", "origin/main")  # main still follows
+    assert (await m.settings.get(upstream.BLOCKED))[str(repo)] == _git(repo, "rev-parse", "main")
+
+
+async def _shipped(m, sync, config, repo):
+    sync.mapping.repos = {"dex": str(repo)}
+    (idea,) = await propose(m, "Add b")
+    await sync.sync()
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    (directory / "report.md").write_text("## Summary\nAdds b.\n")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    return idea
+
+
+def _on_github_main(tmp_path, name, text, message):
+    other = tmp_path / f"github-{message.replace(' ', '-')}"
+    subprocess.run(["git", "clone", "-q", str(tmp_path / "origin.git"), str(other)], check=True, capture_output=True)
+    (other / name).write_text(text)
+    for args in (("config", "user.email", "g@g"), ("config", "user.name", "g"), ("add", name),
+                 ("commit", "-qm", message), ("push", "-q", "origin", "main")):
+        _git(other, *args)
+
+
+def _on_branch(repo, name, text):
+    _git(repo, "checkout", "-q", "dex/dex-1")
+    (repo / name).write_text(text)
+    _git(repo, "add", name)
+    _git(repo, "commit", "-qm", f"branch edits {name}")
+    _git(repo, "push", "-q", "origin", "dex/dex-1")
+    _git(repo, "checkout", "-q", "develop")
+
+
+def _contains(repo, ancestor, ref):
+    return subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", ancestor, ref]).returncode == 0
+
+
+async def test_an_open_pull_request_is_brought_up_to_main(setup, config, repo, tmp_path):
+    m, sync, fake = setup
+    await _shipped(m, sync, config, repo)
+    _on_github_main(tmp_path, "c.txt", "c\n", "main adds c")
+    await upstream.Upstream(sync).follow(repo)
+    _git(repo, "fetch", "-q", "origin")
+    assert _contains(repo, "origin/main", "origin/dex/dex-1")
+
+
+async def test_a_changelog_only_conflict_takes_mains_copy(setup, config, repo, tmp_path):
+    m, sync, fake = setup
+    await _shipped(m, sync, config, repo)
+    _on_branch(repo, "CHANGELOG.md", "# Changelog\n\n- branch\n")
+    _on_github_main(tmp_path, "CHANGELOG.md", "# Changelog\n\n- main\n", "main changelog")
+    await upstream.Upstream(sync).follow(repo)
+    _git(repo, "fetch", "-q", "origin")
+    assert _contains(repo, "origin/main", "origin/dex/dex-1")
+    assert _git(repo, "show", "origin/dex/dex-1:CHANGELOG.md") == "# Changelog\n\n- main"
+
+
+async def test_a_real_conflict_starts_one_follow_up_to_resolve_it(setup, config, repo, tmp_path):
+    m, sync, fake = setup
+    idea = await _shipped(m, sync, config, repo)
+    _on_branch(repo, "a.txt", "branch's a\n")
+    _on_github_main(tmp_path, "a.txt", "main's a\n", "main edits a")
+    before = _git(repo, "rev-parse", "origin/dex/dex-1")
+    follow = upstream.Upstream(sync)
+    await follow.follow(repo)
+    task = await m.tasks.get(idea.id)
+    assert task.state is TaskState.TODO and task.attempt == 2 and task.approval == "approved"
+    assert "conflicts in `a.txt`" in task.options["follow_up_request"]
+    assert (await row(sync, idea)).ship["conflict_main"] == _git(repo, "rev-parse", "origin/main")
+    assert _git(repo, "rev-parse", "origin/dex/dex-1") == before  # nothing pushed
+    assert any("conflicts in `a.txt`" in body for _, body in fake.comments)
+    text = linear.followup_text(task, await row(sync, idea), {"comments": [], "description": ""}, "", None, set(),
+                                True, task.options["follow_up_request"])
+    assert "dex started this attempt itself" in text and "conflicts in `a.txt`" in text

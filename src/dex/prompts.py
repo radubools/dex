@@ -481,17 +481,22 @@ bringing a change in: **do not merge into any checkout, and do not push.** dex d
    (idempotent; `--dry-run` first if you like; it leaves the worktree's `git status` as clean
    as the checkout's).
 2. Make the change and test it there, then commit it on `{branch}` (several commits are fine).
-3. Write `{task_dir}/PR.md`, the pull request's description, which dex also posts to the issue:
+   **Do not edit `CHANGELOG.md`**, whatever the repository's AGENTS.md says: every branch adding
+   to it conflicts with every other, and the Linear issue is this change's record. An edit left
+   on the branch is taken off before the push.
+3. Write `{task_dir}/report.md` with these sections. It is the pull request's description, and
+   dex posts it to the issue (write no PR.md):
    - `## Summary`: what changed and why, in a few sentences.
    - `## Findings`: what you saw, measured or reproduced before changing anything.
    - `## Reasoning`: why this approach, and what you considered and set aside.
-   - `## Changes`: one line per file you changed, `path` — what changed in it.
+   - `## Changes`: one line per file you changed, `path` — what changed in it, and any backfill
+     script to run once on the other instance.
    - `## Testing`: what you ran and what it printed.
-4. Leave the worktree and the branch in place, and write report.md as usual. dex then pushes
-   `{branch}`, opens the pull request against `main`, posts PR.md to {ship["identifier"]}, and
-   merges the branch into the checkout's local `develop` (in dex's repository that reloads dex).
+4. Leave the worktree and the branch in place. dex then pushes `{branch}`, opens the pull request
+   against `main`, posts report.md to {ship["identifier"]}, and merges the branch into the
+   checkout's local `develop` (in dex's repository that reloads dex).
 
-If the change turns out not to be needed, say why in PR.md and commit nothing."""
+If the change turns out not to be needed, say why in report.md and commit nothing."""
 
 
 def skills_listing(skills: list[tuple[str, str, str, bool]]) -> tuple[str, str | None]:

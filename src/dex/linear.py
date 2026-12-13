@@ -585,6 +585,7 @@ class LinearSync:
         self._loop: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
         self._shipping: asyncio.Task[Any] | None = None
+        self._upstream: Any = None
         self.status: dict[str, Any] = {"lastSync": None, "error": None}
         self._links_paused_until = 0.0
 
@@ -617,9 +618,25 @@ class LinearSync:
                 if await self.enabled():
                     await self.sync()
                     self.status = {"lastSync": time.time(), "error": None}
+                    await self.follow_upstream()
             except Exception as exc:
                 log.exception("the Linear mirror could not sync")
                 self.status = {"lastSync": self.status.get("lastSync"), "error": str(exc)[:300]}
+
+    async def follow_upstream(self) -> None:
+        """GitHub's `main` into the local `main` and `develop` (upstream.py),
+        never while a ship is under way. Only the live loop calls it: a test's
+        sync() must not touch the real checkouts."""
+        from .upstream import Upstream  # noqa: PLC0415
+
+        if self._shipping is not None and not self._shipping.done():
+            return
+        if self._upstream is None:
+            self._upstream = Upstream(self)
+        try:
+            await self._upstream.tick()
+        except Exception:
+            log.exception("could not follow GitHub's main")
 
     async def move_projects(self, *, dry_run: bool = False,
                             to: str | None = None) -> list[tuple[str, str, str]]:
@@ -916,15 +933,19 @@ class LinearSync:
         except Refused as exc:
             log.info("Linear's %s for %s could not be applied: %s", state, task.slug, exc)
 
-    async def _follow_up(self, task: Task, client: Client, row: Row) -> None:
+    async def _follow_up(self, task: Task, client: Client, row: Row, *, request: str | None = None,
+                         ship: dict[str, Any] | None = None) -> None:
         """An idea whose run ended (Done, failed or stopped), moved to Todo: a
         follow-up attempt, approved, that runs as soon as the queue lets it.
 
         What the operator wants now is in the issue: an edited description, or
         (most often) a comment. The run reads both when it starts
         (`linear_context`, FOLLOWUP.md) and works out the request itself; the
-        last attempt's PR.md, report.md and ANSWER.md move to
+        last attempt's report.md (PR.md, from older runs) and ANSWER.md move to
         `previous/attempt-<n>/` so a run that writes none cannot ship them again.
+
+        dex starts one itself with a `request` (upstream.py, a pull request
+        that conflicts with `main`): that is the request, not the comments.
         """
         directory = task.output_dir(self.m.config.assets_dir, self.m.config.default_project)
         attempt = task.attempt + 1
@@ -937,14 +958,18 @@ class LinearSync:
         await self.m.tasks.set_option(task.id, "approval", "approved")
         # The attempt that is the follow-up (options hold text): later attempts are not.
         await self.m.tasks.set_option(task.id, "follow_up", str(attempt))
+        await self.m.tasks.set_option(task.id, "follow_up_request", request or "")
         # Where the branch stands now: the follow-up ships a pull request only
         # if it adds commits of its own (ship.py), not for the last attempt's.
-        await self.store.update(task.id, ship={"since": head} if (head := await self._branch_head(row)) else {})
+        head = await self._branch_head(row)
+        await self.store.update(task.id, ship={**({"since": head} if head else {}), **(ship or {})})
         await self.m.tasks.set_state(task.id, TaskState.TODO, session_id=None, resumed_from=None,
                                      attempt=attempt, started_at=None, finished_at=None,
                                      error=None, activity="follow-up: moved to Todo in Linear", held=False)
-        await comment(client, row.issue_id, f"{PICKED_UP} attempt {attempt}: it reads this issue's description "
-                      "and comments for what to change now, and starts as soon as nothing else is running.")
+        await comment(client, row.issue_id, f"{PICKED_UP} attempt {attempt}: " + (
+            f"{request} It starts as soon as nothing else is running." if request else
+            "it reads this issue's description and comments for what to change now, and starts as soon as "
+            "nothing else is running."))
         self.m.todos.log(task.project or self.m.config.default_project,
                          f"follow-up from Linear {row.identifier}: attempt {attempt} of {task.title} ({task.slug})")
         self.m.todos.wake()
@@ -1057,10 +1082,20 @@ async def dex_user(client: Client) -> str | None:
 
 
 def followup_text(task: Task, row: Row, thread: dict[str, Any], spec: str, previous: Path | None,
-                  new: set[str], follow_up: bool) -> str:
+                  new: set[str], follow_up: bool, request: str = "") -> str:
     """FOLLOWUP.md: the issue's description and comments, for the run of `task`
     about to start, with the comments no run has been shown marked NEW."""
-    if follow_up:
+    if follow_up and request:
+        lines = [
+            f"# Follow-up: attempt {task.attempt}",
+            "",
+            f"dex started this attempt itself, on Linear issue {row.identifier} ({row.url}). The request:",
+            "",
+            f"> {request}",
+            "",
+            "Do that and only that; the comments below are for context, not requests.",
+        ]
+    elif follow_up:
         lines = [
             f"# Follow-up: attempt {task.attempt}",
             "",
@@ -1068,8 +1103,8 @@ def followup_text(task: Task, row: Row, thread: dict[str, Any], spec: str, previ
             "ended. That is the operator approving another run. Find what they want now, from the comments "
             "marked NEW below and from any change to the description against SPEC.md, and do that, building "
             "on what the earlier attempt did rather than starting over."
-            + (f" Its PR.md and report.md are in `{previous}`." if previous else ""),
-            "If nothing new is asked, finish what SPEC.md asks. Say in PR.md (or report.md) which request "
+            + (f" Its report.md is in `{previous}`." if previous else ""),
+            "If nothing new is asked, finish what SPEC.md asks. Say in report.md which request "
             "you took this to be.",
         ]
     else:
@@ -1153,8 +1188,9 @@ async def linear_context(tasks: Any, task: Task, task_dir: Path, client: Client 
         spec = ""
     previous = task_dir / "previous" / f"attempt-{task.attempt - 1}"
     task_dir.mkdir(parents=True, exist_ok=True)
+    request = str((task.options or {}).get("follow_up_request") or "") if follow_up else ""
     path.write_text(followup_text(task, row, thread, spec, previous if previous.exists() else None,
-                                  {c["id"] for c in new}, follow_up), encoding="utf-8")
+                                  {c["id"] for c in new}, follow_up, request), encoding="utf-8")
     asked = newest_request(new)
     if asked:
         await tasks.set_option(task.id, "reply_to", f"{task.attempt}:{asked}")

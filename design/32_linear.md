@@ -49,7 +49,7 @@ Linear to dex (polled every 30 s; dex has no public URL for webhooks):
 
 - **Todo** approves the idea. After a run ended (Done, failed or stopped), it
   starts a follow-up attempt, approved, which runs as soon as nothing else is
-  running. The last attempt's PR.md, report.md and ANSWER.md move to
+  running. The last attempt's report.md and ANSWER.md move to
   `previous/attempt-<n>/`, the issue's shipping record is cleared so it ships
   again (keeping where `dex/<issue>` stood, `ship["since"]`: with the last
   pull request unmerged, only commits the follow-up adds make it a change) (same branch, a new pull request if the old one was merged), and dex
@@ -136,13 +136,13 @@ estimate's order of magnitude) and a "dex project" group.
 ## Shipping
 
 The run of a mirrored idea is told (prompts.power_prompt) to work in a
-worktree on `dex/<issue>` cut from `origin/main`, commit there, write `PR.md`
+worktree on `dex/<issue>` cut from `origin/main`, commit there, write `report.md`
 (Summary, Findings, Reasoning, Changes with one line per file, Testing), and
 neither merge nor push. When it succeeds, `ship.py`:
 
 1. pushes the branch over HTTPS with `gh`'s credentials, and opens a pull
    request against `main` (or finds the open one);
-2. links the pull request on the issue and posts PR.md there as a comment;
+2. links the pull request on the issue and posts report.md there as a comment;
    the issue goes to Done;
 3. merges the branch into the checkout's `develop`, last. In `~/dex` that
    reloads the server, so the merge runs in its own process session and
@@ -190,3 +190,27 @@ and merging the pull requests on GitHub brings `main` up to it.
 - **One ship at a time.** Shipping waits its turn in the loop; a slow push
   holds the next one.
 
+**Branches leave `CHANGELOG.md` alone, and write no PR.md.** Every branch that
+adds to `CHANGELOG.md` conflicts with every other one, so a shipping run leaves
+the file alone (prompts.power_prompt); an edit left on the branch is taken off
+in a commit of its own before the push (`ship.keep_changelog_out`). The Linear
+issue is the change's record: the run's `report.md`, with Summary, Findings,
+Reasoning, Changes and Testing sections, is the pull request's description and
+dex's comment on the issue (`ship.pr_text`; PR.md, from older runs, is still read).
+
+**GitHub's `main` is followed locally** (`upstream.py`). GitHub cannot reach this
+computer, so each minute the live loop (never a test's `sync()`), with no ship
+under way, fetches `origin/main` for each repository ideas ship to and:
+fast-forwards the local `main` (never if it has commits of its own); marks the
+shipped ideas whose branch is now in `origin/main` as landed (the repository
+merges with merge commits only, so a merged branch is an ancestor); brings each
+open pull request's branch up to `origin/main` by merging it in and pushing,
+never forcing (a conflict only in `CHANGELOG.md` takes main's copy; any other
+starts an approved follow-up attempt with dex's own request to resolve it,
+`ship.conflict_main` keeping it to one per `main`; a pull request squashed or
+closed on GitHub is dropped); and merges `main` into `develop` in its own
+session (a reload in dex's repository), when `git merge-tree` says beforehand
+that it is clean. One that would conflict is left alone, noted on the issues
+that just landed, and not tried again until `main` moves (`upstream:blocked`).
+A repository not on `develop`, or mid-merge, is skipped. A pull request whose
+task is running is left to the run, which merges `origin/main` itself.
