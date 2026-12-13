@@ -13,7 +13,8 @@ default only ideas mirrored to Linear are done; `--all` takes every proposed
 idea that has a SPEC.md. Each file is copied first to
 ~/.dex/backups/spec-tldr-<time>/, under the same ideas/<project>/<slug>/ path.
 Rerunnable: a SPEC.md that already opens with a TL;DR is left alone, only
-synced to Linear if an earlier run's sync failed. Run it with the Linear
+synced to Linear if its issue does not open with the TL;DR (an earlier run's
+sync failed). Run it with the Linear
 credentials dex uses (an old LINEAR_API_KEY in the shell wins over ~/.zshrc):
 `env -u LINEAR_API_KEY`.
 
@@ -80,6 +81,17 @@ async def summarise(http: httpx.AsyncClient, spec: str, project: str | None) -> 
     return clean(response.json()["choices"][0]["message"]["content"] or "")
 
 
+async def descriptions(client: Client, issue_ids: list[str]) -> dict[str, str]:
+    """Each issue's description, by issue id, 100 at a time."""
+    found: dict[str, str] = {}
+    for start in range(0, len(issue_ids), 100):
+        data = await client.gql("""query($ids: [ID!]) {
+          issues(first: 100, filter: {id: {in: $ids}}) { nodes { id description } } }""",
+                                {"ids": issue_ids[start:start + 100]})
+        found.update({n["id"]: n.get("description") or "" for n in data["issues"]["nodes"]})
+    return found
+
+
 async def push_description(client: Client, store: LinearStore, task, text: str, dex_url: str) -> None:
     row = await store.get(task.id)
     if row is None:
@@ -142,10 +154,14 @@ async def main() -> None:
                 continue
             if text.strip() and not has_tldr(text):
                 todo.append((task, path, text))
-            elif has_tldr(text) and task.id in rows and rows[task.id].spec_hash != spec_hash(strip_footer(text)[0]):
-                unsynced.append((task, text))  # written by an earlier run, its Linear sync failed
+            elif has_tldr(text) and task.id in rows:
+                unsynced.append((task, text))  # written by an earlier run: synced unless Linear lacks it
         if args.limit is not None:
             todo = todo[:args.limit]
+        # Linear rewrites the Markdown it is given and dex's pull keeps the hash of
+        # its version, so only the issue itself says whether a sync went through.
+        described = await descriptions(client, [rows[t.id].issue_id for t, _ in unsynced])
+        unsynced = [(t, text) for t, text in unsynced if not has_tldr(described.get(rows[t.id].issue_id, ""))]
         if args.dry_run:
             print(f"would write a TL;DR into {len(todo)} SPEC.md files "
                   f"({sum(1 for t, _, _ in todo if t.id in rows)} of them mirrored to Linear), "
