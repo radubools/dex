@@ -72,31 +72,27 @@ driven by those groups rather than by listing states:
 | `continuable` | paused, failed, cancelled | *Continue* — same row back in the queue |
 | `pausable` | queued, running, awaiting_input | *Pause* |
 
-### A clean exit is not a result
+### Writing nothing is a result
 
-A package task that ends its turn having written nothing is failed, not
-succeeded — `EMPTY_PACKAGE` in `runner.py` says so in the error. The agent
-raising nothing only means it stopped talking; it is the package that says
-whether the work happened.
+A package task that ends its turn having written nothing succeeds. It used to
+be failed — `EMPTY_PACKAGE` in `runner.py` — because the usual way to get an
+empty package was an agent that decided to wait for something and ended its
+turn to do the waiting: nothing re-invokes a finished task, so that wait never
+ended and the run came out green with nothing in it. But a task can also be
+asked only a question — "how many flat sides does this character have?" — and
+answering it writes no files at all; failing every empty package made those
+come out red as if asking had broken something (DEX-362). An empty package is
+no longer a failure; the brief still tells the agent that ending its turn to
+wait for something ends the task having done nothing, so the deterrent is
+honest rather than a threat of failure.
 
-The way this goes wrong is always the same: the agent decides to wait for
-something — a file a sibling task is writing, a result that has not landed —
-and ends its turn in order to do the waiting. Nothing re-invokes a finished
-task, so that wait never ends, and before this check the run came out green
-with nothing in it. The brief now tells the agent this outright, and the two
-have to keep saying the same thing: the prompt promises the task is marked
-failed, and this is where that promise is kept.
+The one check that stays: a todo split that added no todos did not happen, and
+is failed however calmly the run said so.
 
-"Wrote something" is measured against a snapshot of the package taken before
-the agent starts, not against the directory being empty. A resumed attempt
-continues its parent's package and siblings sharing one open onto a directory
-that already has files in it: asked only whether anything is there, both would
-pass without lifting a finger.
-
-Only the scopes that own a package are judged this way. A project-wide sweep, a
-design turn and a survey write somewhere else or write nothing at all, which is
-what `Task.builds_package` is for — the same test that decides where the task
-writes decides whether that directory is worth checking.
+A blocked task still records whether its half wrote anything (`wrote` on the
+`blocked` event), measured against a snapshot of the package taken before the
+agent starts, not against the directory being empty — so the record shows what
+each half of a woken pair actually did.
 
 **`paused` means one thing: start it again.** A task stopped by dex to make room
 and a task stranded by a crashed server need the same action, so they share a

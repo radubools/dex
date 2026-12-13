@@ -74,19 +74,6 @@ MACHINE_KEYS = ("power", "watts", "dram", "gpu", "tokens")
 #: Fewest seconds between two `machine` events of one run.
 MACHINE_EVERY_S = 5.0
 
-#: Why a run that raised nothing can still have failed. A package task that
-#: ends its turn with an empty directory has not done its job, however calmly
-#: it said so — and the usual way to get here is an agent that decided to wait
-#: for something and ended its turn to do the waiting. Nothing re-invokes a
-#: finished task, so that wait never ends and the run is lost in silence.
-#: Failing it says so out loud and keeps the session, so picking it back up is
-#: one press rather than a fresh start.
-EMPTY_PACKAGE = (
-    "ended its turn without writing anything into its package. If it stopped "
-    "to wait for something, nothing would have woken it up again — resume the "
-    "task to carry on in the same session."
-)
-
 
 def manim_available() -> bool:
     """Whether animations can be rendered.
@@ -616,46 +603,6 @@ class TaskRunner:
             # the operator's decision, and the designer is where they make it.
             + ([link_local_source] if self.task.is_design else []),
         )
-
-    async def _woken_wrote(self) -> bool:
-        """Whether the run before this task blocked wrote into its package.
-
-        A woken run may only review what its dependencies made and write
-        nothing new; the work it is the second half of was written before it
-        blocked, and that counts.
-        """
-        try:
-            wrote = await self.store.db.pool.fetchval(
-                """SELECT (data->>'wrote')::boolean FROM events
-                   WHERE task_id = $1 AND type = 'task_state' AND data->>'state' = 'blocked'
-                   ORDER BY seq DESC LIMIT 1""", self.task.id)
-        except Exception:
-            log.exception("could not read how %s blocked", self.task.id)
-            return False
-        return bool(wrote)
-
-    async def _answered_notes(self) -> bool:
-        """Whether this run answered the operator's notes on a finished package.
-
-        A note typed into a finished task starts the next attempt
-        (`deliver_messages`), and a note is as often a question about the
-        package ("how many flat sides does this character have?") as a change
-        to it. Answered without touching a file, that run did what it was
-        asked; failing it as an empty package read as if the question broke
-        something. Two things have to hold: the attempt came from notes (its
-        parent has delivered ones; a plain Resume of a failed run has none, and
-        stays checked), and the package already holds work, so a follow-up
-        cannot stand in for a package nobody ever made.
-        """
-        if not self.task.parent_id or not self._artifacts():
-            return False
-        try:
-            return bool(await self.store.db.pool.fetchval(
-                """SELECT EXISTS (SELECT 1 FROM task_messages
-                    WHERE task_id = $1 AND delivered_at IS NOT NULL)""", self.task.parent_id))
-        except Exception:
-            log.exception("could not read the notes behind %s", self.task.id)
-            return False
 
     async def _unfinished_dependencies(self) -> list[str]:
         """The tasks this one depends on that are not done, plus any it asked to wait on."""
@@ -1418,24 +1365,18 @@ class TaskRunner:
                 # to running after the park wrote blocked.
                 await self.settled()
                 await self.graph.park(self.task, waiting)
-                # Whether this half of the work wrote anything: the run that
-                # resumes it is judged on both halves (see `_woken_wrote`).
+                # Whether this half of the work wrote anything, recorded on
+                # the event so the record shows what each half did.
                 self.emit("task_state", state=TaskState.BLOCKED.value, activity=self.task.activity,
                           waitingOn=list(waiting),
                           wrote=bool(self.task.builds_package and self._wrote_anything(before)))
-            # A clean exit is not the same thing as a result. Checked here and
-            # not left to the operator's eye, because an empty package looks
-            # exactly like a full one in a list of green rows.
+            # A clean exit is not always a result: a split that added no todos
+            # never happened, however calmly the run said so.
             elif self.task.is_todos and not self._added_todos:
                 self._fail("The request was not split: no todos were added.")
-            elif (self.task.builds_package and not self.task.is_chat and not self.task.is_power
-                  and not self.task.is_todos and not self.task.is_ideation and not self._wrote_anything(before)
-                  and not (woken and await self._woken_wrote())
-                  and not (self.task.resumed_from and self._wrote_since_created())
-                  and not await self._answered_notes()):
-                # A chat turn that only answers wrote nothing, and is still done.
-                self._fail(EMPTY_PACKAGE)
             else:
+                # Writing nothing is not failing: a task may be asked only a
+                # question, and answering it is a result in itself.
                 self.set_state(TaskState.SUCCEEDED)
             # After the verdict, so a run that failed its own checks does not
             # publish a helper it wrote on the way. Only a task that finished
@@ -2363,18 +2304,6 @@ class TaskRunner:
             except OSError:  # vanished mid-walk; it is not output either way
                 continue
         return found
-
-    def _wrote_since_created(self) -> bool:
-        """Whether an earlier run of this very task wrote into its package.
-
-        A paused task (preempted, or the server stopped under it) resumes its
-        own session in the same row; a resumed run that finds the work done
-        and only confirms it is the second half of a run that wrote it. A new
-        attempt is a new row, created after its parent's files, so it still
-        cannot coast on them.
-        """
-        since = int(self.task.created_at * 1e9)
-        return any(written >= since for written in self._artifacts().values())
 
     def _wrote_anything(self, before: dict[Path, int]) -> bool:
         """Whether this run put a file worth showing into its package.

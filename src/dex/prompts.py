@@ -82,7 +82,8 @@ process. If you need something that is not there yet, either wait for it inside 
 this turn — a command that blocks until it arrives, whose output you then read \
 — or call `mcp__dex__ask_user`, which holds the task open until somebody \
 answers. Ending your turn to wait for anything else is the one move that \
-always loses the work: the package stays empty and the task is marked failed.
+always loses the work: nothing comes back to wake you, the package stays \
+empty, and the task ends having done nothing.
 - **Other tasks are not a sequence.** Anything queued alongside you is running \
 right now, not before you, so a plan that needs another task's output first \
 cannot come out. Build from what is on disk when you look. If what you need is \
