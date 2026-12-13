@@ -71,7 +71,7 @@ Linear to dex (polled every 30 s; dex has no public URL for webhooks):
   to Todo with no question left open. (A run that made a change and answered
   too posts both and goes to Done.)
 - **A comment is a Todo.** While dex signs in as its app, a comment of the
-  operator's on an issue in Backlog, In Review or Done moves it to Todo
+  operator's on an issue in Backlog, In Review, Done or Canceled moves it to Todo
   (`_comments`, every tick, from `linear:comments-cursor`; the first tick
   starts it at now), which approves the idea or starts a follow-up. So:
   comment a question, get an answer In Review; reply with another question,

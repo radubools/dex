@@ -711,3 +711,22 @@ async def test_with_the_operators_key_comments_move_nothing(setup):
     await sync.sync()
     await sync.sync()
     assert fake.issues[issue_id]["stateId"] == STATES[BACKLOG]
+
+
+async def test_a_comment_on_a_canceled_idea_brings_it_back_and_none_moves_one_in_progress(as_app):
+    m, sync, fake = as_app
+    rejected, running = await propose(m, "Rejected one", "Running one")
+    await m.todos.decide(rejected.id, "rejected")
+    await m.todos.decide(running.id, "approved")
+    await sync.sync()
+    await m.tasks.set_state(running.id, TaskState.RUNNING, started_at=2.0)
+    await sync.sync()
+    by_task = {r.task_id: r.issue_id for r in (await sync.store.rows()).values()}
+    assert fake.issues[by_task[rejected.id]]["stateId"] == STATES[CANCELED]
+    assert fake.issues[by_task[running.id]]["stateId"] == STATES[IN_PROGRESS]
+    fake.thread += [(by_task[rejected.id], "Actually, do it.", "2099-01-01T00:00:00.000Z", "Radu"),
+                    (by_task[running.id], "Also this.", "2099-01-01T00:00:01.000Z", "Radu")]
+    await sync.sync()
+    assert fake.issues[by_task[rejected.id]]["stateId"] == STATES[TODO]
+    assert (await m.tasks.get(rejected.id)).approval == "approved"
+    assert fake.issues[by_task[running.id]]["stateId"] == STATES[IN_PROGRESS]  # left to its run

@@ -65,8 +65,9 @@ CURSOR = "linear:cursor"
 #: The setting holding the newest comment's `createdAt` read from Linear.
 COMMENTS_CURSOR = "linear:comments-cursor"
 #: The states an operator's comment moves an issue out of, to Todo: it is a
-#: request (or a question) for dex, and Todo is what runs it.
-COMMENT_STARTS = ("Backlog", "In Review", "Done")
+#: request (or a question) for dex, and Todo is what runs it. Not Todo or In
+#: Progress: the issue is waiting to run or running, and the run reads it.
+COMMENT_STARTS = ("Backlog", "In Review", "Done", "Canceled")
 #: At most this many issues created per tick; the backfill script has no cap.
 CREATE_PER_TICK = 100
 BATCH = 50
@@ -803,7 +804,7 @@ class LinearSync:
 
     async def _comments(self, client: Client, space: Workspace) -> int:
         """The operator's new comments: each moves its issue to Todo, from
-        Backlog, In Review or Done, which runs it (`_apply`). Only while dex
+        Backlog, In Review, Done or Canceled, which runs it (`_apply`). Only while dex
         signs in as its own app: with the operator's key, dex's comments and
         the operator's are one user's, and dex would wake itself."""
         me = await dex_user(client)
