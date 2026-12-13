@@ -57,6 +57,8 @@ SEVERITIES = {"incremental": "🟢 incremental", "low": "🔵 low", "medium": "�
 INCREMENTAL = "incremental"
 WAITING = "waiting for dex to be idle"
 SPEC_FILE = "SPEC.md"
+#: How a proposed idea's SPEC.md opens: a paragraph to read before the rest.
+TLDR_MARK = "**TL;DR:**"
 IDEAS_FILE = "IDEAS.md"
 LOG_HEADER = "# Ideas\n\n"
 #: A log line is one line of this at most, so the file stays quick to read.
@@ -103,6 +105,9 @@ class Todos:
         if root.is_ideation and not all(_rated(i) for i in items):
             raise Refused("every proposed todo needs `severity` (incremental, low, medium or high), and "
                           "unless it is incremental, `sampled`: what you sampled, and how many of those it hit")
+        if root.is_ideation and not all(" ".join(str(i.get("tldr") or "").split()) for i in items):
+            raise Refused("every proposed todo needs `tldr`: two or three plain sentences on what is wrong "
+                          "or missing and what the change does, for the top of its SPEC.md")
         replaced = [await self._replaceable(root, ref) for i in items for ref in i.get("replaces") or []]
         if len(items) > MAX_TODOS:
             raise Refused(f"that is {len(items)} todos; {MAX_TODOS} is the most one request may split into")
@@ -396,7 +401,7 @@ class Todos:
 
 
 def write_idea_files(directory: Path, title: str, item: dict[str, Any], *, proposed: bool) -> None:
-    """A todo's SPEC.md, and for a proposed one its estimate, severity and manifest.
+    """A todo's SPEC.md, and for a proposed one its TL;DR, estimate, severity and manifest.
 
     Also how scripts/backfill_linear_ideas.py puts back a spec it recovers from
     the `add_todos` call that proposed it.
@@ -407,7 +412,9 @@ def write_idea_files(directory: Path, title: str, item: dict[str, Any], *, propo
         code, assets = int(item["code_lines"]), int(item["asset_lines"])
         tags = size_tags(code, assets)
         severity, sampled = SEVERITIES[item["severity"]], " ".join(str(item.get("sampled") or "").split())
-        spec = (f"**Estimated change:** up to {code:,} lines of code ({tags[0].split(':')[1]}), "
+        tldr = " ".join(str(item.get("tldr") or "").split())
+        spec = ((f"{TLDR_MARK} {tldr}\n\n" if tldr else "")
+                + f"**Estimated change:** up to {code:,} lines of code ({tags[0].split(':')[1]}), "
                 f"up to {assets:,} lines of assets ({tags[1].split(':')[1]})\n\n"
                 f"**Severity:** {severity}.{f' Sampled: {sampled}' if sampled else ''}\n\n{spec}")
         tags.append(f"severity:{severity}")
