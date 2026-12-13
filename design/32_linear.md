@@ -45,8 +45,18 @@ Ideas whose SPEC.md is gone (about 2,800 ml and power ideas from before
 
 Linear to dex (polled every 30 s; dex has no public URL for webhooks):
 
-- **Todo** approves the idea. After a failed or stopped run, it starts a new
-  attempt.
+- **Todo** approves the idea. After a run ended (Done, failed or stopped), it
+  starts a follow-up attempt, approved, which runs as soon as nothing else is
+  running. dex reads the issue's description and comments into `FOLLOWUP.md`
+  in the idea's directory: comments made since the last attempt ended are
+  marked NEW, dex's own comments are named as dex's, and the description is
+  set beside the SPEC.md the last attempt had when they differ. The run's brief
+  points it there to find the request; that request comes first where it
+  differs from the original. The last attempt's PR.md and report.md move to
+  `previous/attempt-<n>/`, the issue's shipping record is cleared so it ships
+  again (same branch, a new pull request if the old one was merged), and dex
+  comments that it picked the issue up. A finished run that has not shipped
+  yet is left alone: move it to Todo once it is Done.
 - **Backlog** takes approval back.
 - **Canceled** or **Duplicate** rejects it, and stops a run under way.
 - An issue made in Linear, in a mapped project, in Backlog or Todo, becomes an
