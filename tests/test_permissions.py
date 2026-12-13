@@ -84,6 +84,31 @@ async def test_venv_interpreter_path_is_recognised(policy):
     assert escalations == []
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # The gadgets: each runs another program, so the first-word check on
+        # `find`/`sed`/`awk` cannot vouch for it (DEX-365).
+        "find /tmp -maxdepth 1 -exec rm -rf {} +",
+        "find /tmp -delete",
+        "awk 'BEGIN{system(\"id\")}'",
+        "sed -n '1e id' /etc/hosts",
+        # Benign invocations escalate too: the allowlist is on the program, not
+        # the arguments, and an argument check would be a game of whack-a-mole.
+        "find . -name '*.py'",
+        "sed -n '1,5p' notes.md",
+        "awk '{print $1}' data.txt",
+    ],
+)
+async def test_find_sed_awk_go_to_the_operator(policy, command):
+    """`find`, `sed` and `awk` are not inspection-only: each can run another
+    program as a sub-command, which a check on the first word cannot see."""
+    p, _, escalations = policy
+    result = await decide(p, "Bash", {"command": command})
+    assert isinstance(result, PermissionResultDeny), command
+    assert escalations
+
+
 async def test_ask_user_tool_is_always_allowed(policy):
     p, _, _ = policy
     assert isinstance(await decide(p, "mcp__dex__ask_user", {"question": "?"}), PermissionResultAllow)
