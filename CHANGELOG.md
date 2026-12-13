@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-13
 
+- A power task's worktree can now be connected to the checkout's symlinks, so tests that read the real data run in it (DEX-455). `scripts/link_worktree.py <worktree>` recreates every top-level symlink of the main checkout (`assets`, `datasets` on this machine) inside the worktree, replacing the tracked README placeholders; it hides the placeholders the way the checkout does — `skip-worktree` in the worktree's index, an `info/exclude` line for the link, already there when the checkout has one — refuses to replace a placeholder that has changes or files of its own, resolves relative targets to absolute, and is idempotent with a `--dry-run`. The Linear ship brief now tells the task to run it after `git worktree add`, and `AGENTS.md` documents it. On the other instance: none needed — the script works wherever the checkout's symlinks point.
+  Files: `scripts/link_worktree.py`, `src/dex/prompts.py`, `AGENTS.md`, `CHANGELOG.md`, `tests/test_link_worktree.py`, `tests/test_linear.py`
+
 - A question a Linear-mirrored idea's run parks on is posted to its issue and can be answered there. `ask_user` in the runner starts `linear.relay_question` beside the park: it comments "**dex has a question:**" with the question, numbered options and a link to the idea in dex, then reads the issue's comments every 15 s (`QUESTION_POLL_S`); the operator's first reply (in the question's thread, or a top-level comment after it) answers the parked question (`Runner._answer_pending`), a bare number or "option N" picking that option, anything else passed as written. Answered in dex first, polling stops and dex replies "**Answered in dex:** …" on the issue (`answered_in_dex`). The reply goes into `seen_comments`. `comment()` now returns the new comment's id. On the other instance: none needed.
   Files: `src/dex/linear.py`, `src/dex/runner.py`, `tests/test_linear.py`, `design/32_linear.md`
 

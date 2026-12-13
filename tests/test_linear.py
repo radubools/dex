@@ -389,6 +389,8 @@ def test_a_mirrored_idea_is_told_to_ship_as_a_pull_request(tmp_path):
                          ship={"identifier": "DEX-7", "url": "u", "repo": "/r", "branch": "dex/dex-7"})
     assert "do not merge into any checkout, and do not push" in brief
     assert "worktree add ~/.dex-power/todo-fix -b dex/dex-7 origin/main" in brief
+    # The worktree is told how to get the checkout's symlinks (assets/, datasets/).
+    assert f"{tmp_path}/.venv/bin/python {tmp_path}/scripts/link_worktree.py ~/.dex-power/todo-fix" in brief
     for section in ("## Summary", "## Findings", "## Reasoning", "## Changes", "## Testing"):
         assert section in brief
 
