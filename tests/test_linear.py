@@ -764,3 +764,39 @@ async def test_a_comment_rejecting_the_task_cancels_it_with_a_reply(as_app, conf
     assert fresh.attempt == 2 and fresh.approval == "approved"
     assert fake.issues[issue_id]["stateId"] == STATES[TODO]
     assert (directory / "previous" / "attempt-1" / "REJECTED.md").exists()
+
+
+async def test_a_follow_up_that_only_answers_on_an_unmerged_branch_replies_not_ships(setup, config, repo):
+    m, sync, fake = setup
+    sync.mapping.repos = {"dex": str(repo)}
+    (idea,) = await propose(m, "Add b")
+    await m.todos.decide(idea.id, "approved")
+    await sync.sync()
+    (issue_id,) = fake.issues
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    (directory / "PR.md").write_text("## Summary\nAdds b.\n")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    fake.limit_links = len(fake.links)  # Linear refuses the pull request's link: shipping goes on
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    r = await row(sync, idea)
+    assert r.ship["done"] and r.ship["pr"] == "https://github.com/o/r/pull/9" and "tries" not in r.ship
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[DONE]
+
+    # Its pull request is not merged; a question is asked, and the issue moved to Todo.
+    fake.thread.append((issue_id, "Does b break a?", "2026-12-13T09:00:00.000Z", "Radu"))
+    question = f"c-{len(fake.thread) - 1}"
+    fake.move(issue_id, TODO)
+    await sync.sync()
+    fresh = await m.tasks.get(idea.id)
+    assert fresh.attempt == 2
+    assert (await row(sync, idea)).ship == {"since": _git(repo, "rev-parse", "dex/dex-1")}
+    await linear_context(m.tasks, fresh, directory, sync.client())
+    (directory / "ANSWER.md").write_text("No: b is a new file.")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=4.0)
+    before = len(fake.comments)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    assert list(zip(fake.comments[before:], fake.replies[before:])) == \
+        [((issue_id, "**dex's answer:**\n\nNo: b is a new file."), question)]  # no second pull request comment
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[IN_REVIEW]

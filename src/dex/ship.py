@@ -32,7 +32,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .linear import ANSWERED, CANCELED_NOTE, REJECTED, Client, Row, answer_text, branch_name, comment, reply_target
+from .linear import ANSWERED, CANCELED_NOTE, REJECTED, Client, LinearError, Row, answer_text, branch_name, comment, reply_target
 
 if TYPE_CHECKING:
     from .linear import LinearSync
@@ -123,6 +123,12 @@ async def _ship(sync: LinearSync, client: Client, task: Task, row: Row) -> None:
             _, ahead = await git(repo, "rev-list", "--count", f"origin/{BASE}..{branch}")
             if ahead.strip() in ("", "0"):
                 reason = f"`{branch}` has no commits beyond `{BASE}`"
+            elif state.get("since"):
+                # A follow-up on a branch an earlier attempt left (its pull
+                # request not merged yet): only commits of its own are a change.
+                _, head = await git(repo, "rev-parse", f"refs/heads/{branch}")
+                if head.strip() == state["since"]:
+                    reason = f"no new commits on `{branch}` since the last attempt"
     if reason:
         answered = await _answer(client, task, row, directory)
         if not answered:
@@ -141,9 +147,14 @@ async def _ship(sync: LinearSync, client: Client, task: Task, row: Row) -> None:
         raise RuntimeError(f"push failed: {out[-500:]}")
 
     url = await _pull_request(repo, task, row, branch, text)
-    await client.gql("""mutation($issueId: String!, $url: String!, $title: String) {
-      attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success } }""",
-                     {"issueId": row.issue_id, "url": url, "title": "Pull request"})
+    try:
+        await client.gql("""mutation($issueId: String!, $url: String!, $title: String) {
+          attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success } }""",
+                         {"issueId": row.issue_id, "url": url, "title": "Pull request"})
+    except LinearError as exc:
+        # Linear's GitHub integration links the pull request by its branch on
+        # its own, and Linear refuses a second link to it: the comment carries it.
+        log.info("%s: Linear would not link %s (%s)", row.identifier, url, exc)
     await comment(client, row.issue_id, f"**Pull request:** {url}\n\n{text}")
     await _answer(client, task, row, directory)
     state.update(done=True, pr=url, branch=branch)

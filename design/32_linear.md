@@ -51,7 +51,8 @@ Linear to dex (polled every 30 s; dex has no public URL for webhooks):
   starts a follow-up attempt, approved, which runs as soon as nothing else is
   running. The last attempt's PR.md, report.md and ANSWER.md move to
   `previous/attempt-<n>/`, the issue's shipping record is cleared so it ships
-  again (same branch, a new pull request if the old one was merged), and dex
+  again (keeping where `dex/<issue>` stood, `ship["since"]`: with the last
+  pull request unmerged, only commits the follow-up adds make it a change) (same branch, a new pull request if the old one was merged), and dex
   comments that it picked the issue up. A finished run that has not shipped
   yet is left alone: move it to Todo once it is Done.
 - **Comments reach every run.** As a mirrored idea's run starts
