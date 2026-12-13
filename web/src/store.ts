@@ -152,6 +152,9 @@ function applyEvent(state: State, event: DexEvent): State {
   }
 
   if (event.type === 'task_created') {
+    // Opening a task replays its history, which starts with this event and the
+    // task as it was made. A task already loaded is newer than that: keep it.
+    if (state.tasks[event.task.id]) return state
     return {
       ...state,
       tasks: {
