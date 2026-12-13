@@ -50,11 +50,24 @@ if TYPE_CHECKING:
 log = logging.getLogger("dex.linear")
 
 URL = "https://api.linear.app/graphql"
+TOKEN_URL = "https://api.linear.app/oauth/token"
+#: What dex's app asks for: reading, and writing issues and comments.
+APP_SCOPES = "read,write"
+#: The app's token (client credentials, 30 days, no refresh token), kept between restarts.
+TOKEN_FILE = Path.home() / ".dex" / "linear-token.json"
+#: A token this close to expiring is replaced.
+TOKEN_MARGIN_S = 86400.0
 TICK_S = 30.0
 #: The setting that turns the mirror on (scripts/backfill_linear_ideas.py --enable).
 ENABLED = "linear:enabled"
 #: The setting holding the newest `updatedAt` read from Linear.
 CURSOR = "linear:cursor"
+#: The setting holding the newest comment's `createdAt` read from Linear.
+COMMENTS_CURSOR = "linear:comments-cursor"
+#: The states an operator's comment moves an issue out of, to Todo: it is a
+#: request (or a question) for dex, and Todo is what runs it. Not Todo or In
+#: Progress: the issue is waiting to run or running, and the run reads it.
+COMMENT_STARTS = ("Backlog", "In Review", "Done", "Canceled")
 #: At most this many issues created per tick; the backfill script has no cap.
 CREATE_PER_TICK = 100
 BATCH = 50
@@ -84,10 +97,10 @@ HOMES = {"dex": "dex", "ml-workshop": "ml", "romans": "romans", "chinese": "chin
 REPOS = {"dex": "~/dex", "ml-workshop": "~/games", "romans": "~/games", "chinese": "~/games",
          "many-builders": "~/games"}
 
-BACKLOG, TODO, IN_PROGRESS, DONE, CANCELED, DUPLICATE = (
-    "Backlog", "Todo", "In Progress", "Done", "Canceled", "Duplicate")
+BACKLOG, TODO, IN_PROGRESS, IN_REVIEW, DONE, CANCELED, DUPLICATE = (
+    "Backlog", "Todo", "In Progress", "In Review", "Done", "Canceled", "Duplicate")
 #: The state each name stands for, should a team rename them.
-STATE_TYPES = {BACKLOG: "backlog", TODO: "unstarted", IN_PROGRESS: "started", DONE: "completed",
+STATE_TYPES = {BACKLOG: "backlog", TODO: "unstarted", IN_PROGRESS: "started", IN_REVIEW: "started", DONE: "completed",
                CANCELED: "canceled", DUPLICATE: "duplicate"}
 
 #: An idea's severity (todos.SEVERITIES) as Linear priority: 1 urgent ... 4 low, 0 none.
@@ -100,10 +113,12 @@ ENDED = (TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED)
 FOLLOWUP = "FOLLOWUP.md"
 ANSWER = "ANSWER.md"
 ANSWERED = "**dex's answer:**"
+REJECTED = "REJECTED.md"
+CANCELED_NOTE = "**dex canceled this:**"
 PICKED_UP = "dex is running a follow-up,"
 #: How the comments dex posts begin (ship.py, push), told apart from the operator's.
 DEX_COMMENTS = ("**Pull request:**", "dex's run failed", "dex finished this", "dex could not ship",
-                "Not merged locally", "Could not merge", PICKED_UP, ANSWERED)
+                "Not merged locally", "Could not merge", PICKED_UP, ANSWERED, CANCELED_NOTE)
 ACTIVE = (TaskState.QUEUED, TaskState.RUNNING, TaskState.AWAITING_INPUT, TaskState.BLOCKED, TaskState.PAUSED)
 #: dex's footer, as written and as Linear gives it back: it rewrites Markdown
 #: it stores (`_a `b` c_` comes back as `*a* `b` *c*`, links in `<>`).
@@ -121,23 +136,68 @@ class LinearError(RuntimeError):
     pass
 
 
-def api_key(zshrc: Path = Path.home() / ".zshrc") -> str:
-    """LINEAR_API_KEY from the environment, else ~/.zshrc's last export of it."""
-    if os.environ.get("LINEAR_API_KEY"):
-        return os.environ["LINEAR_API_KEY"]
+def _zshrc_var(name: str, zshrc: Path) -> str:
+    """The last `export NAME=` in ~/.zshrc, unquoted."""
     try:
         lines = zshrc.read_text().splitlines()
     except OSError:
         return ""
     found = ""
     for line in lines:
-        m = re.match(r"\s*(?:export\s+)?LINEAR_API_KEY=(.*)$", line)
+        m = re.match(rf"\s*(?:export\s+)?{name}=(.*)$", line)
         if m:
             value = m.group(1).strip()
             if value[:1] in "\"'" and value[-1:] == value[:1]:
                 value = value[1:-1]
             found = value.split()[0] if value else ""
     return found
+
+
+def api_key(zshrc: Path = Path.home() / ".zshrc") -> str:
+    """LINEAR_API_KEY from the environment, else ~/.zshrc's last export of it."""
+    return os.environ.get("LINEAR_API_KEY") or _zshrc_var("LINEAR_API_KEY", zshrc)
+
+
+@dataclass(frozen=True)
+class AppCredentials:
+    """dex's own Linear OAuth app: it acts as itself (the app user), so what it
+    posts is told apart from what the operator writes by who wrote it."""
+    client_id: str
+    client_secret: str
+
+
+def credentials(zshrc: Path = Path.home() / ".zshrc") -> str | AppCredentials | None:
+    """How dex signs in to Linear: its app (LINEAR_CLIENT_ID and
+    LINEAR_CLIENT_SECRET), else the operator's key (LINEAR_API_KEY). The
+    environment wins over ~/.zshrc, so a test's key is never swapped for the
+    app found there."""
+    env_id, env_secret = os.environ.get("LINEAR_CLIENT_ID"), os.environ.get("LINEAR_CLIENT_SECRET")
+    if env_id and env_secret:
+        return AppCredentials(env_id, env_secret)
+    if os.environ.get("LINEAR_API_KEY"):
+        return os.environ["LINEAR_API_KEY"]
+    client_id, secret = _zshrc_var("LINEAR_CLIENT_ID", zshrc), _zshrc_var("LINEAR_CLIENT_SECRET", zshrc)
+    if client_id and secret:
+        return AppCredentials(client_id, secret)
+    return _zshrc_var("LINEAR_API_KEY", zshrc) or None
+
+
+def _cached_token(client_id: str) -> str | None:
+    try:
+        data = json.loads(TOKEN_FILE.read_text())
+    except (OSError, ValueError):
+        return None
+    if data.get("client_id") == client_id and float(data.get("expires_at", 0)) > time.time() + TOKEN_MARGIN_S:
+        return data.get("access_token")
+    return None
+
+
+def _store_token(client_id: str, token: str, expires_in: float) -> None:
+    with contextlib.suppress(OSError):
+        TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        TOKEN_FILE.write_text(json.dumps({"client_id": client_id, "access_token": token,
+                                          "expires_at": time.time() + expires_in}))
+        TOKEN_FILE.chmod(0o600)
 
 
 @dataclass
@@ -167,17 +227,49 @@ class Mapping:
 
 
 class Client:
-    """Linear's GraphQL API, with the key in the Authorization header."""
+    """Linear's GraphQL API, signed in with the operator's key or as dex's app
+    (a bearer token from the client-credentials grant, fetched and renewed here)."""
 
-    def __init__(self, key: str, transport: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(self, auth: str | AppCredentials | None, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self.auth = auth
         self._http = httpx.AsyncClient(timeout=30, transport=transport,
-                                       headers={"Authorization": key, "Content-Type": "application/json"})
+                                       headers={"Content-Type": "application/json"})
+
+    @property
+    def as_app(self) -> bool:
+        return isinstance(self.auth, AppCredentials)
 
     async def close(self) -> None:
         await self._http.aclose()
 
+    async def _authorization(self, *, fresh: bool = False) -> str:
+        if not isinstance(self.auth, AppCredentials):
+            return self.auth or ""
+        creds = self.auth
+        token = None if fresh else _cached_token(creds.client_id)
+        if token is None:
+            response = await self._http.post(
+                TOKEN_URL, data={"grant_type": "client_credentials", "scope": APP_SCOPES},
+                auth=(creds.client_id, creds.client_secret),
+                headers={"Content-Type": "application/x-www-form-urlencoded"})
+            try:
+                body = response.json()
+            except ValueError:
+                body = {}
+            if response.status_code >= 400 or not body.get("access_token"):
+                raise LinearError(f"Linear refused dex's app a token ({response.status_code}): "
+                                  f"{str(body.get('error_description') or body.get('error') or response.text)[:200]}")
+            token = body["access_token"]
+            _store_token(creds.client_id, token, float(body.get("expires_in") or 30 * 86400))
+        return f"Bearer {token}"
+
     async def gql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
-        response = await self._http.post(URL, json={"query": query, "variables": variables or {}})
+        payload = {"query": query, "variables": variables or {}}
+        response = await self._http.post(URL, json=payload, headers={"Authorization": await self._authorization()})
+        if response.status_code == 401 and self.as_app:
+            # The token was revoked or ran out early: one fresh one, once.
+            response = await self._http.post(URL, json=payload,
+                                             headers={"Authorization": await self._authorization(fresh=True)})
         try:
             body = response.json()
         except ValueError:
@@ -336,8 +428,10 @@ def spec_hash(text: str) -> str:
     return hashlib.sha256(text.strip().encode()).hexdigest()[:16]
 
 
-def desired_state(task: Task, shipped: bool) -> str:
-    """The Linear state a task's dex state stands for."""
+def desired_state(task: Task, shipped: bool, review: bool = False, rejected: bool = False) -> str:
+    """The Linear state a task's dex state stands for. A run that only answered
+    questions (`review`, ship.py) waits In Review for the operator; one that
+    found the operator rejected it (`rejected`) is Canceled."""
     approval = (task.options or {}).get("approval")
     if task.state is TaskState.TODO:
         if approval == "rejected":
@@ -349,7 +443,11 @@ def desired_state(task: Task, shipped: bool) -> str:
     if task.state in ACTIVE or task.state is TaskState.FAILED:
         return IN_PROGRESS
     if task.state is TaskState.SUCCEEDED:
-        return DONE if shipped else IN_PROGRESS
+        if not shipped:
+            return IN_PROGRESS
+        if rejected:
+            return CANCELED
+        return IN_REVIEW if review else DONE
     return CANCELED
 
 
@@ -394,6 +492,8 @@ class Row:
     failed_noted: int
     ship: dict[str, Any]
     dex_link: str | None = None
+    #: The ids of the issue's comments some run of the idea has been shown (linear_context).
+    seen_comments: list[str] = field(default_factory=list)
 
 
 class LinearStore:
@@ -423,8 +523,8 @@ class LinearStore:
         if not fields:
             return
         names = list(fields)
-        sets = ", ".join(f"{name} = ${i + 2}{'::jsonb' if name == 'ship' else ''}" for i, name in enumerate(names))
-        values = [json.dumps(fields[n]) if n == "ship" else fields[n] for n in names]
+        sets = ", ".join(f"{name} = ${i + 2}{'::jsonb' if name in JSON_COLUMNS else ''}" for i, name in enumerate(names))
+        values = [json.dumps(fields[n]) if n in JSON_COLUMNS else fields[n] for n in names]
         await self.db.pool.execute(f"UPDATE linear_issues SET {sets}, updated_at = now() WHERE task_id = $1",
                                    task_id, *values)
 
@@ -443,16 +543,21 @@ class LinearStore:
         await self.db.pool.execute("DELETE FROM linear_issues WHERE task_id = $1", task_id)
 
 
+JSON_COLUMNS = ("ship", "seen_comments")
 ROW_COLUMNS = ("task_id, issue_id, identifier, url, project, pushed_state, seen_state, priority, spec_hash, "
-               "failed_noted, ship, dex_link")
+               "failed_noted, ship, dex_link, seen_comments")
 
 
 def _row(r: Any) -> Row:
     ship = r["ship"]
     if isinstance(ship, str):
         ship = json.loads(ship or "{}")
+    seen = r["seen_comments"]
+    if isinstance(seen, str):
+        seen = json.loads(seen or "[]")
     return Row(r["task_id"], r["issue_id"], r["identifier"], r["url"], r["project"], r["pushed_state"],
-               r["seen_state"], r["priority"], r["spec_hash"], r["failed_noted"], ship or {}, r["dex_link"])
+               r["seen_state"], r["priority"], r["spec_hash"], r["failed_noted"], ship or {}, r["dex_link"],
+               list(seen or []))
 
 
 def rank_key(priority: int) -> int:
@@ -496,7 +601,7 @@ class LinearSync:
         self._wake.set()
 
     async def enabled(self) -> bool:
-        return bool(await self.m.settings.get(ENABLED, False)) and bool(api_key())
+        return bool(await self.m.settings.get(ENABLED, False)) and bool(credentials())
 
     async def _run(self) -> None:
         while True:
@@ -544,7 +649,7 @@ class LinearSync:
             await client.close()
 
     def client(self) -> Client:
-        return Client(api_key(), transport=self._transport)
+        return Client(credentials(), transport=self._transport)
 
     # ---------------------------------------------------------------- sync
 
@@ -554,6 +659,8 @@ class LinearSync:
         try:
             space = await Workspace.load(client, self.mapping, create_labels=not dry_run)
             counts = {"pulled": 0, "imported": 0} if dry_run else await self.pull(client, space)
+            if not dry_run:
+                counts["commented"] = await self._comments(client, space)
             counts.update(await self.push(client, space, create_limit=create_limit, dry_run=dry_run))
             if not dry_run:
                 await self._ship_next(client, space)
@@ -588,7 +695,8 @@ class LinearSync:
                 elif where in space.projects:
                     to_create.append((idea, where))
                 continue
-            desired = desired_state(task, bool(row.ship.get("done")))
+            desired = desired_state(task, bool(row.ship.get("done")), bool(row.ship.get("review")),
+                                    bool(row.ship.get("rejected")))
             if desired != row.pushed_state:
                 updated += 1
                 if not dry_run:
@@ -700,6 +808,50 @@ class LinearSync:
         await self.m.settings.set(CURSOR, newest)
         return {"pulled": pulled, "imported": imported}
 
+    async def _comments(self, client: Client, space: Workspace) -> int:
+        """The operator's new comments: each moves its issue to Todo, from
+        Backlog, In Review, Done or Canceled, which runs it (`_apply`). Only while dex
+        signs in as its own app: with the operator's key, dex's comments and
+        the operator's are one user's, and dex would wake itself."""
+        me = await dex_user(client)
+        if me is None:
+            return 0
+        cursor = await self.m.settings.get(COMMENTS_CURSOR, None)
+        if cursor is None:
+            # From now on: comments made before dex had its app are not requests.
+            await self.m.settings.set(COMMENTS_CURSOR, time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()))
+            return 0
+        data = await client.gql("""query($filter: CommentFilter) {
+          comments(filter: $filter, first: 100, orderBy: createdAt) {
+            nodes { id body createdAt user { id } issue { id state { name } } } } }""",
+                                {"filter": {"createdAt": {"gt": cursor}, "issue": {"team": {"id": {"eq": space.team_id}}}}})
+        found = sorted(data["comments"]["nodes"], key=lambda c: c["createdAt"])
+        if not found:
+            return 0
+        rows = {r.issue_id: r for r in (await self.store.rows()).values()}
+        moved = 0
+        for c in found:
+            issue = c.get("issue") or {}
+            row = rows.get(issue.get("id"))
+            state = (issue.get("state") or {}).get("name")
+            if row is None or from_dex(c, me) or state not in COMMENT_STARTS:
+                continue
+            task = await self.m.tasks.get(row.task_id)
+            if task is None:
+                continue
+            await self._apply(task, TODO, client, row)
+            await self._set_state(client, space, row, TODO)
+            row = await self.store.get(row.task_id) or row
+            rows[row.issue_id] = row
+            moved += 1
+            # The issue is in Todo now: more comments on it this tick move nothing.
+            issue["state"] = {"name": TODO}
+            for later in found:
+                if (later.get("issue") or {}).get("id") == row.issue_id:
+                    later["issue"]["state"] = {"name": TODO}
+        await self.m.settings.set(COMMENTS_CURSOR, found[-1]["createdAt"])
+        return moved
+
     async def _pulled(self, client: Client, issue: dict[str, Any], row: Row) -> None:
         """One issue that changed in Linear: its state, priority and spec."""
         task = await self.m.tasks.get(row.task_id)
@@ -764,38 +916,25 @@ class LinearSync:
         follow-up attempt, approved, that runs as soon as the queue lets it.
 
         What the operator wants now is in the issue: an edited description, or
-        (most often) a comment. The run gets both in `FOLLOWUP.md`, comments
-        since the last attempt marked new, and works out the request itself;
-        the last attempt's PR.md and report.md move to `previous/attempt-<n>/`
-        so a run that writes none cannot ship them again.
+        (most often) a comment. The run reads both when it starts
+        (`linear_context`, FOLLOWUP.md) and works out the request itself; the
+        last attempt's PR.md, report.md and ANSWER.md move to
+        `previous/attempt-<n>/` so a run that writes none cannot ship them again.
         """
-        thread = await issue_thread(client, row.issue_id)
         directory = task.output_dir(self.m.config.assets_dir, self.m.config.default_project)
         attempt = task.attempt + 1
         previous = directory / "previous" / f"attempt-{task.attempt}"
         with contextlib.suppress(OSError):
-            directory.mkdir(parents=True, exist_ok=True)
-            for name in ("PR.md", "report.md", ANSWER):
+            for name in ("PR.md", "report.md", ANSWER, REJECTED):
                 if (directory / name).exists():
                     previous.mkdir(parents=True, exist_ok=True)
                     (directory / name).replace(previous / name)
-            try:
-                spec = (directory / "SPEC.md").read_text(encoding="utf-8")
-            except OSError:
-                spec = ""
-            (directory / FOLLOWUP).write_text(
-                followup_text(task, row, thread, spec, previous if previous.exists() else None), encoding="utf-8")
         await self.m.tasks.set_option(task.id, "approval", "approved")
         # The attempt that is the follow-up (options hold text): later attempts are not.
         await self.m.tasks.set_option(task.id, "follow_up", str(attempt))
-        # The newest new comment of the operator's: a question answered in
-        # ANSWER.md is posted as a reply to it (ship.py).
-        asked = newest_request(thread, task.finished_at or 0.0)
-        if asked:
-            await self.m.tasks.set_option(task.id, "follow_up_comment", asked)
-        else:
-            await self.m.tasks.drop_option(task.id, "follow_up_comment")
-        await self.store.update(task.id, ship={})
+        # Where the branch stands now: the follow-up ships a pull request only
+        # if it adds commits of its own (ship.py), not for the last attempt's.
+        await self.store.update(task.id, ship={"since": head} if (head := await self._branch_head(row)) else {})
         await self.m.tasks.set_state(task.id, TaskState.TODO, session_id=None, resumed_from=None,
                                      attempt=attempt, started_at=None, finished_at=None,
                                      error=None, activity="follow-up: moved to Todo in Linear", held=False)
@@ -804,6 +943,16 @@ class LinearSync:
         self.m.todos.log(task.project or self.m.config.default_project,
                          f"follow-up from Linear {row.identifier}: attempt {attempt} of {task.title} ({task.slug})")
         self.m.todos.wake()
+
+    async def _branch_head(self, row: Row) -> str | None:
+        """The commit `dex/<issue>` is at in its repository, if it exists."""
+        from .ship import git  # noqa: PLC0415
+
+        repo = self.mapping.repo(row.project or "")
+        if repo is None:
+            return None
+        code, out = await git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch_name(row.identifier)}")
+        return out.strip() if code == 0 and out.strip() else None
 
     async def _maybe_import(self, issue: dict[str, Any], space: Workspace) -> int:
         """An issue made in Linear, in a mapped project: an idea of its own."""
@@ -869,71 +1018,151 @@ class LinearSync:
 async def issue_thread(client: Client, issue_id: str) -> dict[str, Any]:
     """An issue's description and its comments, oldest first."""
     data = await client.gql("""query($id: String!) { issue(id: $id) {
-      description comments(first: 100) { nodes { id body createdAt user { name } parent { id } } } } }""", {"id": issue_id})
+      description comments(first: 100) { nodes { id body createdAt user { id name } parent { id } } } } }""", {"id": issue_id})
     issue = data.get("issue") or {}
     comments = sorted((issue.get("comments") or {}).get("nodes") or [], key=lambda c: c.get("createdAt") or "")
+    me = await dex_user(client)
+    for c in comments:
+        c["dex"] = from_dex(c, me)
     return {"description": strip_footer(issue.get("description") or "")[0], "comments": comments}
 
 
-def _epoch(stamp: str) -> float:
-    from datetime import datetime  # noqa: PLC0415
-
-    try:
-        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return 0.0
-
-
-def from_dex(body: str) -> bool:
-    """A comment dex posted (they are posted with the operator's own key)."""
-    return body.lstrip().startswith(DEX_COMMENTS)
+def from_dex(c: dict[str, Any], me: str | None = None) -> bool:
+    """A comment dex posted: by dex's app user (`me`), or, from before dex had
+    one or while it signs in with the operator's key, one that begins the way
+    dex's comments do."""
+    if me and ((c.get("user") or {}).get("id") == me):
+        return True
+    return (c.get("body") or "").lstrip().startswith(DEX_COMMENTS)
 
 
-def followup_text(task: Task, row: Row, thread: dict[str, Any], spec: str, previous: Path | None) -> str:
-    """FOLLOWUP.md: what a follow-up attempt reads to find what is asked now."""
-    ended = {TaskState.SUCCEEDED: "finished", TaskState.FAILED: "failed",
-             TaskState.CANCELLED: "was stopped"}.get(task.state, "ended")
-    since = task.finished_at or 0.0
-    lines = [
-        f"# Follow-up: attempt {task.attempt + 1}",
+_ME: dict[str, str] = {}
+
+
+async def dex_user(client: Client) -> str | None:
+    """The id of dex's app user, when dex signs in as its app; None with the
+    operator's key (dex then is the operator, and only its wording tells)."""
+    if not isinstance(client.auth, AppCredentials):
+        return None
+    key = client.auth.client_id
+    if key not in _ME:
+        data = await client.gql("{ viewer { id } }")
+        _ME[key] = (data.get("viewer") or {}).get("id") or ""
+    return _ME[key] or None
+
+
+def followup_text(task: Task, row: Row, thread: dict[str, Any], spec: str, previous: Path | None,
+                  new: set[str], follow_up: bool) -> str:
+    """FOLLOWUP.md: the issue's description and comments, for the run of `task`
+    about to start, with the comments no run has been shown marked NEW."""
+    if follow_up:
+        lines = [
+            f"# Follow-up: attempt {task.attempt}",
+            "",
+            f"Linear issue {row.identifier} ({row.url}) was moved back to Todo after attempt {task.attempt - 1} "
+            "ended. That is the operator approving another run. Find what they want now, from the comments "
+            "marked NEW below and from any change to the description against SPEC.md, and do that, building "
+            "on what the earlier attempt did rather than starting over."
+            + (f" Its PR.md and report.md are in `{previous}`." if previous else ""),
+            "If nothing new is asked, finish what SPEC.md asks. Say in PR.md (or report.md) which request "
+            "you took this to be.",
+        ]
+    else:
+        lines = [
+            f"# Comments on {row.identifier}",
+            "",
+            f"The operator commented on Linear issue {row.identifier} ({row.url}), which mirrors this idea. "
+            "Read the comments marked NEW before you start: they come before SPEC.md where they differ.",
+        ]
+    lines += [
         "",
-        f"Linear issue {row.identifier} ({row.url}) was moved back to Todo after attempt {task.attempt} {ended}. "
-        "That is the operator approving another run. Find what they want now, from the newest comments "
-        "marked NEW below and from any change to the description against SPEC.md, and do that, building "
-        "on what the earlier attempt did rather than starting over."
-        + (f" Its PR.md and report.md are in `{previous}`." if previous else ""),
-        "If the earlier attempt failed and nothing new is asked, finish what SPEC.md asks. Say in PR.md "
-        "(or report.md) which request you took this to be.",
+        "**A rejection ends it.** If a NEW comment says plainly that this should not be done (it is "
+        "rejected, not wanted, to be dropped), with no hesitation and no question about it, write why in "
+        f"a sentence or two to `{REJECTED}` in your directory and do nothing else: no investigation, no "
+        "change, no commit. dex replies with it on the issue and moves the issue to Canceled. A comment "
+        "that only doubts the task (\"should we?\", \"maybe not\") is a question, not a rejection.",
         "",
-        f"The request may be only a question, needing no change. Then investigate (read the code, run "
-        f"what you need, look at what the earlier attempt left) and write the answer to `{ANSWER}` in "
-        "your directory, plainly and with what you found to back it; commit nothing. dex posts it as a "
-        "reply to the question on the issue and moves the issue to Done. If a question comes with a "
-        f"change, make the change as usual and answer the question in `{ANSWER}` as well.",
+        "**Questions come first.** If any NEW comment asks a question, answer the questions and do "
+        "nothing else: investigate (read the code, run what you need) and write the answers to "
+        f"`{ANSWER}` in your directory, plainly and with what you found to back them. Make no change and "
+        "commit nothing, even where a comment or SPEC.md asks for one: dex posts the answer as a reply "
+        "on the issue and moves it to In Review, and the operator moves it back to Todo once the "
+        "questions are settled. Only when no NEW comment asks a question, carry out the request.",
         "",
         "## The issue's description now",
         "",
         thread["description"] or "(empty)",
     ]
     if spec.strip() and not same_text(strip_footer(spec)[0], thread["description"]):
-        lines += ["", "## SPEC.md, as the earlier attempt had it", "", strip_footer(spec)[0]]
+        lines += ["", "## SPEC.md, as dex has it", "", strip_footer(spec)[0]]
     lines += ["", "## Comments, oldest first", ""]
     if not thread["comments"]:
         lines.append("(none)")
     for c in thread["comments"]:
         body = (c.get("body") or "").strip()
-        who = "dex" if from_dex(body) else ((c.get("user") or {}).get("name") or "someone")
-        tag = " · NEW" if who != "dex" and _epoch(c.get("createdAt") or "") > since else ""
+        who = "dex" if c.get("dex") else ((c.get("user") or {}).get("name") or "someone")
+        tag = " · NEW" if c.get("id") in new else ""
         lines += [f"### {who} · {c.get('createdAt', '')}{tag}", "", body, ""]
     return "\n".join(lines).rstrip() + "\n"
 
 
-def follow_up_brief(task: Task, task_dir: Path) -> Path | None:
-    """FOLLOWUP.md, when this attempt is a follow-up from Linear (prompts.power_prompt)."""
-    if str((task.options or {}).get("follow_up")) != str(task.attempt):
+async def linear_context(tasks: Any, task: Task, task_dir: Path, client: Client | None = None) -> Path | None:
+    """FOLLOWUP.md for a mirrored idea's run about to start (prompts.power_prompt),
+    or None when there is nothing to tell it.
+
+    Every run, the first included, is shown the comments on its issue that no
+    run of the idea has seen yet: a question asked before it was approved is
+    answered by that run. A follow-up attempt gets the file in any case. The
+    newest new comment's thread is where ship.py posts ANSWER.md
+    (`reply_to` = "<attempt>:<comment id>").
+    """
+    if not task.is_power:
         return None
+    try:
+        store = LinearStore(tasks.db)
+        row = await store.get(task.id)
+    except Exception:
+        return None
+    if row is None:
+        return None
+    follow_up = str((task.options or {}).get("follow_up")) == str(task.attempt)
     path = task_dir / FOLLOWUP
-    return path if path.exists() else None
+    own = client is None
+    try:
+        client = client or Client(credentials())
+        thread = await issue_thread(client, row.issue_id)
+    except Exception as exc:
+        log.warning("could not read %s's comments for its run: %s", row.identifier, exc)
+        return path if follow_up and path.exists() else None
+    finally:
+        if own and client is not None:
+            await client.close()
+    seen = set(row.seen_comments)
+    new = [c for c in thread["comments"] if c.get("id") not in seen and not c.get("dex")]
+    if not follow_up and not new:
+        path.unlink(missing_ok=True)  # an earlier attempt's: nothing in it is news
+        return None
+    try:
+        spec = (task_dir / "SPEC.md").read_text(encoding="utf-8")
+    except OSError:
+        spec = ""
+    previous = task_dir / "previous" / f"attempt-{task.attempt - 1}"
+    task_dir.mkdir(parents=True, exist_ok=True)
+    path.write_text(followup_text(task, row, thread, spec, previous if previous.exists() else None,
+                                  {c["id"] for c in new}, follow_up), encoding="utf-8")
+    asked = newest_request(new)
+    if asked:
+        await tasks.set_option(task.id, "reply_to", f"{task.attempt}:{asked}")
+    else:
+        await tasks.drop_option(task.id, "reply_to")
+    await store.update(task.id, seen_comments=sorted(seen | {c["id"] for c in thread["comments"] if c.get("id")}))
+    return path
+
+
+def reply_target(task: Task) -> str | None:
+    """The comment this attempt's ANSWER.md replies to, if one was asked of it."""
+    attempt, _, comment_id = str((task.options or {}).get("reply_to") or "").partition(":")
+    return comment_id if comment_id and attempt == str(task.attempt) else None
 
 
 async def comment(client: Client, issue_id: str, body: str, reply_to: str | None = None) -> None:
@@ -945,20 +1174,20 @@ async def comment(client: Client, issue_id: str, body: str, reply_to: str | None
                      {"input": made})
 
 
-def newest_request(thread: dict[str, Any], since: float) -> str | None:
-    """The thread (its top comment's id) of the newest comment the operator
-    made after `since`: where a follow-up's answer is posted."""
-    for c in reversed(thread["comments"]):
-        body = c.get("body") or ""
-        if not from_dex(body) and _epoch(c.get("createdAt") or "") > since:
-            return (c.get("parent") or {}).get("id") or c.get("id")
-    return None
+def newest_request(new: list[dict[str, Any]]) -> str | None:
+    """The thread (its top comment's id) of the newest of the operator's new
+    comments: where a run's answer is posted."""
+    if not new:
+        return None
+    c = new[-1]
+    return (c.get("parent") or {}).get("id") or c.get("id")
 
 
-def answer_text(directory: Path) -> str:
-    """ANSWER.md, a follow-up's reply to a question asked on its issue."""
+def answer_text(directory: Path, name: str = ANSWER) -> str:
+    """ANSWER.md, a run's reply to a question asked on its issue (or
+    REJECTED.md, its reading of the operator rejecting the task)."""
     try:
-        return (directory / ANSWER).read_text(encoding="utf-8").strip()
+        return (directory / name).read_text(encoding="utf-8").strip()
     except OSError:
         return ""
 

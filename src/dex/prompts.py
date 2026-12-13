@@ -439,8 +439,8 @@ def power_prompt(problem: str, task_dir: Path, workspace: Path, ship: dict | Non
 
     An idea mirrored to Linear ships as a pull request (`ship`, from linear.ship_brief),
     which dex opens after the run: the run works on the branch and writes the text.
-    A follow-up attempt (the issue moved back to Todo, linear.follow_up_brief) is
-    pointed at `follow_up`, FOLLOWUP.md, for what is asked now.
+    A run with something to read on its Linear issue (new comments, or a follow-up
+    attempt: linear.linear_context) is pointed at `follow_up`, FOLLOWUP.md.
     """
     brief = (
         f"{problem}\n\n---\nYour own directory, for your report and notes: `{task_dir}`\n"
@@ -450,12 +450,12 @@ def power_prompt(problem: str, task_dir: Path, workspace: Path, ship: dict | Non
     )
     if follow_up:
         brief += (
-            "\n\n## This is a follow-up\n\n"
-            f"An earlier attempt at this has run. Read `{follow_up}` first: it holds the Linear issue's "
-            "description and comments, the new ones marked, and says how to find the request to carry "
-            "out now. That request comes before the original one above where they differ. If it is only "
-            f"a question, answer it in `{task_dir}/ANSWER.md` and change nothing: dex posts the answer "
-            "on the issue as a reply."
+            "\n\n## Read the Linear issue's comments first\n\n"
+            f"Read `{follow_up}` before anything else: it holds the Linear issue's description and "
+            "comments, the new ones marked, and says how to find the request to carry out now. That request comes before the original one above where they differ. If a new comment "
+            f"asks a question, only answer, in `{task_dir}/ANSWER.md`, and change nothing: dex posts the "
+            "answer on the issue as a reply and waits for the operator before any change is made. If a "
+            f"new comment plainly rejects the task, write why to `{task_dir}/REJECTED.md` and stop."
         )
     if not ship:
         return brief

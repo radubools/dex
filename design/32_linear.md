@@ -37,6 +37,8 @@ Ideas whose SPEC.md is gone (about 2,800 ml and power ideas from before
 |---|---|
 | pending approval | Backlog |
 | approved, not started | Todo |
+| answered questions, changed nothing | In Review |
+| a comment rejected it | Canceled |
 | rejected | Canceled |
 | queued, running, waiting, paused (or sent back after starting) | In Progress |
 | failed | In Progress, and a comment with the error |
@@ -47,22 +49,43 @@ Linear to dex (polled every 30 s; dex has no public URL for webhooks):
 
 - **Todo** approves the idea. After a run ended (Done, failed or stopped), it
   starts a follow-up attempt, approved, which runs as soon as nothing else is
-  running. dex reads the issue's description and comments into `FOLLOWUP.md`
-  in the idea's directory: comments made since the last attempt ended are
-  marked NEW, dex's own comments are named as dex's, and the description is
-  set beside the SPEC.md the last attempt had when they differ. The run's brief
-  points it there to find the request; that request comes first where it
-  differs from the original. The last attempt's PR.md and report.md move to
+  running. The last attempt's PR.md, report.md and ANSWER.md move to
   `previous/attempt-<n>/`, the issue's shipping record is cleared so it ships
-  again (same branch, a new pull request if the old one was merged), and dex
-  comments that it picked the issue up. The request may be only a question:
-  the run then investigates and writes the answer to `ANSWER.md`, changing
-  nothing, and dex posts it as a reply in the thread of the newest comment the
-  operator made since the last attempt ("**dex's answer:**", in place of the
-  no-pull-request report), then moves the issue to Done. A question that comes
-  with a change gets both: the pull request, and the answer as a reply.
-  A finished run that has not shipped
+  again (keeping where `dex/<issue>` stood, `ship["since"]`: with the last
+  pull request unmerged, only commits the follow-up adds make it a change) (same branch, a new pull request if the old one was merged), and dex
+  comments that it picked the issue up. A finished run that has not shipped
   yet is left alone: move it to Todo once it is Done.
+- **Comments reach every run.** As a mirrored idea's run starts
+  (`linear_context`), dex reads the issue's description and comments. When
+  some comment of the operator's has not been shown to any run of the idea
+  (`linear_issues.seen_comments`), or the run is a follow-up, it writes
+  `FOLLOWUP.md` in the idea's directory, those comments marked NEW, dex's own
+  named as dex's, the description set beside SPEC.md when they differ, and
+  the brief tells the run to read it first. So a question asked while the
+  idea sat in Backlog is seen by its first run, however it was approved. A
+  dex's comments are told from the operator's by author when dex signs in as
+  its app (below), else by how they begin.
+- **Questions come first.** When a NEW comment asks a question, the run only
+  answers: it investigates, writes `ANSWER.md`, and changes nothing. dex posts
+  the answer as a reply in the thread of the newest new comment ("**dex's
+  answer:**", `reply_to` = attempt and comment) and moves the issue to **In
+  Review** (`ship["review"]`). The fix waits until the operator moves it back
+  to Todo with no question left open. (A run that made a change and answered
+  too posts both and goes to Done.)
+- **A rejection cancels.** When a NEW comment plainly says the task is not
+  to be done, with no hesitation, the run writes why to `REJECTED.md` and
+  does nothing else; dex replies with it ("**dex canceled this:**"), marks
+  the idea rejected, pushes nothing, and moves the issue to Canceled
+  (`ship["rejected"]`). A comment that only doubts the task is a question,
+  answered as above. A later comment on the Canceled issue brings it back.
+- **A comment is a Todo.** While dex signs in as its app, a comment of the
+  operator's on an issue in Backlog, In Review, Done or Canceled moves it to Todo
+  (`_comments`, every tick, from `linear:comments-cursor`; the first tick
+  starts it at now), which approves the idea or starts a follow-up. So:
+  comment a question, get an answer In Review; reply with another question,
+  get another answer; reply "go ahead", get the fix. dex's own comments,
+  posted as its app user, wake nothing. With the operator's key this is off:
+  the two would be one user, and dex would wake itself.
 - **Backlog** takes approval back.
 - **Canceled** or **Duplicate** rejects it, and stops a run under way.
 - An issue made in Linear, in a mapped project, in Backlog or Todo, becomes an
@@ -125,8 +148,15 @@ and merging the pull requests on GitHub brings `main` up to it.
 
 ## Running it
 
-- The key: LINEAR_API_KEY from ~/.zshrc (read at each sync, so no restart is
-  needed), else the environment. `scripts/run_api.py` passes it on too.
+- Signing in: dex's own OAuth app, else the operator's key, from the
+  environment first, then ~/.zshrc (read at each sync, so no restart is
+  needed). The app: in Linear, Settings → API → OAuth applications → new
+  application "dex", with client credentials turned on; its client ID and
+  secret go in ~/.zshrc as `LINEAR_CLIENT_ID` and `LINEAR_CLIENT_SECRET`. dex
+  then gets a token by the client-credentials grant (the app acts as its own
+  user, takes no seat, 30 days, renewed before it runs out or on a 401), kept
+  in `~/.dex/linear-token.json` (mode 600). Without the app, LINEAR_API_KEY:
+  everything works except comments moving issues to Todo.
 - The switch: setting `linear:enabled`.
 - `scripts/backfill_linear_ideas.py` creates the projects and labels, mirrors
   every idea, and turns the switch on; `--undo` archives what it made.

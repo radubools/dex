@@ -441,3 +441,5 @@ CREATE TABLE IF NOT EXISTS linear_issues (
 ALTER TABLE linear_issues ADD COLUMN IF NOT EXISTS project TEXT;
 -- The dex address the issue links back to (linear.idea_url), once it does.
 ALTER TABLE linear_issues ADD COLUMN IF NOT EXISTS dex_link TEXT;
+-- The ids of the issue's comments a run of the idea has been shown (linear.linear_context).
+ALTER TABLE linear_issues ADD COLUMN IF NOT EXISTS seen_comments JSONB NOT NULL DEFAULT '[]'::jsonb;

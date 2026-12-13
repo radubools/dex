@@ -46,7 +46,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from dex import skills  # noqa: E402
 from dex.config import Config  # noqa: E402
 from dex.db import Database  # noqa: E402
-from dex.linear import ENABLED, Client, LinearStore, LinearSync, Mapping, api_key  # noqa: E402
+from dex.linear import ENABLED, Client, LinearStore, LinearSync, Mapping, credentials  # noqa: E402
 from dex.projects import ProjectStore  # noqa: E402
 from dex.store import SettingsStore, TaskStore  # noqa: E402
 
@@ -73,7 +73,7 @@ async def ensure_projects(db: Database, config: Config, mapping: Mapping, dry_ru
 
 async def undo(db: Database, sync: LinearSync) -> None:
     store = LinearStore(db)
-    client = Client(api_key())
+    client = Client(credentials())
     try:
         rows = await store.rows()
         for row in rows.values():
@@ -92,7 +92,7 @@ async def main() -> None:
     parser.add_argument("--undo", action="store_true")
     parser.add_argument("--no-enable", action="store_true", help="mirror, but leave the loop off")
     args = parser.parse_args()
-    if not api_key():
+    if not credentials():
         sys.exit("no LINEAR_API_KEY in the environment or ~/.zshrc")
     config = Config()
     db = Database(config.database_url)

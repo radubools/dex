@@ -12,13 +12,14 @@ import pytest
 
 from dex import linear, ship
 from dex.bus import EventBus
-from dex.linear import (from_dex, BACKLOG, CANCELED, DONE, IN_PROGRESS, TODO, LinearStore, LinearSync, Mapping,
+from dex.linear import (from_dex, linear_context, reply_target, IN_REVIEW, BACKLOG, CANCELED, DONE, IN_PROGRESS, TODO, LinearStore, LinearSync, Mapping,
                         desired_state, strip_footer)
 from dex.models import Task, TaskState
 from dex.prompts import power_prompt
 from dex.queue import TaskManager
 
-STATES = {name: f"st-{name}" for name in (BACKLOG, TODO, IN_PROGRESS, DONE, CANCELED, "Duplicate")}
+STATES = {name: f"st-{name}" for name in (BACKLOG, TODO, IN_PROGRESS, IN_REVIEW, DONE, CANCELED, "Duplicate")}
+USERS = {"Radu": "u-radu", "dex": "u-dex"}
 
 
 class FakeLinear:
@@ -36,12 +37,20 @@ class FakeLinear:
         self.limit_links: int | None = None
         self.clock = 0
         self.calls: list[str] = []
+        self.tokens = 0
+        self.auth: list[str] = []
 
     def tick(self) -> str:
         self.clock += 1
         return f"2026-12-13T00:00:{self.clock:02d}.000Z"
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            self.tokens += 1
+            assert b"grant_type=client_credentials" in request.content
+            return httpx.Response(200, json={"access_token": f"app-token-{self.tokens}", "expires_in": 2592000})
+        app = request.headers.get("Authorization", "").startswith("Bearer ")
+        self.auth.append(request.headers.get("Authorization", ""))
         body = json.loads(request.content)
         q, v = body["query"], body.get("variables") or {}
         self.calls.append(q.split("(")[0].split()[-1] if q.split() else q)
@@ -76,15 +85,24 @@ class FakeLinear:
         if "issueUpdate" in q:
             self.issues[v["id"]].update(v["input"], updatedAt=self.tick())
             return self.ok({"issueUpdate": {"success": True}})
+        if "viewer" in q:
+            return self.ok({"viewer": {"id": USERS["dex" if app else "Radu"]}})
+        if "comments(filter" in q:
+            since = v["filter"]["createdAt"]["gt"]
+            return self.ok({"comments": {"nodes": [
+                {"id": f"c-{n}", "body": body, "createdAt": at, "user": {"id": USERS[who]},
+                 "issue": {"id": iid, "state": {"name": self.node(self.issues[iid])["state"]["name"]}}}
+                for n, (iid, body, at, who) in enumerate(self.thread) if at > since]}})
         if "issue(id:" in q:
             issue = self.issues[v["id"]]
             return self.ok({"issue": {"description": issue.get("description") or "", "comments": {"nodes": [
-                {"id": f"c-{n}", "body": body, "createdAt": at, "user": {"name": who}, "parent": None}
+                {"id": f"c-{n}", "body": body, "createdAt": at, "user": {"id": USERS[who], "name": who}, "parent": None}
                 for n, (iid, body, at, who) in enumerate(self.thread) if iid == v["id"]]}}})
         if "commentCreate" in q:
             self.comments.append((v["input"]["issueId"], v["input"]["body"]))
             self.replies.append(v["input"].get("parentId"))
-            self.thread.append((v["input"]["issueId"], v["input"]["body"], "2026-12-13T00:00:00.000Z", "Radu"))
+            self.thread.append((v["input"]["issueId"], v["input"]["body"], "2026-12-13T00:00:00.000Z",
+                                "dex" if app else "Radu"))
             return self.ok({"commentCreate": {"success": True}})
         if "attachmentLinkURL" in q:
             if self.limit_links is not None and len(self.links) >= self.limit_links:
@@ -238,15 +256,17 @@ async def test_todo_after_done_runs_a_follow_up_on_the_new_comment(setup, config
     (idea,) = await propose(m, "Add tiles")
     await m.todos.decide(idea.id, "approved")
     await sync.sync()
+    (issue_id,) = fake.issues
     directory = idea.output_dir(config.assets_dir, config.default_project)
+    fake.thread.append((issue_id, "Old remark", "2025-12-01T00:00:00.000Z", "Radu"))
+    # The first run is shown the comment, so it is not news to the follow-up.
+    assert await linear_context(m.tasks, await m.tasks.get(idea.id), directory, sync.client())
     (directory / "PR.md").write_text("## Summary\nAdded tiles.\n")
-    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=1765584000.0)  # 2025-12-13
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=1765584000.0)
     await sync.store.update(idea.id, ship={"done": True, "pr": "https://github.com/o/r/pull/1"})
     await sync.sync()
-    (issue_id,) = fake.issues
     assert fake.issues[issue_id]["stateId"] == STATES[DONE]
     fake.thread += [(issue_id, "**Pull request:** https://github.com/o/r/pull/1", "2026-01-01T00:00:00.000Z", "Radu"),
-                    (issue_id, "Old remark", "2025-12-01T00:00:00.000Z", "Radu"),
                     (issue_id, "Make the tiles blue too", "2026-12-13T09:00:00.000Z", "Radu")]
     fake.move(issue_id, TODO)
     await sync.sync()
@@ -257,19 +277,50 @@ async def test_todo_after_done_runs_a_follow_up_on_the_new_comment(setup, config
     assert (await row(sync, idea)).ship == {}  # it ships again when it finishes
     assert not (directory / "PR.md").exists()
     assert (directory / "previous" / "attempt-1" / "PR.md").read_text().startswith("## Summary")
-    text = (directory / "FOLLOWUP.md").read_text()
-    assert "### Radu · 2026-12-13T09:00:00.000Z · NEW\n\nMake the tiles blue too" in text
-    assert "### Radu · 2025-12-01T00:00:00.000Z\n" in text  # before the last attempt ended: not new
-    assert "### dex · 2026-01-01" in text  # dex's own comment is not a request
     assert any("dex is running a follow-up, attempt 2" in body for _, body in fake.comments)
     assert fake.issues[issue_id]["stateId"] == STATES[TODO]
-    # The run is told to read it, this attempt only.
-    from dex.linear import follow_up_brief
+
+    # The run, as it starts, reads the issue.
+    path = await linear_context(m.tasks, fresh, directory, sync.client())
+    text = path.read_text()
+    assert text.startswith("# Follow-up: attempt 2")
+    assert "### Radu · 2026-12-13T09:00:00.000Z · NEW\n\nMake the tiles blue too" in text
+    assert "### Radu · 2025-12-01T00:00:00.000Z\n" in text  # the first run saw it: not new
+    assert "### dex · 2026-01-01" in text  # dex's own comment is not a request
+    assert "previous/attempt-1" in text
     from dex.prompts import power_prompt
-    assert follow_up_brief(fresh, directory) == directory / "FOLLOWUP.md"
-    assert "FOLLOWUP.md" in power_prompt("Do it.", directory, config.workspace, follow_up=directory / "FOLLOWUP.md")
-    await m.tasks.set_state(idea.id, TaskState.TODO, attempt=3)
-    assert follow_up_brief(await m.tasks.get(idea.id), directory) is None
+    assert "FOLLOWUP.md" in power_prompt("Do it.", directory, config.workspace, follow_up=path)
+
+
+async def test_a_question_asked_before_the_first_run_is_answered_by_it(setup, config):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Narrow the allowlist")
+    await sync.sync()
+    (issue_id,) = fake.issues
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    assert await linear_context(m.tasks, await m.tasks.get(idea.id), directory, sync.client()) is None
+    fake.thread.append((issue_id, "Will these still be auto-approved?", "2026-12-13T18:54:55.000Z", "Radu"))
+    question = f"c-{len(fake.thread) - 1}"
+    await m.todos.decide(idea.id, "approved")  # in dex: Linear never shows Todo
+    task = await m.tasks.get(idea.id)
+    path = await linear_context(m.tasks, task, directory, sync.client())
+    text = path.read_text()
+    assert text.startswith("# Comments on DEX-1")
+    assert "· NEW\n\nWill these still be auto-approved?" in text
+    assert "ANSWER.md" in text
+    task = await m.tasks.get(idea.id)
+    assert reply_target(task) == question
+    # Shown once: the next run is not told again.
+    assert await linear_context(m.tasks, task, directory, sync.client()) is None and not path.exists()
+
+    (directory / "ANSWER.md").write_text("Yes: they ask, unless auto-approve is on.")
+    (directory / "PR.md").write_text("## Summary\nRemoved find, sed, awk.\n")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    assert ((issue_id, "**dex's answer:**\n\nYes: they ask, unless auto-approve is on."), question) in \
+        list(zip(fake.comments, fake.replies))
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[IN_REVIEW]
 
 
 async def test_todo_while_a_finished_run_still_ships_is_left_alone(setup):
@@ -568,8 +619,8 @@ async def test_a_follow_up_that_answers_a_question_replies_to_it_and_is_done(set
     fake.move(issue_id, TODO)
     await sync.sync()
     fresh = await m.tasks.get(idea.id)
-    assert fresh.options["follow_up_comment"] == question
-    assert "ANSWER.md" in (directory / "FOLLOWUP.md").read_text()
+    assert "ANSWER.md" in (await linear_context(m.tasks, fresh, directory, sync.client())).read_text()
+    assert reply_target(await m.tasks.get(idea.id)) == question
 
     # The run investigates and answers; it changes nothing.
     (directory / "ANSWER.md").write_text("They are grey until the story is installed.")
@@ -580,6 +631,172 @@ async def test_a_follow_up_that_answers_a_question_replies_to_it_and_is_done(set
     posted = list(zip(fake.comments[before:], fake.replies[before:]))
     assert posted == [((issue_id, "**dex's answer:**\n\nThey are grey until the story is installed."), question)]
     await sync.sync()
-    assert fake.issues[issue_id]["stateId"] == STATES[DONE]
+    assert fake.issues[issue_id]["stateId"] == STATES[IN_REVIEW]  # answered: waits for the operator
     # Its answer is dex's own, not a new request, next time round.
-    assert from_dex(posted[0][0][1])
+    assert from_dex({"body": posted[0][0][1]})
+
+
+@pytest.fixture
+def as_app(setup, monkeypatch, tmp_path):
+    """dex signed in as its own Linear app, not with the operator's key."""
+    monkeypatch.delenv("LINEAR_API_KEY")
+    monkeypatch.setenv("LINEAR_CLIENT_ID", "cid")
+    monkeypatch.setenv("LINEAR_CLIENT_SECRET", "secret")
+    monkeypatch.setattr(linear, "TOKEN_FILE", tmp_path / "linear-token.json")
+    monkeypatch.setattr(linear, "_ME", {})
+    return setup
+
+
+def test_the_environment_wins_over_zshrc_and_the_app_over_the_key(tmp_path, monkeypatch):
+    zshrc = tmp_path / ".zshrc"
+    zshrc.write_text("export LINEAR_API_KEY=lin_zsh\nexport LINEAR_CLIENT_ID=cid\nexport LINEAR_CLIENT_SECRET='s'\n")
+    for name in ("LINEAR_API_KEY", "LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET"):
+        monkeypatch.delenv(name, raising=False)
+    assert linear.credentials(zshrc) == linear.AppCredentials("cid", "s")
+    monkeypatch.setenv("LINEAR_API_KEY", "lin_env")
+    assert linear.credentials(zshrc) == "lin_env"  # a test's key is never swapped for the app
+
+
+async def test_dex_signs_in_as_its_app_with_one_token_kept(as_app):
+    m, sync, fake = as_app
+    (idea,) = await propose(m, "Fix it")
+    await sync.sync()
+    await sync.sync()
+    assert fake.tokens == 1 and set(fake.auth) == {"Bearer app-token-1"}
+    assert json.loads(linear.TOKEN_FILE.read_text())["access_token"] == "app-token-1"
+    assert linear.TOKEN_FILE.stat().st_mode & 0o777 == 0o600
+
+
+async def test_a_comment_of_the_operators_moves_the_issue_to_todo_and_dexs_do_not(as_app, config):
+    m, sync, fake = as_app
+    (idea,) = await propose(m, "Narrow the allowlist")
+    await sync.sync()  # the first sync starts reading comments from now
+    (issue_id,) = fake.issues
+    fake.thread.append((issue_id, "**dex's answer:** looks like it", "2099-01-01T00:00:00.000Z", "dex"))
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[BACKLOG]
+    assert (await m.tasks.get(idea.id)).approval != "approved"
+
+    fake.thread.append((issue_id, "Will these still be auto-approved?", "2099-01-01T00:00:01.000Z", "Radu"))
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[TODO]
+    assert (await m.tasks.get(idea.id)).approval == "approved"
+
+    # Answered, it waits In Review; the operator's reply runs it again.
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    task = await m.tasks.get(idea.id)
+    assert "Questions come first" in (await linear_context(m.tasks, task, directory, sync.client())).read_text()
+    (directory / "ANSWER.md").write_text("They ask first, unless auto-approve is on.")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[IN_REVIEW]
+    assert fake.thread[-1][3] == "dex"  # posted as dex's app user, not the operator
+    await sync.sync()
+    assert (await m.tasks.get(idea.id)).attempt == 1  # dex's own reply woke nothing
+
+    fake.thread.append((issue_id, "Thanks, go ahead.", "2099-01-01T00:00:02.000Z", "Radu"))
+    await sync.sync()
+    fresh = await m.tasks.get(idea.id)
+    assert fresh.state is TaskState.TODO and fresh.attempt == 2 and fresh.options["follow_up"] == "2"
+    assert fake.issues[issue_id]["stateId"] == STATES[TODO]
+
+
+async def test_with_the_operators_key_comments_move_nothing(setup):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Fix it")
+    await sync.sync()
+    (issue_id,) = fake.issues
+    fake.thread.append((issue_id, "Hm?", "2099-01-01T00:00:00.000Z", "Radu"))
+    await sync.sync()
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[BACKLOG]
+
+
+async def test_a_comment_on_a_canceled_idea_brings_it_back_and_none_moves_one_in_progress(as_app):
+    m, sync, fake = as_app
+    rejected, running = await propose(m, "Rejected one", "Running one")
+    await m.todos.decide(rejected.id, "rejected")
+    await m.todos.decide(running.id, "approved")
+    await sync.sync()
+    await m.tasks.set_state(running.id, TaskState.RUNNING, started_at=2.0)
+    await sync.sync()
+    by_task = {r.task_id: r.issue_id for r in (await sync.store.rows()).values()}
+    assert fake.issues[by_task[rejected.id]]["stateId"] == STATES[CANCELED]
+    assert fake.issues[by_task[running.id]]["stateId"] == STATES[IN_PROGRESS]
+    fake.thread += [(by_task[rejected.id], "Actually, do it.", "2099-01-01T00:00:00.000Z", "Radu"),
+                    (by_task[running.id], "Also this.", "2099-01-01T00:00:01.000Z", "Radu")]
+    await sync.sync()
+    assert fake.issues[by_task[rejected.id]]["stateId"] == STATES[TODO]
+    assert (await m.tasks.get(rejected.id)).approval == "approved"
+    assert fake.issues[by_task[running.id]]["stateId"] == STATES[IN_PROGRESS]  # left to its run
+
+
+async def test_a_comment_rejecting_the_task_cancels_it_with_a_reply(as_app, config):
+    m, sync, fake = as_app
+    (idea,) = await propose(m, "Rewrite the engine")
+    await sync.sync()
+    (issue_id,) = fake.issues
+    fake.thread.append((issue_id, "No, we are not doing this. Rejected.", "2099-01-01T00:00:00.000Z", "Radu"))
+    no = f"c-{len(fake.thread) - 1}"
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[TODO]  # the run reads it and decides
+
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    text = (await linear_context(m.tasks, await m.tasks.get(idea.id), directory, sync.client())).read_text()
+    assert "REJECTED.md" in text and "A rejection ends it" in text
+    (directory / "REJECTED.md").write_text("The operator rejected it outright.")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    assert (fake.comments[-1], fake.replies[-1]) == \
+        ((issue_id, "**dex canceled this:** The operator rejected it outright."), no)
+    assert fake.thread[-1][3] == "dex"
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[CANCELED]
+    assert (await m.tasks.get(idea.id)).approval == "rejected"
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[CANCELED]  # dex's reply woke nothing
+
+    # Changed their mind: a comment brings it back as a follow-up.
+    fake.thread.append((issue_id, "On second thought, do it.", "2099-01-01T00:00:01.000Z", "Radu"))
+    await sync.sync()
+    fresh = await m.tasks.get(idea.id)
+    assert fresh.attempt == 2 and fresh.approval == "approved"
+    assert fake.issues[issue_id]["stateId"] == STATES[TODO]
+    assert (directory / "previous" / "attempt-1" / "REJECTED.md").exists()
+
+
+async def test_a_follow_up_that_only_answers_on_an_unmerged_branch_replies_not_ships(setup, config, repo):
+    m, sync, fake = setup
+    sync.mapping.repos = {"dex": str(repo)}
+    (idea,) = await propose(m, "Add b")
+    await m.todos.decide(idea.id, "approved")
+    await sync.sync()
+    (issue_id,) = fake.issues
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    (directory / "PR.md").write_text("## Summary\nAdds b.\n")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    fake.limit_links = len(fake.links)  # Linear refuses the pull request's link: shipping goes on
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    r = await row(sync, idea)
+    assert r.ship["done"] and r.ship["pr"] == "https://github.com/o/r/pull/9" and "tries" not in r.ship
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[DONE]
+
+    # Its pull request is not merged; a question is asked, and the issue moved to Todo.
+    fake.thread.append((issue_id, "Does b break a?", "2026-12-13T09:00:00.000Z", "Radu"))
+    question = f"c-{len(fake.thread) - 1}"
+    fake.move(issue_id, TODO)
+    await sync.sync()
+    fresh = await m.tasks.get(idea.id)
+    assert fresh.attempt == 2
+    assert (await row(sync, idea)).ship == {"since": _git(repo, "rev-parse", "dex/dex-1")}
+    await linear_context(m.tasks, fresh, directory, sync.client())
+    (directory / "ANSWER.md").write_text("No: b is a new file.")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=4.0)
+    before = len(fake.comments)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    assert list(zip(fake.comments[before:], fake.replies[before:])) == \
+        [((issue_id, "**dex's answer:**\n\nNo: b is a new file."), question)]  # no second pull request comment
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[IN_REVIEW]

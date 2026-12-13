@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from dex.config import Config  # noqa: E402
 from dex.db import Database  # noqa: E402
-from dex.linear import LinearSync, Mapping, api_key  # noqa: E402
+from dex.linear import LinearSync, Mapping, credentials  # noqa: E402
 from dex.store import SettingsStore, TaskStore  # noqa: E402
 
 
@@ -40,7 +40,7 @@ async def main() -> None:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--undo", action="store_true", help='move every game issue back to "games"')
     args = parser.parse_args()
-    if not api_key():
+    if not credentials():
         sys.exit("no LINEAR_API_KEY in the environment or ~/.zshrc")
     config = Config()
     db = Database(config.database_url)

@@ -15,9 +15,12 @@ request's text in `PR.md` in its directory. Then, in this order:
    so a reload cannot cut it short; `settle_merges` reads its outcome after.
 
 A run that changed nothing, or a project with no repository, ships its report
-as the comment and goes to Done with no pull request. A follow-up that answered
-a question (`ANSWER.md`) posts the answer as a reply to that question, in
-place of that comment, or beside the pull request when it changed code too.
+as the comment and goes to Done with no pull request. A run that answered
+a question asked on the issue (`ANSWER.md`) and changed nothing posts the answer as a reply
+to that question, in place of that comment, and the issue waits In Review; a run that
+found a comment rejecting the task (`REJECTED.md`) replies with that and the issue goes to
+Canceled, with nothing pushed; beside a pull
+request (a change was made too), the answer is posted and the issue goes to Done.
 """
 
 from __future__ import annotations
@@ -29,7 +32,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .linear import ANSWERED, Client, Row, answer_text, branch_name, comment
+from .linear import ANSWERED, CANCELED_NOTE, REJECTED, Client, LinearError, Row, answer_text, branch_name, comment, reply_target
 
 if TYPE_CHECKING:
     from .linear import LinearSync
@@ -99,6 +102,15 @@ async def _ship(sync: LinearSync, client: Client, task: Task, row: Row) -> None:
     branch = branch_name(row.identifier)
     state: dict[str, Any] = dict(row.ship)
 
+    rejected = answer_text(directory, REJECTED)
+    if rejected:
+        # The operator said not to do it: nothing is pushed, whatever the run left.
+        await comment(client, row.issue_id, f"{CANCELED_NOTE} {rejected}", reply_to=reply_target(task))
+        await sync.m.tasks.set_option(task.id, "approval", "rejected")
+        state.update(done=True, pr=None, rejected=True)
+        await sync.store.update(task.id, ship=state)
+        return
+
     reason = None
     if repo is None:
         reason = "this project has no repository to open one in"
@@ -111,10 +123,18 @@ async def _ship(sync: LinearSync, client: Client, task: Task, row: Row) -> None:
             _, ahead = await git(repo, "rev-list", "--count", f"origin/{BASE}..{branch}")
             if ahead.strip() in ("", "0"):
                 reason = f"`{branch}` has no commits beyond `{BASE}`"
+            elif state.get("since"):
+                # A follow-up on a branch an earlier attempt left (its pull
+                # request not merged yet): only commits of its own are a change.
+                _, head = await git(repo, "rev-parse", f"refs/heads/{branch}")
+                if head.strip() == state["since"]:
+                    reason = f"no new commits on `{branch}` since the last attempt"
     if reason:
-        if not await _answer(client, task, row, directory):
+        answered = await _answer(client, task, row, directory)
+        if not answered:
             await comment(client, row.issue_id, f"dex finished this, with no pull request: {reason}.\n\n{text}")
-        state.update(done=True, pr=None)
+        # Answers and no change: In Review, until the operator says go (Todo).
+        state.update(done=True, pr=None, review=answered)
         await sync.store.update(task.id, ship=state)
         return
 
@@ -127,9 +147,14 @@ async def _ship(sync: LinearSync, client: Client, task: Task, row: Row) -> None:
         raise RuntimeError(f"push failed: {out[-500:]}")
 
     url = await _pull_request(repo, task, row, branch, text)
-    await client.gql("""mutation($issueId: String!, $url: String!, $title: String) {
-      attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success } }""",
-                     {"issueId": row.issue_id, "url": url, "title": "Pull request"})
+    try:
+        await client.gql("""mutation($issueId: String!, $url: String!, $title: String) {
+          attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success } }""",
+                         {"issueId": row.issue_id, "url": url, "title": "Pull request"})
+    except LinearError as exc:
+        # Linear's GitHub integration links the pull request by its branch on
+        # its own, and Linear refuses a second link to it: the comment carries it.
+        log.info("%s: Linear would not link %s (%s)", row.identifier, url, exc)
     await comment(client, row.issue_id, f"**Pull request:** {url}\n\n{text}")
     await _answer(client, task, row, directory)
     state.update(done=True, pr=url, branch=branch)
@@ -143,10 +168,7 @@ async def _answer(client: Client, task: Task, row: Row, directory: Path) -> bool
     answer = answer_text(directory)
     if not answer:
         return False
-    options = task.options or {}
-    follow_up = str(options.get("follow_up")) == str(task.attempt)
-    reply_to = options.get("follow_up_comment") if follow_up else None
-    await comment(client, row.issue_id, f"{ANSWERED}\n\n{answer}", reply_to=reply_to)
+    await comment(client, row.issue_id, f"{ANSWERED}\n\n{answer}", reply_to=reply_target(task))
     return True
 
 
