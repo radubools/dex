@@ -191,12 +191,16 @@ and merging the pull requests on GitHub brings `main` up to it.
   holds the next one.
 
 **Branches leave `CHANGELOG.md` alone, and write no PR.md.** Every branch that
-adds to `CHANGELOG.md` conflicts with every other one, so a shipping run leaves
-the file alone (prompts.power_prompt); an edit left on the branch is taken off
-in a commit of its own before the push (`ship.keep_changelog_out`). The Linear
-issue is the change's record: the run's `report.md`, with Summary, Findings,
-Reasoning, Changes and Testing sections, is the pull request's description and
-dex's comment on the issue (`ship.pr_text`; PR.md, from older runs, is still read).
+adds to `CHANGELOG.md` (or another running log the whole repository shares)
+conflicts with every other one, so a shipping run leaves it alone
+(prompts.power_prompt); an edit to `CHANGELOG.md` left on the branch is taken off
+in a commit of its own before the push (`ship.keep_changelog_out`). It does update
+`design/` for an important architectural change or fix. The Linear issue and the
+pull request are the change's record. The issue's description is SPEC.md, which
+opens with the TL;DR; the run's `report.md` (Summary, Findings, Reasoning,
+Changes, Testing) is dex's comment on it (`ship.pr_text`; a PR.md from older runs
+is still read). The pull request's text is both, the issue first (`ship.pr_body`),
+and is rewritten each time the branch ships, so a follow-up's report reaches it.
 
 **GitHub's `main` is followed locally** (`upstream.py`). GitHub cannot reach this
 computer, so each minute the live loop (never a test's `sync()`), with no ship
