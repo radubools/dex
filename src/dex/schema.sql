@@ -414,3 +414,28 @@ CREATE TABLE IF NOT EXISTS remote_subtasks (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (root_id, task_id)
 );
+
+-- An idea mirrored to Linear (linear.py): one issue per task.
+CREATE TABLE IF NOT EXISTS linear_issues (
+    task_id      TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    issue_id     TEXT        NOT NULL UNIQUE,
+    identifier   TEXT        NOT NULL,
+    url          TEXT        NOT NULL,
+    -- The Linear project it is in: its dex project's, or dex's when it is about
+    -- dex itself (linear.linear_project_for); ship.py opens its pull request there.
+    project      TEXT,
+    -- The state dex last set, and the state it last read there.
+    pushed_state TEXT,
+    seen_state   TEXT,
+    -- Linear's priority (1 urgent .. 4 low, 0 none): the order approved ideas run in.
+    priority     INT         NOT NULL DEFAULT 0,
+    -- Of the description dex last wrote or read, footer left out.
+    spec_hash    TEXT,
+    -- The attempt whose failure has been commented on.
+    failed_noted INT         NOT NULL DEFAULT 0,
+    -- ship.py: {done, pr, branch, develop, tries, error}.
+    ship         JSONB       NOT NULL DEFAULT '{}'::jsonb,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE linear_issues ADD COLUMN IF NOT EXISTS project TEXT;

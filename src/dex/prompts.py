@@ -432,14 +432,45 @@ def ideation_prompt(
     )
 
 
-def power_prompt(problem: str, task_dir: Path, workspace: Path) -> str:
-    """A power task's brief: the request, and where things are. No project guide: it makes no package."""
-    return (
+def power_prompt(problem: str, task_dir: Path, workspace: Path, ship: dict | None = None) -> str:
+    """A power task's brief: the request, and where things are. No project guide: it makes no package.
+
+    An idea mirrored to Linear ships as a pull request (`ship`, from linear.ship_brief),
+    which dex opens after the run: the run works on the branch and writes the text.
+    """
+    brief = (
         f"{problem}\n\n---\nYour own directory, for your report and notes: `{task_dir}`\n"
         f"dex's repository: `{workspace}`\n"
         f"When you are done, write `{task_dir}/report.md`: what changed, where, how you tested "
         "it, what you committed, and anything the requester must do next."
     )
+    if not ship:
+        return brief
+    repo, branch, slug = ship["repo"], ship["branch"], task_dir.name
+    return brief + f"""
+
+## This change ships as a pull request
+
+It is Linear issue {ship["identifier"]} ({ship["url"]}). This replaces the skill's steps for
+bringing a change in: **do not merge into any checkout, and do not push.** dex does both after you.
+
+1. Work in a worktree on the branch `{branch}`, cut from `origin/main` of `{repo}` (the
+   repository the change belongs in):
+   `git -C {repo} fetch origin main`, then
+   `git -C {repo} worktree add ~/.dex-power/{slug} -b {branch} origin/main`
+   (if `{branch}` exists already, from an earlier attempt: `git -C {repo} worktree add ~/.dex-power/{slug} {branch}`).
+2. Make the change and test it there, then commit it on `{branch}` (several commits are fine).
+3. Write `{task_dir}/PR.md`, the pull request's description, which dex also posts to the issue:
+   - `## Summary`: what changed and why, in a few sentences.
+   - `## Findings`: what you saw, measured or reproduced before changing anything.
+   - `## Reasoning`: why this approach, and what you considered and set aside.
+   - `## Changes`: one line per file you changed, `path` — what changed in it.
+   - `## Testing`: what you ran and what it printed.
+4. Leave the worktree and the branch in place, and write report.md as usual. dex then pushes
+   `{branch}`, opens the pull request against `main`, posts PR.md to {ship["identifier"]}, and
+   merges the branch into the checkout's local `develop` (in dex's repository that reloads dex).
+
+If the change turns out not to be needed, say why in PR.md and commit nothing."""
 
 
 def skills_listing(skills: list[tuple[str, str, str, bool]]) -> tuple[str, str | None]:

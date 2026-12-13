@@ -71,6 +71,9 @@ class TaskManager:
 
         self.graph = Dependencies(self)
         self.todos = Todos(self)
+        from .linear import LinearSync  # noqa: PLC0415 -- only the manager starts it
+
+        self.linear = LinearSync(self)
         #: Posts a message into a thread (the API's publish_message), set by the API.
         self.post: Callable[..., Awaitable[None]] | None = None
         #: Only the tasks this process is running: their cancel handles and the
@@ -168,6 +171,7 @@ class TaskManager:
         # Blocked tasks go back in the queue when what they wait for is done.
         self.graph.start()
         self.todos.start()
+        self.linear.start()
         log.info(
             "started %d task workers and %d chat workers as %s "
             "(limits %d and %d, adjustable from the UI); "
@@ -187,6 +191,7 @@ class TaskManager:
         # polling the database. So the supervisor goes first, and `_stopping`
         # closes the window where it is already inside `_scale()`.
         self._stopping = True
+        await self.linear.stop()
         await self.todos.stop()
         await self.graph.stop()
         for extra in (self._supervisor, self._sweeper):
