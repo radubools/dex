@@ -3,7 +3,7 @@ the repository's local `develop` (design/32_linear.md).
 
 The run (a power task, told so by prompts.power_prompt) leaves its work
 committed on `dex/<issue>` in a worktree cut from `origin/main`, and the pull
-request's text in `PR.md` in its directory. Then, in this order:
+request's text in `report.md` in its directory. Then, in this order:
 
 1. the branch is pushed (over HTTPS with `gh`'s credentials: dex-api's
    environment has no SSH agent) and a pull request opened against `main`, or
@@ -76,8 +76,7 @@ async def keep_changelog_out(repo: Path, branch: str) -> bool:
     """Take an edit to CHANGELOG.md off `branch`, in a commit of its own.
 
     Every branch that adds to the changelog conflicts with every other one; the
-    entry travels in PR.md instead, and upstream.py writes it on `main` once the
-    pull request lands. True when there was one to take off.
+    Linear issue is the change's record. True when there was one to take off.
     """
     _, base = await git(repo, "merge-base", f"origin/{BASE}", branch)
     code, _ = await git(repo, "diff", "--quiet", base.strip(), branch, "--", CHANGELOG)
@@ -123,28 +122,16 @@ def _worktree_of(porcelain: str, branch: str) -> Path | None:
     return None
 
 
-def changelog_entry(text: str) -> str:
-    """PR.md's `## Changelog` section, as CHANGELOG.md lines: its first line a
-    `- ` bullet, the rest (the `Files:` line) indented under it."""
-    m = re.search(r"^##\s*Changelog\s*$(.*?)(?=^##\s|\Z)", text, flags=re.M | re.S | re.I)
-    if not m:
-        return ""
-    lines = [line.strip() for line in m.group(1).strip().splitlines() if line.strip()]
-    if not lines:
-        return ""
-    first = lines[0] if lines[0].startswith("- ") else f"- {lines[0].lstrip('-* ').strip()}"
-    return "\n".join([first, *(f"  {line.lstrip('-* ').strip()}" for line in lines[1:])])
-
-
 def pr_text(task: Task, directory: Path) -> str:
-    for name in ("PR.md", "report.md"):
+    # report.md is the pull request's text; PR.md, from runs before 2026-12-13.
+    for name in ("report.md", "PR.md"):
         try:
             text = (directory / name).read_text(encoding="utf-8").strip()
         except OSError:
             continue
         if text:
             return text
-    return (task.error or "").strip() or "The run left no PR.md or report.md."
+    return (task.error or "").strip() or "The run left no report.md."
 
 
 async def ship(sync: LinearSync, task: Task, row: Row) -> None:
