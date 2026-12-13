@@ -16,8 +16,9 @@ request's text in `PR.md` in its directory. Then, in this order:
 
 A run that changed nothing, or a project with no repository, ships its report
 as the comment and goes to Done with no pull request. A run that answered
-a question asked on the issue (`ANSWER.md`) posts the answer as a reply to that question, in
-place of that comment, or beside the pull request when it changed code too.
+a question asked on the issue (`ANSWER.md`) and changed nothing posts the answer as a reply
+to that question, in place of that comment, and the issue waits In Review; beside a pull
+request (a change was made too), the answer is posted and the issue goes to Done.
 """
 
 from __future__ import annotations
@@ -112,9 +113,11 @@ async def _ship(sync: LinearSync, client: Client, task: Task, row: Row) -> None:
             if ahead.strip() in ("", "0"):
                 reason = f"`{branch}` has no commits beyond `{BASE}`"
     if reason:
-        if not await _answer(client, task, row, directory):
+        answered = await _answer(client, task, row, directory)
+        if not answered:
             await comment(client, row.issue_id, f"dex finished this, with no pull request: {reason}.\n\n{text}")
-        state.update(done=True, pr=None)
+        # Answers and no change: In Review, until the operator says go (Todo).
+        state.update(done=True, pr=None, review=answered)
         await sync.store.update(task.id, ship=state)
         return
 
