@@ -475,11 +475,14 @@ bringing a change in: **do not merge into any checkout, and do not push.** dex d
    (if `{branch}` exists already, from an earlier attempt: `git -C {repo} worktree add ~/.dex-power/{slug} {branch}`,
    then `git merge origin/main` in it, since that attempt's pull request may have been merged already).
 2. Make the change and test it there, then commit it on `{branch}` (several commits are fine).
-   **Do not edit `CHANGELOG.md`**, whatever the repository's AGENTS.md says: every branch adding
-   to it conflicts with every other, and the Linear issue is this change's record. An edit left
-   on the branch is taken off before the push.
-3. Write `{task_dir}/report.md` with these sections. It is the pull request's description, and
-   dex posts it to the issue (write no PR.md):
+   **Do not edit `CHANGELOG.md`** or any other file the whole repository shares as a running
+   log, whatever its AGENTS.md says: every branch adding to one conflicts with every other, and
+   the Linear issue is this change's record. An edit to `CHANGELOG.md` left on the branch is
+   taken off before the push. Do update the `design/` docs when the change is an important
+   architectural change or fix: they describe how the code works, and should keep doing so.
+3. Write `{task_dir}/report.md` with these sections, this change's own record. dex puts it in
+   the pull request's description, under the issue's TL;DR and description from SPEC.md, and
+   posts it to the issue (write no PR.md):
    - `## Summary`: what changed and why, in a few sentences.
    - `## Findings`: what you saw, measured or reproduced before changing anything.
    - `## Reasoning`: why this approach, and what you considered and set aside.

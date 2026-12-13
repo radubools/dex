@@ -990,3 +990,27 @@ async def test_a_real_conflict_starts_one_follow_up_to_resolve_it(setup, config,
     text = linear.followup_text(task, await row(sync, idea), {"comments": [], "description": ""}, "", None, set(),
                                 True, task.options["follow_up_request"])
     assert "dex started this attempt itself" in text and "conflicts in `a.txt`" in text
+
+
+def test_a_pull_request_carries_the_issue_and_the_report(tmp_path):
+    task = Task(problem="", id="abc123", title="Add b", slug="todo-add-b", project="dex")
+    r = linear.Row("t1", "i1", "DEX-1", "https://linear.app/x/issue/DEX-1", "dex", None, None, 0, None, 0, {})
+    (tmp_path / "SPEC.md").write_text("**TL;DR:** b is missing.\n\n**Severity:** low.\n\nDetails." + linear.footer(task))
+    body = ship.pr_body(task, r, tmp_path, "## Summary\nAdds b.")
+    assert body.startswith("# The issue\n\n**TL;DR:** b is missing.")
+    assert "Details.\n\n# What was done\n\n## Summary\nAdds b." in body and "Mirrored from dex" not in body
+    assert "Linear: [DEX-1](https://linear.app/x/issue/DEX-1)" in body
+
+
+async def test_an_open_pull_requests_text_is_rewritten_when_it_ships_again(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin2"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(f'#!/bin/sh\nif [ "$2" = list ]; then echo https://github.com/o/r/pull/9; exit 0; fi\n'
+                  f'if [ "$2" = edit ]; then cp "$5" {tmp_path}/edited.md; fi\n')
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    task = Task(problem="", id="abc123", title="Add b", slug="todo-add-b", project="dex")
+    r = linear.Row("t1", "i1", "DEX-1", "u", "dex", None, None, 0, None, 0, {})
+    assert await ship._pull_request(tmp_path, task, r, "dex/dex-1", "new text") == "https://github.com/o/r/pull/9"
+    assert (tmp_path / "edited.md").read_text() == "new text"

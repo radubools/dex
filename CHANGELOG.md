@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-13
 
+- A pull request's text is the issue's SPEC.md (its TL;DR and description) followed by the run's report.md (`ship.pr_body`), and an open pull request's text is rewritten each time its branch ships (`gh pr edit`), so a follow-up's report reaches it. The power brief (and AGENTS.md) now say a branch edits no running log the repository shares (`CHANGELOG.md`), and does update `design/` for an important architectural change or fix.
+  Files: `src/dex/ship.py`, `src/dex/prompts.py`, `AGENTS.md`, `tests/test_linear.py`, `design/32_linear.md`
+
 - Open pull requests are kept up to date with `main`, and shipping runs write no PR.md. `upstream.py` now also merges `origin/main` into each open `dex/<issue>` branch whose task isn't running and pushes it (never forced); a conflict only in `CHANGELOG.md` takes main's copy, any other starts an approved follow-up attempt with dex's own request to resolve it (`LinearSync._follow_up(request=…, ship=…)`, the `follow_up_request` task option, shown in FOLLOWUP.md), once per `main` (`ship.conflict_main`); a pull request squashed or closed on GitHub is no longer followed. The power brief asks for `report.md` with the Summary/Findings/Reasoning/Changes/Testing sections in place of PR.md: it is the pull request's text and the Linear comment (`ship.pr_text` still reads an old PR.md). dex no longer writes changelog entries for pull requests (the Linear issue is the record); branches are still kept out of `CHANGELOG.md`.
   Files: `src/dex/upstream.py`, `src/dex/linear.py`, `src/dex/ship.py`, `src/dex/prompts.py`, `tests/test_linear.py`, `design/32_linear.md`, `design/00_overview.md`, `AGENTS.md`
 
