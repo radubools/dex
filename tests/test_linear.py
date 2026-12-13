@@ -12,7 +12,7 @@ import pytest
 
 from dex import linear, ship
 from dex.bus import EventBus
-from dex.linear import (from_dex, BACKLOG, CANCELED, DONE, IN_PROGRESS, TODO, LinearStore, LinearSync, Mapping,
+from dex.linear import (from_dex, linear_context, reply_target, BACKLOG, CANCELED, DONE, IN_PROGRESS, TODO, LinearStore, LinearSync, Mapping,
                         desired_state, strip_footer)
 from dex.models import Task, TaskState
 from dex.prompts import power_prompt
@@ -238,15 +238,17 @@ async def test_todo_after_done_runs_a_follow_up_on_the_new_comment(setup, config
     (idea,) = await propose(m, "Add tiles")
     await m.todos.decide(idea.id, "approved")
     await sync.sync()
+    (issue_id,) = fake.issues
     directory = idea.output_dir(config.assets_dir, config.default_project)
+    fake.thread.append((issue_id, "Old remark", "2025-12-01T00:00:00.000Z", "Radu"))
+    # The first run is shown the comment, so it is not news to the follow-up.
+    assert await linear_context(m.tasks, await m.tasks.get(idea.id), directory, sync.client())
     (directory / "PR.md").write_text("## Summary\nAdded tiles.\n")
-    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=1765584000.0)  # 2025-12-13
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=1765584000.0)
     await sync.store.update(idea.id, ship={"done": True, "pr": "https://github.com/o/r/pull/1"})
     await sync.sync()
-    (issue_id,) = fake.issues
     assert fake.issues[issue_id]["stateId"] == STATES[DONE]
     fake.thread += [(issue_id, "**Pull request:** https://github.com/o/r/pull/1", "2026-01-01T00:00:00.000Z", "Radu"),
-                    (issue_id, "Old remark", "2025-12-01T00:00:00.000Z", "Radu"),
                     (issue_id, "Make the tiles blue too", "2026-12-13T09:00:00.000Z", "Radu")]
     fake.move(issue_id, TODO)
     await sync.sync()
@@ -257,19 +259,50 @@ async def test_todo_after_done_runs_a_follow_up_on_the_new_comment(setup, config
     assert (await row(sync, idea)).ship == {}  # it ships again when it finishes
     assert not (directory / "PR.md").exists()
     assert (directory / "previous" / "attempt-1" / "PR.md").read_text().startswith("## Summary")
-    text = (directory / "FOLLOWUP.md").read_text()
-    assert "### Radu · 2026-12-13T09:00:00.000Z · NEW\n\nMake the tiles blue too" in text
-    assert "### Radu · 2025-12-01T00:00:00.000Z\n" in text  # before the last attempt ended: not new
-    assert "### dex · 2026-01-01" in text  # dex's own comment is not a request
     assert any("dex is running a follow-up, attempt 2" in body for _, body in fake.comments)
     assert fake.issues[issue_id]["stateId"] == STATES[TODO]
-    # The run is told to read it, this attempt only.
-    from dex.linear import follow_up_brief
+
+    # The run, as it starts, reads the issue.
+    path = await linear_context(m.tasks, fresh, directory, sync.client())
+    text = path.read_text()
+    assert text.startswith("# Follow-up: attempt 2")
+    assert "### Radu · 2026-12-13T09:00:00.000Z · NEW\n\nMake the tiles blue too" in text
+    assert "### Radu · 2025-12-01T00:00:00.000Z\n" in text  # the first run saw it: not new
+    assert "### dex · 2026-01-01" in text  # dex's own comment is not a request
+    assert "previous/attempt-1" in text
     from dex.prompts import power_prompt
-    assert follow_up_brief(fresh, directory) == directory / "FOLLOWUP.md"
-    assert "FOLLOWUP.md" in power_prompt("Do it.", directory, config.workspace, follow_up=directory / "FOLLOWUP.md")
-    await m.tasks.set_state(idea.id, TaskState.TODO, attempt=3)
-    assert follow_up_brief(await m.tasks.get(idea.id), directory) is None
+    assert "FOLLOWUP.md" in power_prompt("Do it.", directory, config.workspace, follow_up=path)
+
+
+async def test_a_question_asked_before_the_first_run_is_answered_by_it(setup, config):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Narrow the allowlist")
+    await sync.sync()
+    (issue_id,) = fake.issues
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    assert await linear_context(m.tasks, await m.tasks.get(idea.id), directory, sync.client()) is None
+    fake.thread.append((issue_id, "Will these still be auto-approved?", "2026-12-13T18:54:55.000Z", "Radu"))
+    question = f"c-{len(fake.thread) - 1}"
+    await m.todos.decide(idea.id, "approved")  # in dex: Linear never shows Todo
+    task = await m.tasks.get(idea.id)
+    path = await linear_context(m.tasks, task, directory, sync.client())
+    text = path.read_text()
+    assert text.startswith("# Comments on DEX-1")
+    assert "· NEW\n\nWill these still be auto-approved?" in text
+    assert "ANSWER.md" in text
+    task = await m.tasks.get(idea.id)
+    assert reply_target(task) == question
+    # Shown once: the next run is not told again.
+    assert await linear_context(m.tasks, task, directory, sync.client()) is None and not path.exists()
+
+    (directory / "ANSWER.md").write_text("Yes: they ask, unless auto-approve is on.")
+    (directory / "PR.md").write_text("## Summary\nRemoved find, sed, awk.\n")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    assert ((issue_id, "**dex's answer:**\n\nYes: they ask, unless auto-approve is on."), question) in \
+        list(zip(fake.comments, fake.replies))
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[DONE]
 
 
 async def test_todo_while_a_finished_run_still_ships_is_left_alone(setup):
@@ -568,8 +601,8 @@ async def test_a_follow_up_that_answers_a_question_replies_to_it_and_is_done(set
     fake.move(issue_id, TODO)
     await sync.sync()
     fresh = await m.tasks.get(idea.id)
-    assert fresh.options["follow_up_comment"] == question
-    assert "ANSWER.md" in (directory / "FOLLOWUP.md").read_text()
+    assert "ANSWER.md" in (await linear_context(m.tasks, fresh, directory, sync.client())).read_text()
+    assert reply_target(await m.tasks.get(idea.id)) == question
 
     # The run investigates and answers; it changes nothing.
     (directory / "ANSWER.md").write_text("They are grey until the story is installed.")

@@ -47,22 +47,24 @@ Linear to dex (polled every 30 s; dex has no public URL for webhooks):
 
 - **Todo** approves the idea. After a run ended (Done, failed or stopped), it
   starts a follow-up attempt, approved, which runs as soon as nothing else is
-  running. dex reads the issue's description and comments into `FOLLOWUP.md`
-  in the idea's directory: comments made since the last attempt ended are
-  marked NEW, dex's own comments are named as dex's, and the description is
-  set beside the SPEC.md the last attempt had when they differ. The run's brief
-  points it there to find the request; that request comes first where it
-  differs from the original. The last attempt's PR.md and report.md move to
+  running. The last attempt's PR.md, report.md and ANSWER.md move to
   `previous/attempt-<n>/`, the issue's shipping record is cleared so it ships
   again (same branch, a new pull request if the old one was merged), and dex
-  comments that it picked the issue up. The request may be only a question:
-  the run then investigates and writes the answer to `ANSWER.md`, changing
-  nothing, and dex posts it as a reply in the thread of the newest comment the
-  operator made since the last attempt ("**dex's answer:**", in place of the
-  no-pull-request report), then moves the issue to Done. A question that comes
-  with a change gets both: the pull request, and the answer as a reply.
-  A finished run that has not shipped
+  comments that it picked the issue up. A finished run that has not shipped
   yet is left alone: move it to Todo once it is Done.
+- **Comments reach every run.** As a mirrored idea's run starts
+  (`linear_context`), dex reads the issue's description and comments. When
+  some comment of the operator's has not been shown to any run of the idea
+  (`linear_issues.seen_comments`), or the run is a follow-up, it writes
+  `FOLLOWUP.md` in the idea's directory, those comments marked NEW, dex's own
+  named as dex's, the description set beside SPEC.md when they differ, and
+  the brief tells the run to read it first. So a question asked while the
+  idea sat in Backlog is seen by its first run, however it was approved. A
+  comment may be only a question: the run investigates and writes the answer
+  to `ANSWER.md`, and dex posts it as a reply in the thread of the newest new
+  comment ("**dex's answer:**", `reply_to` = attempt and comment), in place of
+  the no-pull-request report when nothing changed, beside the pull request
+  when something did. The issue then goes to Done.
 - **Backlog** takes approval back.
 - **Canceled** or **Duplicate** rejects it, and stops a run under way.
 - An issue made in Linear, in a mapped project, in Backlog or Todo, becomes an

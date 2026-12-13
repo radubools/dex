@@ -15,8 +15,8 @@ request's text in `PR.md` in its directory. Then, in this order:
    so a reload cannot cut it short; `settle_merges` reads its outcome after.
 
 A run that changed nothing, or a project with no repository, ships its report
-as the comment and goes to Done with no pull request. A follow-up that answered
-a question (`ANSWER.md`) posts the answer as a reply to that question, in
+as the comment and goes to Done with no pull request. A run that answered
+a question asked on the issue (`ANSWER.md`) posts the answer as a reply to that question, in
 place of that comment, or beside the pull request when it changed code too.
 """
 
@@ -29,7 +29,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .linear import ANSWERED, Client, Row, answer_text, branch_name, comment
+from .linear import ANSWERED, Client, Row, answer_text, branch_name, comment, reply_target
 
 if TYPE_CHECKING:
     from .linear import LinearSync
@@ -143,10 +143,7 @@ async def _answer(client: Client, task: Task, row: Row, directory: Path) -> bool
     answer = answer_text(directory)
     if not answer:
         return False
-    options = task.options or {}
-    follow_up = str(options.get("follow_up")) == str(task.attempt)
-    reply_to = options.get("follow_up_comment") if follow_up else None
-    await comment(client, row.issue_id, f"{ANSWERED}\n\n{answer}", reply_to=reply_to)
+    await comment(client, row.issue_id, f"{ANSWERED}\n\n{answer}", reply_to=reply_target(task))
     return True
 
 
