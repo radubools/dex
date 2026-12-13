@@ -1,0 +1,62 @@
+## `qa`
+
+dex's end-to-end QA: flows that drive a real dex server, each recorded as a result.
+
+- `PSQL_DIR` — constant
+- `PORTS` — constant
+- `FORBIDDEN_DBS` — constant
+- `FORBIDDEN_PORTS` — constant
+- `dex_root() -> Path` — The dex checkout whose server the flows run: DEX_QA_ROOT, else the one this Python
+- `dex_python() -> str` — 
+- `commit() -> str` — 
+- `free_port(preferred: int | None=None) -> int` — A port in 4400-4499 nothing listens on (never 4317/4318).
+- `psql(sql: str, db: str='postgres') -> None` — 
+- `fresh_database(name: str) -> str` — Drop and create `name` (a QA database: never dex's own).
+- `web_dist() -> Path` — dex's web app, built once per source state into a cache, for the browser group.
+- `node_modules() -> Path` — dex's node_modules: the checkout's own, else (a git worktree has none) the main checkout's.
+- `claude_token() -> str` — The operator's Claude credential, from where dex-api takes it (scripts/run_api.py):
+- `class Server` — One QA dex: started by `start`, stopped (by its own PID) by `stop`.
+- `TERMINAL` — constant
+- `class Dex` — A thin client for the flows: JSON in and out, every error an AssertionError.
+- `script(*steps: dict) -> str` — A brief the fake agent performs step by step (dex-fake block).
+- `check(cond: Any, message: str) -> None` — 
+- `class Flow` — 
+- `TAGS` — constant
+- `flow(group: str, title: str) -> Callable` — 
+- `health_and_settings(d: Dex) -> str` — 
+- `projects_and_threads(d: Dex) -> str` — 
+- `chat_plan_confirm(d: Dex) -> str` — 
+- `question_and_answer(d: Dex) -> str` — 
+- `state_writes_in_order(d: Dex) -> str` — A run that asks at once changes state twice within milliseconds (running, then
+- `approvals(d: Dex) -> str` — 
+- `note_to_running_task(d: Dex) -> str` — 
+- `cancel_resume_rerun(d: Dex) -> str` — 
+- `event_log(d: Dex) -> str` — 
+- `subtasks_block_and_wake(d: Dex) -> str` — 
+- `failed_subtask(d: Dex) -> str` — 
+- `subtree_pause_resume(d: Dex) -> str` — 
+- `prioritize(d: Dex) -> str` — 
+- `concurrency_ceiling(d: Dex) -> str` — 
+- `restart_mid_run(d: Dex) -> str` — 
+- `packages(d: Dex) -> str` — 
+- `live_stream(d: Dex) -> str` — 
+- `MODEL_MAX_TURNS` — constant
+- `model_flow(title: str) -> Callable` — 
+- `spent(d: Dex, t: dict) -> str` — What a run cost: tokens in/out (cached reads apart) and dollars.
+- `trace(d: Dex, task_id: str) -> str` — What a real run did, for a failure's comment: its tools and the last thing it said.
+- `finished(d: Dex, task_id: str, timeout: float=240) -> dict` — 
+- `file_text(d: Dex, slug: str, name: str) -> str` — 
+- `model_tool_write(d: Dex, model: str) -> str` — 
+- `model_question(d: Dex, model: str) -> str` — 
+- `run_models(d: Dex, models: list[str], only: set[str] | None) -> list[dict]` — Every model flow on every model: results `<flow>[<model>]`.
+- `BROWSER_FLOWS` — constant
+- `run_browser(d: Dex, only: set[str] | None=None) -> list[dict]` — Run qa_browser.mjs against this server; one result per browser flow.
+- `GROUPS` — constant
+- `settle(d: Dex) -> None` — Between flows: stop whatever a flow left unfinished and restore the defaults, so
+- `run_group(group: str, only: set[str] | None=None, models: list[str] | None=None) -> dict` — Start a QA dex for `group`, run its flows (those in `only`, if given), stop it.
+- `all_flows() -> list[Flow]` — Every flow, browser ones included (models flows once, without a model).
+- `failed_ids(paths: list[Path]) -> set[str]` — The flows that failed in earlier results (group files, directories, or a report).
+- `select(groups: list[str], only: list[str] | None, tags: list[str] | None, failed: list[Path] | None) -> tuple[list[str], set[str] | None, list[str]]` — Which groups to start and which flows to run in them, and models named by failed ids.
+- `report(paths: list[Path]) -> dict` — Aggregate group files (or directories of them) into one result list with the pass rate.
+- `markdown(rep: dict) -> str` — 
+- `main(argv: list[str] | None=None) -> int` — 
