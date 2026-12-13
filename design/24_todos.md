@@ -131,7 +131,11 @@ many tests unable to run). A feature improvement has nothing wrong to count, so 
 `severity:🟢 incremental`, with no sample. Older proposals have none: a
 level is measured, so it can't be worked out afterwards, but a run briefed to reassess
 them (`enqueue_task.py --ideation`) can propose replacements with `replaces`, which
-rejects the old ones. Each has a directory in
+rejects the old ones. It refuses one without `tldr` as well: two or three plain
+sentences, what is wrong or missing and what the change does, which dex writes as
+`**TL;DR:**`, the first paragraph of `SPEC.md`, above the estimate and severity
+(ideas proposed before 2026-12-13 got theirs from `scripts/backfill_spec_tldr.py`,
+written by a local model). Each has a directory in
 `ideas/<project>/`, not in the project's assets. Approve and Reject are offered on
 the task and beside the spec until the todo starts, and either can be undone.
 

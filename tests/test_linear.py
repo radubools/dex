@@ -175,7 +175,7 @@ async def setup(config, db, monkeypatch):
 
 async def propose(m, *titles, severity="high"):
     ideation = await m.submit("look", title="Ideation", scope="ideation", options={"todo": True})
-    return await m.todos.add(ideation, [{"title": t, "spec": f"Do {t}.", "code_lines": 40, "asset_lines": 0,
+    return await m.todos.add(ideation, [{"title": t, "spec": f"Do {t}.", "tldr": "In short.", "code_lines": 40, "asset_lines": 0,
                                          "severity": severity, "sampled": "1 of 8"} for t in titles])
 
 
@@ -194,7 +194,7 @@ async def test_an_idea_becomes_a_backlog_issue_with_priority_sizes_and_project(s
     assert (await row(sync, idea)).project == "dex"
     names = {fake.labels[lid]["name"] for lid in issue["labelIds"]}
     assert names == {config.default_project, "code ≤100", "assets ≤1"}
-    assert issue["description"].startswith("**Estimated change:** up to 40 lines of code")
+    assert issue["description"].startswith("**TL;DR:** In short.\n\n**Estimated change:** up to 40 lines of code")
     assert strip_footer(issue["description"])[1] == idea.id
     manifest = json.loads((idea.output_dir(config.assets_dir, config.default_project) / "manifest.json").read_text())
     assert "linear:DEX-1" in manifest["tags"]

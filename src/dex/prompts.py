@@ -399,7 +399,8 @@ so that runs cover different ground.
    a better explanation, a clearer screen, a missing case, a test nobody has written all count. \
    Only if it would repeat an open todo, go and look at something else first. They wait for the \
    operator, and you don't wait for them.
-   Give each its size and its severity. If it is a feature improvement with nothing wrong to \
+   Give each a `tldr`: two or three plain sentences, what is wrong or missing and what the \
+   change does, which opens its SPEC.md for the operator to read first. Give each its size and its severity. If it is a feature improvement with nothing wrong to \
    count, its severity is `incremental` and it needs no sample. Otherwise measure severity before \
    proposing: take a random sample \
    of what is like the thing you found, about 5 to 20 similar assets or tests (`sort -R | head`), \
