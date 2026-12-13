@@ -44,7 +44,8 @@ class FakeLinear:
             return self.ok({"teams": {"nodes": [{"id": "team-1", "states": {"nodes": [
                 {"id": sid, "name": name, "type": linear.STATE_TYPES[name]} for name, sid in STATES.items()]}}]}})
         if "projects(first" in q:
-            return self.ok({"projects": {"nodes": [{"id": "p-dex", "name": "dex"}, {"id": "p-games", "name": "games"}]}})
+            return self.ok({"projects": {"nodes": [{"id": "p-dex", "name": "dex"}, {"id": "p-games", "name": "games"},
+                                                              {"id": "p-ml", "name": "ml-workshop"}]}})
         if "labels(first" in q:
             return self.ok({"team": {"labels": {"nodes": [
                 {"id": lid, "name": lab["name"],
@@ -63,6 +64,10 @@ class FakeLinear:
                 self.issues[issue["id"]] = issue
                 made.append({k: issue[k] for k in ("id", "identifier", "url")})
             return self.ok({"issueBatchCreate": {"issues": made}})
+        if "issueBatchUpdate" in q:
+            for issue_id in v["ids"]:
+                self.issues[issue_id].update(v["input"], updatedAt=self.tick())
+            return self.ok({"issueBatchUpdate": {"success": True}})
         if "issueUpdate" in q:
             self.issues[v["id"]].update(v["input"], updatedAt=self.tick())
             return self.ok({"issueUpdate": {"success": True}})
@@ -80,7 +85,7 @@ class FakeLinear:
 
     def node(self, issue: dict) -> dict:
         state = next(name for name, sid in STATES.items() if sid == issue["stateId"])
-        project = {"p-dex": "dex", "p-games": "games"}.get(issue.get("projectId") or "")
+        project = {"p-dex": "dex", "p-games": "games", "p-ml": "ml-workshop"}.get(issue.get("projectId") or "")
         labels = [{"name": self.labels[lid]["name"],
                    "parent": {"name": self.labels[self.labels[lid]["parentId"]]["name"]} if self.labels[lid].get("parentId") else None}
                   for lid in issue.get("labelIds") or [] if lid in self.labels]
@@ -358,8 +363,8 @@ def test_an_idea_about_dex_goes_to_dex_whatever_project_proposed_it():
     t = Task(problem="p", title="t", slug="t", scope="power")
     t.project = "ml"
     assert linear.linear_project_for(t, "Change `src/dex/runner.py` so the queue ...", mapping) == "dex"
-    assert linear.linear_project_for(t, "Fix `engine/stage.js` in ~/games", mapping) == "games"
-    assert linear.linear_project_for(t, "`~/dex/assets/romans` has no readings; `~/dex/assets/ml` has", mapping) == "games"
+    assert linear.linear_project_for(t, "Fix `engine/stage.js` in ~/games", mapping) == "ml-workshop"
+    assert linear.linear_project_for(t, "`~/dex/assets/romans` has no readings; `~/dex/assets/ml` has", mapping) == "ml-workshop"
     t.project = "power"
     assert linear.linear_project_for(t, "anything", mapping) == "dex"
     t.project = "yoga"
@@ -391,3 +396,32 @@ async def test_the_ideas_view_gets_each_ideas_issue(setup):
     issues = await LinearStore(m.tasks.db).issues_for([a.id, b.id, "nope"])
     assert set(issues) == {a.id, b.id}
     assert issues[a.id]["identifier"].startswith("DEX-") and issues[a.id]["url"].startswith("https://linear.app/")
+
+
+def test_each_game_has_its_own_linear_project_and_ships_to_games():
+    mapping = Mapping()
+    assert {mapping.projects[p] for p in ("ml", "romans", "chinese", "games")} == {
+        "ml-workshop", "romans", "chinese", "many-builders"}
+    for project in ("ml-workshop", "romans", "chinese", "many-builders"):
+        assert mapping.repo(project).name == "games"
+        assert mapping.projects[mapping.homes[project]] == project
+
+
+async def test_issues_move_to_the_project_their_dex_project_maps_to(setup):
+    m, sync, fake = setup
+    a, b = await propose(m, "Stays put", "About dex")
+    sync.mapping.projects = {a.project: "games"}
+    await sync.sync()
+    store = LinearStore(m.tasks.db)
+    await store.update(b.id, project="dex")  # routed to dex for its spec
+    sync.mapping.projects = {a.project: "ml-workshop"}
+    assert await sync.move_projects(dry_run=True) == [((await store.get(a.id)).identifier, "games", "ml-workshop")]
+    assert (await store.get(a.id)).project == "games"
+    moved = await sync.move_projects()
+    assert [t for _, _, t in moved] == ["ml-workshop"]
+    row = await store.get(a.id)
+    assert row.project == "ml-workshop" and fake.issues[row.issue_id]["projectId"] == "p-ml"
+    assert (await store.get(b.id)).project == "dex"
+    assert await sync.move_projects() == []  # nothing left to move
+    back = await sync.move_projects(to="games")  # the undo
+    assert back and (await store.get(a.id)).project == "games"

@@ -9,7 +9,10 @@ before anyone reviews it.
 | dex project | Linear project | Repository |
 |---|---|---|
 | power | dex | `~/dex` |
-| ml, romans, chinese, games | games | `~/games` |
+| ml | ml-workshop | `~/games` |
+| romans | romans | `~/games` |
+| chinese | chinese | `~/games` |
+| games (Many Builders) | many-builders | `~/games` |
 | investments | investments | none |
 | interviews | interviews | none |
 
@@ -20,6 +23,10 @@ Linear's dex project and ships to `~/dex`, whatever project proposed it
 (`linear_issues.project`). `~/.dex/linear.json` can override the team key
 (`DEX`), the project map, the home project for issues made in Linear, and
 the repositories.
+
+Until 2026-12-13 the four games shared one Linear project, "games";
+`scripts/backfill_linear_projects.py` moved their issues to their own
+(`LinearSync.move_projects`; `--undo` moves them back).
 
 Ideas whose SPEC.md is gone (about 2,800 ml and power ideas from before
 `ideas/` moved, 2026-10-30 to 11-27; only titles survive) are not mirrored.
