@@ -28,6 +28,8 @@ class FakeLinear:
         self.labels: dict[str, dict] = {}
         self.issues: dict[str, dict] = {}
         self.comments: list[tuple[str, str]] = []
+        #: Every comment on an issue, as `issue(id:)` returns them: (issue, body, createdAt, author).
+        self.thread: list[tuple[str, str, str, str]] = []
         self.links: list[tuple[str, str]] = []
         self.limit_links: int | None = None
         self.clock = 0
@@ -72,8 +74,14 @@ class FakeLinear:
         if "issueUpdate" in q:
             self.issues[v["id"]].update(v["input"], updatedAt=self.tick())
             return self.ok({"issueUpdate": {"success": True}})
+        if "issue(id:" in q:
+            issue = self.issues[v["id"]]
+            return self.ok({"issue": {"description": issue.get("description") or "", "comments": {"nodes": [
+                {"body": body, "createdAt": at, "user": {"name": who}}
+                for iid, body, at, who in self.thread if iid == v["id"]]}}})
         if "commentCreate" in q:
             self.comments.append((v["input"]["issueId"], v["input"]["body"]))
+            self.thread.append((v["input"]["issueId"], v["input"]["body"], "2026-12-13T00:00:00.000Z", "Radu"))
             return self.ok({"commentCreate": {"success": True}})
         if "attachmentLinkURL" in q:
             if self.limit_links is not None and len(self.links) >= self.limit_links:
@@ -219,6 +227,59 @@ async def test_todo_after_a_failed_run_runs_it_again(setup):
     await sync.sync()
     fresh = await m.tasks.get(idea.id)
     assert fresh.state is TaskState.TODO and fresh.attempt == 2 and fresh.approval == "approved"
+    assert fresh.options["follow_up"] == "2"
+
+
+async def test_todo_after_done_runs_a_follow_up_on_the_new_comment(setup, config):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Add tiles")
+    await m.todos.decide(idea.id, "approved")
+    await sync.sync()
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    (directory / "PR.md").write_text("## Summary\nAdded tiles.\n")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=1765584000.0)  # 2025-12-13
+    await sync.store.update(idea.id, ship={"done": True, "pr": "https://github.com/o/r/pull/1"})
+    await sync.sync()
+    (issue_id,) = fake.issues
+    assert fake.issues[issue_id]["stateId"] == STATES[DONE]
+    fake.thread += [(issue_id, "**Pull request:** https://github.com/o/r/pull/1", "2026-01-01T00:00:00.000Z", "Radu"),
+                    (issue_id, "Old remark", "2025-12-01T00:00:00.000Z", "Radu"),
+                    (issue_id, "Make the tiles blue too", "2026-12-13T09:00:00.000Z", "Radu")]
+    fake.move(issue_id, TODO)
+    await sync.sync()
+
+    fresh = await m.tasks.get(idea.id)
+    assert fresh.state is TaskState.TODO and fresh.attempt == 2 and fresh.approval == "approved"
+    assert fresh.options["follow_up"] == "2"
+    assert (await row(sync, idea)).ship == {}  # it ships again when it finishes
+    assert not (directory / "PR.md").exists()
+    assert (directory / "previous" / "attempt-1" / "PR.md").read_text().startswith("## Summary")
+    text = (directory / "FOLLOWUP.md").read_text()
+    assert "### Radu · 2026-12-13T09:00:00.000Z · NEW\n\nMake the tiles blue too" in text
+    assert "### Radu · 2025-12-01T00:00:00.000Z\n" in text  # before the last attempt ended: not new
+    assert "### dex · 2026-01-01" in text  # dex's own comment is not a request
+    assert any("dex is running a follow-up, attempt 2" in body for _, body in fake.comments)
+    assert fake.issues[issue_id]["stateId"] == STATES[TODO]
+    # The run is told to read it, this attempt only.
+    from dex.linear import follow_up_brief
+    from dex.prompts import power_prompt
+    assert follow_up_brief(fresh, directory) == directory / "FOLLOWUP.md"
+    assert "FOLLOWUP.md" in power_prompt("Do it.", directory, config.workspace, follow_up=directory / "FOLLOWUP.md")
+    await m.tasks.set_state(idea.id, TaskState.TODO, attempt=3)
+    assert follow_up_brief(await m.tasks.get(idea.id), directory) is None
+
+
+async def test_todo_while_a_finished_run_still_ships_is_left_alone(setup):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Ship me")
+    await m.todos.decide(idea.id, "approved")
+    await sync.sync()
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    (issue_id,) = fake.issues
+    fake.move(issue_id, TODO)
+    await sync.sync()
+    fresh = await m.tasks.get(idea.id)
+    assert fresh.state is TaskState.SUCCEEDED and fresh.attempt == 1
 
 
 async def test_an_issue_made_in_linear_becomes_an_idea(setup, config):

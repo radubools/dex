@@ -433,11 +433,14 @@ def ideation_prompt(
     )
 
 
-def power_prompt(problem: str, task_dir: Path, workspace: Path, ship: dict | None = None) -> str:
+def power_prompt(problem: str, task_dir: Path, workspace: Path, ship: dict | None = None,
+                 follow_up: Path | None = None) -> str:
     """A power task's brief: the request, and where things are. No project guide: it makes no package.
 
     An idea mirrored to Linear ships as a pull request (`ship`, from linear.ship_brief),
     which dex opens after the run: the run works on the branch and writes the text.
+    A follow-up attempt (the issue moved back to Todo, linear.follow_up_brief) is
+    pointed at `follow_up`, FOLLOWUP.md, for what is asked now.
     """
     brief = (
         f"{problem}\n\n---\nYour own directory, for your report and notes: `{task_dir}`\n"
@@ -445,6 +448,13 @@ def power_prompt(problem: str, task_dir: Path, workspace: Path, ship: dict | Non
         f"When you are done, write `{task_dir}/report.md`: what changed, where, how you tested "
         "it, what you committed, and anything the requester must do next."
     )
+    if follow_up:
+        brief += (
+            "\n\n## This is a follow-up\n\n"
+            f"An earlier attempt at this has run. Read `{follow_up}` first: it holds the Linear issue's "
+            "description and comments, the new ones marked, and says how to find the request to carry "
+            "out now. That request comes before the original one above where they differ."
+        )
     if not ship:
         return brief
     repo, branch, slug = ship["repo"], ship["branch"], task_dir.name
@@ -459,7 +469,8 @@ bringing a change in: **do not merge into any checkout, and do not push.** dex d
    repository the change belongs in):
    `git -C {repo} fetch origin main`, then
    `git -C {repo} worktree add ~/.dex-power/{slug} -b {branch} origin/main`
-   (if `{branch}` exists already, from an earlier attempt: `git -C {repo} worktree add ~/.dex-power/{slug} {branch}`).
+   (if `{branch}` exists already, from an earlier attempt: `git -C {repo} worktree add ~/.dex-power/{slug} {branch}`,
+   then `git merge origin/main` in it, since that attempt's pull request may have been merged already).
 2. Make the change and test it there, then commit it on `{branch}` (several commits are fine).
 3. Write `{task_dir}/PR.md`, the pull request's description, which dex also posts to the issue:
    - `## Summary`: what changed and why, in a few sentences.

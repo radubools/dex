@@ -6,8 +6,10 @@ Linear project has one issue there, created in Backlog. From then on:
 - dex -> Linear: approve -> Todo, reject -> Canceled, a run under way ->
   In Progress, finished and shipped -> Done, a failed run -> a comment.
 - Linear -> dex: Todo approves the idea, Backlog takes approval back,
-  Canceled (or Duplicate) rejects it and stops a run, Todo after a failed or
-  stopped run starts it again. An issue the operator creates in a mapped
+  Canceled (or Duplicate) rejects it and stops a run, Todo after a run ended
+  (Done, failed or stopped) starts a follow-up attempt, approved: the run
+  reads the issue's description and comments (`FOLLOWUP.md`) for what is
+  asked now. An issue the operator creates in a mapped
   project, in Backlog or Todo, becomes an idea of its own. The issue's
   priority orders the approved ideas waiting to run.
 
@@ -93,6 +95,13 @@ PRIORITY = {"high": 2, "medium": 3, "low": 4, "incremental": 0}
 SIZE_NAMES = ["≤1", "≤10", "≤100", "≤1k", "≤10k", "≤100k", "≤1M"]
 CODE_GROUP, ASSET_GROUP, PROJECT_GROUP = "Code size", "Asset size", "dex project"
 
+#: A run that ended: Todo in Linear starts a follow-up attempt.
+ENDED = (TaskState.SUCCEEDED, TaskState.FAILED, TaskState.CANCELLED)
+FOLLOWUP = "FOLLOWUP.md"
+PICKED_UP = "dex is running a follow-up,"
+#: How the comments dex posts begin (ship.py, push), told apart from the operator's.
+DEX_COMMENTS = ("**Pull request:**", "dex's run failed", "dex finished this", "dex could not ship",
+                "Not merged locally", "Could not merge", PICKED_UP)
 ACTIVE = (TaskState.QUEUED, TaskState.RUNNING, TaskState.AWAITING_INPUT, TaskState.BLOCKED, TaskState.PAUSED)
 #: dex's footer, as written and as Linear gives it back: it rewrites Markdown
 #: it stores (`_a `b` c_` comes back as `*a* `b` *c*`, links in `<>`).
@@ -587,7 +596,7 @@ class LinearSync:
                 if not dry_run:
                     await comment(client, row.issue_id,
                                   f"dex's run failed (attempt {task.attempt}): {(task.error or 'no reason given')[:1500]}"
-                                  "\n\nMove the issue to **Todo** to run it again.")
+                                  "\n\nMove the issue to **Todo** to run it again; a comment first says what to do differently.")
                     await self.store.update(task.id, failed_noted=task.attempt)
         if create_limit is not None:
             to_create = to_create[:create_limit]
@@ -684,12 +693,12 @@ class LinearSync:
                 imported += await self._maybe_import(issue, space)
                 continue
             pulled += 1
-            await self._pulled(issue, row)
+            await self._pulled(client, issue, row)
         newest = max(i["updatedAt"] for i in issues)
         await self.m.settings.set(CURSOR, newest)
         return {"pulled": pulled, "imported": imported}
 
-    async def _pulled(self, issue: dict[str, Any], row: Row) -> None:
+    async def _pulled(self, client: Client, issue: dict[str, Any], row: Row) -> None:
         """One issue that changed in Linear: its state, priority and spec."""
         task = await self.m.tasks.get(row.task_id)
         if task is None:
@@ -700,7 +709,7 @@ class LinearSync:
             fields["priority"] = int(issue["priority"])
         if state and state != row.seen_state:
             fields["seen_state"] = state
-            await self._apply(task, state)
+            await self._apply(task, state, client, row)
         spec, _ = strip_footer(issue.get("description") or "")
         digest = spec_hash(spec)
         if spec and digest != row.spec_hash and task.state is TaskState.TODO and not task.started_at:
@@ -718,7 +727,7 @@ class LinearSync:
             fields["spec_hash"] = digest
         await self.store.update(row.task_id, **fields)
 
-    async def _apply(self, task: Task, state: str) -> None:
+    async def _apply(self, task: Task, state: str, client: Client, row: Row) -> None:
         """What the operator did in Linear, done to the idea in dex."""
         from .deps import Refused  # noqa: PLC0415
         from .todos import APPROVED, PENDING, REJECTED  # noqa: PLC0415
@@ -729,8 +738,13 @@ class LinearSync:
             if state == TODO:
                 if task.state is TaskState.TODO and approval != APPROVED:
                     await todos.decide(task.id, APPROVED, by="Linear")
-                elif task.state in (TaskState.FAILED, TaskState.CANCELLED):
-                    await self._run_again(task)
+                elif task.state in ENDED:
+                    if task.state is TaskState.SUCCEEDED and not row.ship.get("done"):
+                        # Still shipping: the follow-up would race it. Linear shows
+                        # In Progress until it ships; move it to Todo after that.
+                        log.info("%s moved to Todo while it ships: left alone", row.identifier)
+                    else:
+                        await self._follow_up(task, client, row)
             elif state == BACKLOG:
                 if task.state is TaskState.TODO and approval != PENDING:
                     await todos.decide(task.id, PENDING, by="Linear")
@@ -743,12 +757,43 @@ class LinearSync:
         except Refused as exc:
             log.info("Linear's %s for %s could not be applied: %s", state, task.slug, exc)
 
-    async def _run_again(self, task: Task) -> None:
-        """A failed or stopped idea, moved to Todo: a fresh attempt, approved."""
+    async def _follow_up(self, task: Task, client: Client, row: Row) -> None:
+        """An idea whose run ended (Done, failed or stopped), moved to Todo: a
+        follow-up attempt, approved, that runs as soon as the queue lets it.
+
+        What the operator wants now is in the issue: an edited description, or
+        (most often) a comment. The run gets both in `FOLLOWUP.md`, comments
+        since the last attempt marked new, and works out the request itself;
+        the last attempt's PR.md and report.md move to `previous/attempt-<n>/`
+        so a run that writes none cannot ship them again.
+        """
+        thread = await issue_thread(client, row.issue_id)
+        directory = task.output_dir(self.m.config.assets_dir, self.m.config.default_project)
+        attempt = task.attempt + 1
+        previous = directory / "previous" / f"attempt-{task.attempt}"
+        with contextlib.suppress(OSError):
+            directory.mkdir(parents=True, exist_ok=True)
+            for name in ("PR.md", "report.md"):
+                if (directory / name).exists():
+                    previous.mkdir(parents=True, exist_ok=True)
+                    (directory / name).replace(previous / name)
+            try:
+                spec = (directory / "SPEC.md").read_text(encoding="utf-8")
+            except OSError:
+                spec = ""
+            (directory / FOLLOWUP).write_text(
+                followup_text(task, row, thread, spec, previous if previous.exists() else None), encoding="utf-8")
         await self.m.tasks.set_option(task.id, "approval", "approved")
+        # The attempt that is the follow-up (options hold text): later attempts are not.
+        await self.m.tasks.set_option(task.id, "follow_up", str(attempt))
+        await self.store.update(task.id, ship={})
         await self.m.tasks.set_state(task.id, TaskState.TODO, session_id=None, resumed_from=None,
-                                     attempt=task.attempt + 1, started_at=None, finished_at=None,
-                                     error=None, activity="moved to Todo in Linear", held=False)
+                                     attempt=attempt, started_at=None, finished_at=None,
+                                     error=None, activity="follow-up: moved to Todo in Linear", held=False)
+        await comment(client, row.issue_id, f"{PICKED_UP} attempt {attempt}: it reads this issue's description "
+                      "and comments for what to change now, and starts as soon as nothing else is running.")
+        self.m.todos.log(task.project or self.m.config.default_project,
+                         f"follow-up from Linear {row.identifier}: attempt {attempt} of {task.title} ({task.slug})")
         self.m.todos.wake()
 
     async def _maybe_import(self, issue: dict[str, Any], space: Workspace) -> int:
@@ -810,6 +855,70 @@ class LinearSync:
         """Approved ideas in the order to run them: Linear priority, then age."""
         priorities = await self.store.priorities([t.id for t in tasks]) if tasks else {}
         return sorted(tasks, key=lambda t: (rank_key(priorities.get(t.id, 0)), t.created_at))
+
+
+async def issue_thread(client: Client, issue_id: str) -> dict[str, Any]:
+    """An issue's description and its comments, oldest first."""
+    data = await client.gql("""query($id: String!) { issue(id: $id) {
+      description comments(first: 100) { nodes { body createdAt user { name } } } } }""", {"id": issue_id})
+    issue = data.get("issue") or {}
+    comments = sorted((issue.get("comments") or {}).get("nodes") or [], key=lambda c: c.get("createdAt") or "")
+    return {"description": strip_footer(issue.get("description") or "")[0], "comments": comments}
+
+
+def _epoch(stamp: str) -> float:
+    from datetime import datetime  # noqa: PLC0415
+
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def from_dex(body: str) -> bool:
+    """A comment dex posted (they are posted with the operator's own key)."""
+    return body.lstrip().startswith(DEX_COMMENTS)
+
+
+def followup_text(task: Task, row: Row, thread: dict[str, Any], spec: str, previous: Path | None) -> str:
+    """FOLLOWUP.md: what a follow-up attempt reads to find what is asked now."""
+    ended = {TaskState.SUCCEEDED: "finished", TaskState.FAILED: "failed",
+             TaskState.CANCELLED: "was stopped"}.get(task.state, "ended")
+    since = task.finished_at or 0.0
+    lines = [
+        f"# Follow-up: attempt {task.attempt + 1}",
+        "",
+        f"Linear issue {row.identifier} ({row.url}) was moved back to Todo after attempt {task.attempt} {ended}. "
+        "That is the operator approving another run. Find what they want now, from the newest comments "
+        "marked NEW below and from any change to the description against SPEC.md, and do that, building "
+        "on what the earlier attempt did rather than starting over."
+        + (f" Its PR.md and report.md are in `{previous}`." if previous else ""),
+        "If the earlier attempt failed and nothing new is asked, finish what SPEC.md asks. Say in PR.md "
+        "(or report.md) which request you took this to be.",
+        "",
+        "## The issue's description now",
+        "",
+        thread["description"] or "(empty)",
+    ]
+    if spec.strip() and not same_text(strip_footer(spec)[0], thread["description"]):
+        lines += ["", "## SPEC.md, as the earlier attempt had it", "", strip_footer(spec)[0]]
+    lines += ["", "## Comments, oldest first", ""]
+    if not thread["comments"]:
+        lines.append("(none)")
+    for c in thread["comments"]:
+        body = (c.get("body") or "").strip()
+        who = "dex" if from_dex(body) else ((c.get("user") or {}).get("name") or "someone")
+        tag = " · NEW" if who != "dex" and _epoch(c.get("createdAt") or "") > since else ""
+        lines += [f"### {who} · {c.get('createdAt', '')}{tag}", "", body, ""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def follow_up_brief(task: Task, task_dir: Path) -> Path | None:
+    """FOLLOWUP.md, when this attempt is a follow-up from Linear (prompts.power_prompt)."""
+    if str((task.options or {}).get("follow_up")) != str(task.attempt):
+        return None
+    path = task_dir / FOLLOWUP
+    return path if path.exists() else None
 
 
 async def comment(client: Client, issue_id: str, body: str) -> None:
