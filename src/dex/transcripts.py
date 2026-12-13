@@ -5,8 +5,12 @@ since it existed: a task that finished before then has none, and its panel
 showed turns and cost and no context size. The Claude CLI keeps every session
 as `<projects>/<cwd>/<session_id>.jsonl`, each main-agent call with its usage,
 so the last of those is the figure the runner would have stored. Read once at
-startup, and only for tasks that have no figure; OpenCode and Antigravity
-sessions have no such file and stay without one.
+startup, and only for tasks that have no figure; sessions of the other
+providers -- OpenCode, Antigravity, Codex -- have no such file, so their tasks
+are skipped before the walk instead of being scanned for, session after
+startup, in a tree that will never hold them. A walk that finds nothing for a
+task marks it zero and leaves it alone from then on: the file is written
+during its session, so a finished task's absence is permanent.
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from . import pricing
+from . import pricing, usage
 
 log = logging.getLogger(__name__)
 
@@ -91,15 +95,29 @@ async def backfill(store: Any, root: Path | None = None) -> int:
     left without one only shows no context size, as before.
     """
     try:
-        missing = await store.sessions_without_context()
+        rows = await store.sessions_without_context()
+        # A task on another provider's model never gets a Claude transcript:
+        # looking one up costs a walk of the whole ~/.claude/projects tree,
+        # which only grows. `usage.PROVIDER_WINDOWS` is where every provider
+        # that is not the Claude CLI registers, so the set stays current.
+        missing = [(task, session) for task, session, model in rows
+                   if usage.provider_window(model) is None]
         if not missing:
             return 0
         found = await asyncio.to_thread(
             context_for, sorted({session for _, session in missing}), root or projects_dir())
         filled = await store.fill_context_tokens(
             {task: found[session] for task, session in missing if session in found})
-        log.info("context size filled in for %d of %d tasks from their transcripts",
-                 filled, len(missing))
+        # A transcript is written during its session, so a finished task's is
+        # there or it never will be: the CLI prunes old sessions, and a task
+        # that died early never wrote one. Mark those zero -- the panel shows
+        # nothing for a zero, as for a null -- instead of walking the tree
+        # for them at every startup. A resumed run overwrites the mark on its
+        # first call.
+        marked = await store.mark_context_unfound(
+            [task for task, session in missing if session not in found])
+        log.info("context size filled in for %d of %d tasks from their transcripts, "
+                 "%d marked as having none", filled, len(missing), marked)
         return filled
     except Exception:
         log.exception("could not fill in context sizes from transcripts")
