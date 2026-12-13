@@ -249,7 +249,7 @@ test('home is a prompt with attachments, the menu stays, and sending goes to Mai
 test('the side menu labels its items, and Chat folds the threads under it', async ({ page }) => {
   await open(page)
   const chat = page.locator('.menu-item', { hasText: 'Chat' })
-  await expect(page.locator('.side-menu .menu-label')).toHaveText(['Home', 'Library', 'Ideas', 'Task graph', 'Guide', 'Chat', 'Review feed', 'Cost dashboard'])
+  await expect(page.locator('.side-menu .menu-label')).toHaveText(['Home', 'Library', 'Ideas', 'Task graph', 'Guide', 'Chat', 'Review feed', 'Cost dashboard', 'Skills'])
   await chat.click()
   await expect(page).not.toHaveURL(/view=library/)
   await expect(page.locator('.thread-title').first()).toBeVisible()
