@@ -66,15 +66,17 @@ LINKS_PER_TICK = 60
 #: dex project -> Linear project (by name). Projects not here are not mirrored.
 PROJECTS = {
     "power": "dex",
-    "ml": "games", "romans": "games", "chinese": "games", "games": "games",
+    "ml": "ml-workshop", "romans": "romans", "chinese": "chinese", "games": "many-builders",
     "investments": "investments",
     "interviews": "interviews",
 }
 #: Linear project -> the dex project an issue made in Linear goes to, unless a
 #: "dex project" label names another.
-HOMES = {"dex": "power", "games": "games", "investments": "investments", "interviews": "interviews"}
+HOMES = {"dex": "power", "ml-workshop": "ml", "romans": "romans", "chinese": "chinese",
+         "many-builders": "games", "investments": "investments", "interviews": "interviews"}
 #: Linear project -> the repository its code changes go to (ship.py).
-REPOS = {"dex": "~/dex", "games": "~/games"}
+REPOS = {"dex": "~/dex", "ml-workshop": "~/games", "romans": "~/games", "chinese": "~/games",
+         "many-builders": "~/games"}
 
 BACKLOG, TODO, IN_PROGRESS, DONE, CANCELED, DUPLICATE = (
     "Backlog", "Todo", "In Progress", "Done", "Canceled", "Duplicate")
@@ -483,6 +485,38 @@ class LinearSync:
             except Exception as exc:
                 log.exception("the Linear mirror could not sync")
                 self.status = {"lastSync": self.status.get("lastSync"), "error": str(exc)[:300]}
+
+    async def move_projects(self, *, dry_run: bool = False,
+                            to: str | None = None) -> list[tuple[str, str, str]]:
+        """Move each issue to the Linear project its dex project maps to now
+        (or every game issue to `to`), and record it. Issues sent to dex because
+        their spec is about dex stay there. Returns (identifier, from, to)."""
+        client = self.client()
+        try:
+            space = await Workspace.load(client, self.mapping, create_labels=False)
+            moves: dict[str, list[Row]] = {}
+            for row in (await self.store.rows()).values():
+                if row.project == "dex":
+                    continue
+                task = await self.m.tasks.get(row.task_id)
+                target = to or (self.mapping.projects.get(task.project or "") if task else None)
+                if target and target != row.project and target in space.projects:
+                    moves.setdefault(target, []).append(row)
+            done = []
+            for target, rows in moves.items():
+                for i in range(0, len(rows), BATCH):
+                    chunk = rows[i:i + BATCH]
+                    if not dry_run:
+                        await client.gql("""mutation($ids: [UUID!]!, $input: IssueUpdateInput!) {
+                          issueBatchUpdate(ids: $ids, input: $input) { success } }""",
+                                         {"ids": [r.issue_id for r in chunk],
+                                          "input": {"projectId": space.projects[target]}})
+                        for r in chunk:
+                            await self.store.update(r.task_id, project=target)
+                    done += [(r.identifier, r.project or "", target) for r in chunk]
+            return done
+        finally:
+            await client.close()
 
     def client(self) -> Client:
         return Client(api_key(), transport=self._transport)
