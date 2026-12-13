@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-13
 
+- The power brief for a run that ships as a pull request now says outright that any file the change needs is its to edit (dex's source, skills, tests, scripts, the web UI, `design/`), with `CHANGELOG.md` the one exception; AGENTS.md says the same.
+  Files: `src/dex/prompts.py`, `AGENTS.md`, `tests/test_linear.py`
+
 - A pull request's text is the issue's SPEC.md (its TL;DR and description) followed by the run's report.md (`ship.pr_body`), and an open pull request's text is rewritten each time its branch ships (`gh pr edit`), so a follow-up's report reaches it. The power brief (and AGENTS.md) now say a branch edits no running log the repository shares (`CHANGELOG.md`), and does update `design/` for an important architectural change or fix.
   Files: `src/dex/ship.py`, `src/dex/prompts.py`, `AGENTS.md`, `tests/test_linear.py`, `design/32_linear.md`
 

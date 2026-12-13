@@ -12,8 +12,9 @@ feature works, not before you start:
   `Files:` line. Give only paths: no line numbers, no code.
 
 **A change on a feature branch (`dex/<issue>`, a power task's pull request)
-does not edit `CHANGELOG.md`**, or another file the whole repository shares as
-a running log: every branch that does conflicts with every other one. Its
+does not edit `CHANGELOG.md`**: every branch that does conflicts with every
+other one. Everything else the change needs is its to edit: dex's source,
+skills, tests, scripts, the web UI. Its
 record is its Linear issue and pull request, which carry the issue's TL;DR and
 description and the run's `report.md`. It does update `design/` when it makes
 an important architectural change or fix.

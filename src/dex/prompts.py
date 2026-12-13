@@ -481,11 +481,12 @@ bringing a change in: **do not merge into any checkout, and do not push.** dex d
    (idempotent; `--dry-run` first if you like; it leaves the worktree's `git status` as clean
    as the checkout's).
 2. Make the change and test it there, then commit it on `{branch}` (several commits are fine).
-   **Do not edit `CHANGELOG.md`** or any other file the whole repository shares as a running
-   log, whatever its AGENTS.md says: every branch adding to one conflicts with every other, and
-   the Linear issue is this change's record. An edit to `CHANGELOG.md` left on the branch is
-   taken off before the push. Do update the `design/` docs when the change is an important
-   architectural change or fix: they describe how the code works, and should keep doing so.
+   Any file the change needs is yours to edit: dex's own source (`src/dex/`), skills
+   (`skills/`), tests, scripts, the web UI, and the `design/` docs, which you update when the
+   change is an important architectural change or fix. The one exception is `CHANGELOG.md`:
+   **do not edit it**, whatever the repository's AGENTS.md says. Every branch adding to it
+   conflicts with every other, and the Linear issue is this change's record; an edit to it
+   left on the branch is taken off before the push.
 3. Write `{task_dir}/report.md` with these sections, this change's own record. dex puts it in
    the pull request's description, under the issue's TL;DR and description from SPEC.md, and
    posts it to the issue (write no PR.md):
