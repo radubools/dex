@@ -460,3 +460,30 @@ async def test_each_idea_carries_its_issues_address(setup):
     task = await m.tasks.get(idea.id)
     assert task.options["linear"] == row.url
     assert task.options["approval"] == "pending" and task.options["proposed"]  # the rest kept
+
+
+LINEAR_FOOTER = ("\n\n---\n\n*Mirrored from dex: task* `{id}` *in project* `p` *· "
+                 "[open in dex](<http://x:4318/?project=p&view=ideas&package=ideas/p/s>)*")
+
+
+def test_the_footer_is_found_as_linear_gives_it_back():
+    assert strip_footer("Body\n\nmore" + LINEAR_FOOTER.format(id="ab12cd")) == ("Body\n\nmore", "ab12cd")
+    assert strip_footer("Body" + linear.footer(Task(problem="p", title="t", slug="s", id="ab12cd"))) == ("Body", "ab12cd")
+    assert strip_footer("No footer --- here")[1] is None
+
+
+async def test_linears_rewrite_of_a_spec_leaves_spec_md_alone_but_an_edit_lands(setup, config):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Format me")
+    await sync.sync()
+    spec_file = idea.output_dir(config.assets_dir, config.default_project) / "SPEC.md"
+    before = spec_file.read_text(encoding="utf-8")
+    (issue,) = fake.issues.values()
+    body = strip_footer(issue["description"])[0]
+    rewritten = body.replace("\n", " ").replace("- ", "* ") + LINEAR_FOOTER.format(id=idea.id)
+    issue.update(description=rewritten, updatedAt=fake.tick())
+    await sync.sync()
+    assert spec_file.read_text(encoding="utf-8") == before  # formatting only: untouched
+    issue.update(description="A new plan." + LINEAR_FOOTER.format(id=idea.id), updatedAt=fake.tick())
+    await sync.sync()
+    assert spec_file.read_text(encoding="utf-8") == "A new plan.\n"  # no footer in it
