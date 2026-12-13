@@ -439,3 +439,5 @@ CREATE TABLE IF NOT EXISTS linear_issues (
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 ALTER TABLE linear_issues ADD COLUMN IF NOT EXISTS project TEXT;
+-- The dex address the issue links back to (linear.idea_url), once it does.
+ALTER TABLE linear_issues ADD COLUMN IF NOT EXISTS dex_link TEXT;

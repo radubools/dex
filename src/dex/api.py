@@ -2485,6 +2485,12 @@ def create_app(config: Config = CONFIG) -> FastAPI:
                 "taskId": made[0] if made else None,
                 "lastActivity": made[2].timestamp() if made else None,
             })
+        # Each idea's Linear issue, where it has one: the Ideas view links to it.
+        from .linear import LinearStore  # noqa: PLC0415
+
+        issues = await LinearStore(db).issues_for([i["taskId"] for i in ideas if i["taskId"]])
+        for idea in ideas:
+            idea["linear"] = issues.get(idea["taskId"] or "")
         ideas.sort(key=lambda p: p["lastActivity"] or 0, reverse=True)
         log_file = root / "IDEAS.md"
         return {"log": f"ideas/{chosen}/IDEAS.md" if log_file.is_file() else None, "ideas": ideas}

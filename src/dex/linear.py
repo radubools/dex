@@ -57,6 +57,11 @@ CURSOR = "linear:cursor"
 CREATE_PER_TICK = 100
 BATCH = 50
 CONFIG_FILE = Path.home() / ".dex" / "linear.json"
+#: Where an issue links back to: the dex web UI as the operator reaches it.
+DEX_URL = "http://radus-mac-studio.tail4c49c.ts.net:4318/"
+#: At most this many issues given their dex link per tick (the first ticks
+#: after this shipped link every issue made before it).
+LINKS_PER_TICK = 60
 
 #: dex project -> Linear project (by name). Projects not here are not mirrored.
 PROJECTS = {
@@ -116,6 +121,7 @@ class Mapping:
     projects: dict[str, str] = field(default_factory=lambda: dict(PROJECTS))
     homes: dict[str, str] = field(default_factory=lambda: dict(HOMES))
     repos: dict[str, str] = field(default_factory=lambda: dict(REPOS))
+    dex_url: str = DEX_URL
 
     @classmethod
     def load(cls, path: Path = CONFIG_FILE) -> Mapping:
@@ -124,7 +130,7 @@ class Mapping:
             data = json.loads(path.read_text())
         except (OSError, ValueError):
             return mapping
-        for key in ("team", "projects", "homes", "repos"):
+        for key in ("team", "projects", "homes", "repos", "dex_url"):
             if key in data:
                 setattr(mapping, key, data[key])
         return mapping
@@ -280,8 +286,16 @@ def idea_files(task: Task, assets_dir: Path, default_project: str) -> Idea:
     return Idea(task, spec, code, assets, severity)
 
 
-def footer(task: Task) -> str:
-    return f"\n\n---\n_Mirrored from dex: task `{task.id}` in project `{task.project}`._"
+def idea_url(base: str, task: Task) -> str:
+    """The idea in dex's Ideas view, open (web/src/navigation.ts `urlFor`)."""
+    project = task.project or ""
+    return (f"{base.rstrip('/')}/?project={project}&view=ideas"
+            f"&package=ideas/{project}/{task.output_slug or task.slug}")
+
+
+def footer(task: Task, base: str = DEX_URL) -> str:
+    return (f"\n\n---\n_Mirrored from dex: task `{task.id}` in project `{task.project}` · "
+            f"[open in dex]({idea_url(base, task)})_")
 
 
 def strip_footer(description: str) -> tuple[str, str | None]:
@@ -313,7 +327,8 @@ def desired_state(task: Task, shipped: bool) -> str:
     return CANCELED
 
 
-def issue_input(idea: Idea, space: Workspace, linear_project: str, state: str) -> dict[str, Any]:
+def issue_input(idea: Idea, space: Workspace, linear_project: str, state: str,
+                dex_url: str = DEX_URL) -> dict[str, Any]:
     task = idea.task
     labels = [space.labels.get((PROJECT_GROUP, task.project or ""))]
     if idea.code is not None:
@@ -324,7 +339,7 @@ def issue_input(idea: Idea, space: Workspace, linear_project: str, state: str) -
         "teamId": space.team_id,
         "projectId": space.projects.get(linear_project),
         "title": task.title,
-        "description": idea.spec + footer(task),
+        "description": idea.spec + footer(task, dex_url),
         "stateId": space.states[state],
         "priority": PRIORITY.get(idea.severity or "", 0),
         "labelIds": [label for label in labels if label],
@@ -352,6 +367,7 @@ class Row:
     spec_hash: str | None
     failed_noted: int
     ship: dict[str, Any]
+    dex_link: str | None = None
 
 
 class LinearStore:
@@ -391,12 +407,18 @@ class LinearStore:
             "SELECT task_id, priority FROM linear_issues WHERE task_id = ANY($1::text[])", task_ids)
         return {r["task_id"]: r["priority"] for r in records}
 
+    async def issues_for(self, task_ids: list[str]) -> dict[str, dict[str, str]]:
+        """Each task's issue, for the Ideas view: {identifier, url}."""
+        records = await self.db.pool.fetch(
+            "SELECT task_id, identifier, url FROM linear_issues WHERE task_id = ANY($1::text[])", task_ids)
+        return {r["task_id"]: {"identifier": r["identifier"], "url": r["url"]} for r in records}
+
     async def remove(self, task_id: str) -> None:
         await self.db.pool.execute("DELETE FROM linear_issues WHERE task_id = $1", task_id)
 
 
 ROW_COLUMNS = ("task_id, issue_id, identifier, url, project, pushed_state, seen_state, priority, spec_hash, "
-               "failed_noted, ship")
+               "failed_noted, ship, dex_link")
 
 
 def _row(r: Any) -> Row:
@@ -404,7 +426,7 @@ def _row(r: Any) -> Row:
     if isinstance(ship, str):
         ship = json.loads(ship or "{}")
     return Row(r["task_id"], r["issue_id"], r["identifier"], r["url"], r["project"], r["pushed_state"],
-               r["seen_state"], r["priority"], r["spec_hash"], r["failed_noted"], ship or {})
+               r["seen_state"], r["priority"], r["spec_hash"], r["failed_noted"], ship or {}, r["dex_link"])
 
 
 def rank_key(priority: int) -> int:
@@ -526,7 +548,7 @@ class LinearSync:
             batch = []
             for idea, where in to_create[start:start + BATCH]:
                 state = desired_state(idea.task, False)
-                batch.append((idea, state, where, issue_input(idea, space, where, state)))
+                batch.append((idea, state, where, issue_input(idea, space, where, state, self.mapping.dex_url)))
             if dry_run:
                 created += len(batch)
                 continue
@@ -537,7 +559,29 @@ class LinearSync:
                 await self.store.add(idea.task.id, issue, state, made["priority"], spec_hash(idea.spec), where)
                 await self._tag(idea.task, issue["identifier"])
                 created += 1
-        return {"created": created, "updated": updated, "failures noted": noted, "skipped, no spec": skipped}
+        linked = 0 if dry_run else await self._link_back(client, create_limit)
+        return {"created": created, "updated": updated, "failures noted": noted, "skipped, no spec": skipped,
+                "linked": linked}
+
+    async def _link_back(self, client: Client, limit: int | None) -> int:
+        """Each issue links to its idea in dex: an attachment, re-made when the
+        address changes (`dex_url`)."""
+        linked = 0
+        for row in (await self.store.rows()).values():
+            task = await self.m.tasks.get(row.task_id)
+            if task is None:
+                continue
+            url = idea_url(self.mapping.dex_url, task)
+            if row.dex_link == url:
+                continue
+            if limit is not None and linked >= min(limit, LINKS_PER_TICK):
+                break
+            await client.gql("""mutation($issueId: String!, $url: String!, $title: String) {
+              attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success } }""",
+                             {"issueId": row.issue_id, "url": url, "title": "dex idea"})
+            await self.store.update(row.task_id, dex_link=url)
+            linked += 1
+        return linked
 
     async def _set_state(self, client: Client, space: Workspace, row: Row, state: str) -> None:
         await client.gql("""mutation($id: String!, $input: IssueUpdateInput!) {
