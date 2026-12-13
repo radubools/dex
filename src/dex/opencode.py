@@ -1225,8 +1225,12 @@ class OpencodeClient:
         moved there (or started there), a subagent."""
         raw = update.get("rawOutput") if isinstance(update.get("rawOutput"), dict) else {}
         meta = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
-        running = meta.get("status") == "running" or "moved to the background" in output \
-            or "running in the background" in output
+        # OpenCode's own notice is the result's first line; the same words further in are
+        # what the command printed (a file read that mentions them once held a
+        # finished `sed` for a subagent, and its task waited two hours).
+        head = output.strip().splitlines()[0][:200].lower() if output.strip() else ""
+        running = meta.get("status") == "running" or "moved to the background" in head \
+            or "running in the background" in head
         if not running:
             return
         job = str(meta.get("shellID") or meta.get("sessionId") or meta.get("sessionID") or call_id)
@@ -1236,7 +1240,9 @@ class OpencodeClient:
         self._background[job] = {
             "what": what.strip().splitlines()[0][:120] if what.strip() else "a job",
             "pid": meta.get("pid") if isinstance(meta.get("pid"), int) else None,
-            "agent": "shellID" not in meta and known.get("name") not in ("shell", "bash", "execute"),
+            # A command is never a subagent, whatever OpenCode calls the tool ("Bash", "shell").
+            "agent": "shellID" not in meta and "command" not in args
+                     and str(known.get("name") or "").lower() not in ("shell", "bash", "execute"),
         }
 
     def _settle_background(self) -> None:
