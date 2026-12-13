@@ -932,7 +932,9 @@ class LinearSync:
         await self.m.tasks.set_option(task.id, "approval", "approved")
         # The attempt that is the follow-up (options hold text): later attempts are not.
         await self.m.tasks.set_option(task.id, "follow_up", str(attempt))
-        await self.store.update(task.id, ship={})
+        # Where the branch stands now: the follow-up ships a pull request only
+        # if it adds commits of its own (ship.py), not for the last attempt's.
+        await self.store.update(task.id, ship={"since": head} if (head := await self._branch_head(row)) else {})
         await self.m.tasks.set_state(task.id, TaskState.TODO, session_id=None, resumed_from=None,
                                      attempt=attempt, started_at=None, finished_at=None,
                                      error=None, activity="follow-up: moved to Todo in Linear", held=False)
@@ -941,6 +943,16 @@ class LinearSync:
         self.m.todos.log(task.project or self.m.config.default_project,
                          f"follow-up from Linear {row.identifier}: attempt {attempt} of {task.title} ({task.slug})")
         self.m.todos.wake()
+
+    async def _branch_head(self, row: Row) -> str | None:
+        """The commit `dex/<issue>` is at in its repository, if it exists."""
+        from .ship import git  # noqa: PLC0415
+
+        repo = self.mapping.repo(row.project or "")
+        if repo is None:
+            return None
+        code, out = await git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch_name(row.identifier)}")
+        return out.strip() if code == 0 and out.strip() else None
 
     async def _maybe_import(self, issue: dict[str, Any], space: Workspace) -> int:
         """An issue made in Linear, in a mapped project: an idea of its own."""
