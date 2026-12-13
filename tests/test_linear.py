@@ -12,13 +12,14 @@ import pytest
 
 from dex import linear, ship
 from dex.bus import EventBus
-from dex.linear import (from_dex, linear_context, reply_target, BACKLOG, CANCELED, DONE, IN_PROGRESS, TODO, LinearStore, LinearSync, Mapping,
+from dex.linear import (from_dex, linear_context, reply_target, IN_REVIEW, BACKLOG, CANCELED, DONE, IN_PROGRESS, TODO, LinearStore, LinearSync, Mapping,
                         desired_state, strip_footer)
 from dex.models import Task, TaskState
 from dex.prompts import power_prompt
 from dex.queue import TaskManager
 
-STATES = {name: f"st-{name}" for name in (BACKLOG, TODO, IN_PROGRESS, DONE, CANCELED, "Duplicate")}
+STATES = {name: f"st-{name}" for name in (BACKLOG, TODO, IN_PROGRESS, IN_REVIEW, DONE, CANCELED, "Duplicate")}
+USERS = {"Radu": "u-radu", "dex": "u-dex"}
 
 
 class FakeLinear:
@@ -36,12 +37,20 @@ class FakeLinear:
         self.limit_links: int | None = None
         self.clock = 0
         self.calls: list[str] = []
+        self.tokens = 0
+        self.auth: list[str] = []
 
     def tick(self) -> str:
         self.clock += 1
         return f"2026-12-13T00:00:{self.clock:02d}.000Z"
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/oauth/token":
+            self.tokens += 1
+            assert b"grant_type=client_credentials" in request.content
+            return httpx.Response(200, json={"access_token": f"app-token-{self.tokens}", "expires_in": 2592000})
+        app = request.headers.get("Authorization", "").startswith("Bearer ")
+        self.auth.append(request.headers.get("Authorization", ""))
         body = json.loads(request.content)
         q, v = body["query"], body.get("variables") or {}
         self.calls.append(q.split("(")[0].split()[-1] if q.split() else q)
@@ -76,15 +85,24 @@ class FakeLinear:
         if "issueUpdate" in q:
             self.issues[v["id"]].update(v["input"], updatedAt=self.tick())
             return self.ok({"issueUpdate": {"success": True}})
+        if "viewer" in q:
+            return self.ok({"viewer": {"id": USERS["dex" if app else "Radu"]}})
+        if "comments(filter" in q:
+            since = v["filter"]["createdAt"]["gt"]
+            return self.ok({"comments": {"nodes": [
+                {"id": f"c-{n}", "body": body, "createdAt": at, "user": {"id": USERS[who]},
+                 "issue": {"id": iid, "state": {"name": self.node(self.issues[iid])["state"]["name"]}}}
+                for n, (iid, body, at, who) in enumerate(self.thread) if at > since]}})
         if "issue(id:" in q:
             issue = self.issues[v["id"]]
             return self.ok({"issue": {"description": issue.get("description") or "", "comments": {"nodes": [
-                {"id": f"c-{n}", "body": body, "createdAt": at, "user": {"name": who}, "parent": None}
+                {"id": f"c-{n}", "body": body, "createdAt": at, "user": {"id": USERS[who], "name": who}, "parent": None}
                 for n, (iid, body, at, who) in enumerate(self.thread) if iid == v["id"]]}}})
         if "commentCreate" in q:
             self.comments.append((v["input"]["issueId"], v["input"]["body"]))
             self.replies.append(v["input"].get("parentId"))
-            self.thread.append((v["input"]["issueId"], v["input"]["body"], "2026-12-13T00:00:00.000Z", "Radu"))
+            self.thread.append((v["input"]["issueId"], v["input"]["body"], "2026-12-13T00:00:00.000Z",
+                                "dex" if app else "Radu"))
             return self.ok({"commentCreate": {"success": True}})
         if "attachmentLinkURL" in q:
             if self.limit_links is not None and len(self.links) >= self.limit_links:
@@ -302,7 +320,7 @@ async def test_a_question_asked_before_the_first_run_is_answered_by_it(setup, co
     assert ((issue_id, "**dex's answer:**\n\nYes: they ask, unless auto-approve is on."), question) in \
         list(zip(fake.comments, fake.replies))
     await sync.sync()
-    assert fake.issues[issue_id]["stateId"] == STATES[DONE]
+    assert fake.issues[issue_id]["stateId"] == STATES[IN_REVIEW]
 
 
 async def test_todo_while_a_finished_run_still_ships_is_left_alone(setup):
@@ -613,6 +631,83 @@ async def test_a_follow_up_that_answers_a_question_replies_to_it_and_is_done(set
     posted = list(zip(fake.comments[before:], fake.replies[before:]))
     assert posted == [((issue_id, "**dex's answer:**\n\nThey are grey until the story is installed."), question)]
     await sync.sync()
-    assert fake.issues[issue_id]["stateId"] == STATES[DONE]
+    assert fake.issues[issue_id]["stateId"] == STATES[IN_REVIEW]  # answered: waits for the operator
     # Its answer is dex's own, not a new request, next time round.
-    assert from_dex(posted[0][0][1])
+    assert from_dex({"body": posted[0][0][1]})
+
+
+@pytest.fixture
+def as_app(setup, monkeypatch, tmp_path):
+    """dex signed in as its own Linear app, not with the operator's key."""
+    monkeypatch.delenv("LINEAR_API_KEY")
+    monkeypatch.setenv("LINEAR_CLIENT_ID", "cid")
+    monkeypatch.setenv("LINEAR_CLIENT_SECRET", "secret")
+    monkeypatch.setattr(linear, "TOKEN_FILE", tmp_path / "linear-token.json")
+    monkeypatch.setattr(linear, "_ME", {})
+    return setup
+
+
+def test_the_environment_wins_over_zshrc_and_the_app_over_the_key(tmp_path, monkeypatch):
+    zshrc = tmp_path / ".zshrc"
+    zshrc.write_text("export LINEAR_API_KEY=lin_zsh\nexport LINEAR_CLIENT_ID=cid\nexport LINEAR_CLIENT_SECRET='s'\n")
+    for name in ("LINEAR_API_KEY", "LINEAR_CLIENT_ID", "LINEAR_CLIENT_SECRET"):
+        monkeypatch.delenv(name, raising=False)
+    assert linear.credentials(zshrc) == linear.AppCredentials("cid", "s")
+    monkeypatch.setenv("LINEAR_API_KEY", "lin_env")
+    assert linear.credentials(zshrc) == "lin_env"  # a test's key is never swapped for the app
+
+
+async def test_dex_signs_in_as_its_app_with_one_token_kept(as_app):
+    m, sync, fake = as_app
+    (idea,) = await propose(m, "Fix it")
+    await sync.sync()
+    await sync.sync()
+    assert fake.tokens == 1 and set(fake.auth) == {"Bearer app-token-1"}
+    assert json.loads(linear.TOKEN_FILE.read_text())["access_token"] == "app-token-1"
+    assert linear.TOKEN_FILE.stat().st_mode & 0o777 == 0o600
+
+
+async def test_a_comment_of_the_operators_moves_the_issue_to_todo_and_dexs_do_not(as_app, config):
+    m, sync, fake = as_app
+    (idea,) = await propose(m, "Narrow the allowlist")
+    await sync.sync()  # the first sync starts reading comments from now
+    (issue_id,) = fake.issues
+    fake.thread.append((issue_id, "**dex's answer:** looks like it", "2099-01-01T00:00:00.000Z", "dex"))
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[BACKLOG]
+    assert (await m.tasks.get(idea.id)).approval != "approved"
+
+    fake.thread.append((issue_id, "Will these still be auto-approved?", "2099-01-01T00:00:01.000Z", "Radu"))
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[TODO]
+    assert (await m.tasks.get(idea.id)).approval == "approved"
+
+    # Answered, it waits In Review; the operator's reply runs it again.
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    task = await m.tasks.get(idea.id)
+    assert "Questions come first" in (await linear_context(m.tasks, task, directory, sync.client())).read_text()
+    (directory / "ANSWER.md").write_text("They ask first, unless auto-approve is on.")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[IN_REVIEW]
+    assert fake.thread[-1][3] == "dex"  # posted as dex's app user, not the operator
+    await sync.sync()
+    assert (await m.tasks.get(idea.id)).attempt == 1  # dex's own reply woke nothing
+
+    fake.thread.append((issue_id, "Thanks, go ahead.", "2099-01-01T00:00:02.000Z", "Radu"))
+    await sync.sync()
+    fresh = await m.tasks.get(idea.id)
+    assert fresh.state is TaskState.TODO and fresh.attempt == 2 and fresh.options["follow_up"] == "2"
+    assert fake.issues[issue_id]["stateId"] == STATES[TODO]
+
+
+async def test_with_the_operators_key_comments_move_nothing(setup):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Fix it")
+    await sync.sync()
+    (issue_id,) = fake.issues
+    fake.thread.append((issue_id, "Hm?", "2099-01-01T00:00:00.000Z", "Radu"))
+    await sync.sync()
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[BACKLOG]

@@ -452,9 +452,9 @@ def power_prompt(problem: str, task_dir: Path, workspace: Path, ship: dict | Non
         brief += (
             "\n\n## Read the Linear issue's comments first\n\n"
             f"Read `{follow_up}` before anything else: it holds the Linear issue's description and "
-            "comments, the new ones marked, and says how to find the request to carry out now. That request comes before the original one above where they differ. If it is only "
-            f"a question, answer it in `{task_dir}/ANSWER.md` and change nothing: dex posts the answer "
-            "on the issue as a reply."
+            "comments, the new ones marked, and says how to find the request to carry out now. That request comes before the original one above where they differ. If a new comment "
+            f"asks a question, only answer, in `{task_dir}/ANSWER.md`, and change nothing: dex posts the "
+            "answer on the issue as a reply and waits for the operator before any change is made."
         )
     if not ship:
         return brief
