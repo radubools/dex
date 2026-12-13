@@ -419,7 +419,7 @@ export function TaskPanel({
             {view.feed.length === 0 && (
               <p className="muted small">
                 {task.approval === 'pending'
-                  ? 'Waiting for your approval. Nothing runs until you approve it.'
+                  ? <PendingNote linear={typeof task.options?.linear === 'string' ? task.options.linear : null} />
                   : task.state === 'paused'
                   ? 'Stopped before it finished. It goes again on its own when there is room.'
                   : 'Waiting for the agent to start…'}
@@ -921,3 +921,18 @@ function TaskInput({
     </div>
   )
 }
+
+/** What a pending idea waits for. A mirrored one (design/32) can also be
+ * approved by moving its Linear issue to Todo; this names the issue. */
+function PendingNote({ linear }: { linear: string | null }) {
+  const issue = linear?.match(/\/issue\/([A-Z]+-\d+)/)?.[1]
+  if (!linear || !issue) return <>Waiting for your approval. Nothing runs until you approve it.</>
+  return (
+    <>
+      Waiting for your approval: approve it here, or move{' '}
+      <a href={linear} target="_blank" rel="noopener noreferrer">{issue}</a> to Todo in Linear. Nothing runs
+      until then.
+    </>
+  )
+}
+

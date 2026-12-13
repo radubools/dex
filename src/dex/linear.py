@@ -599,8 +599,18 @@ class LinearSync:
                 await self._tag(idea.task, issue["identifier"])
                 created += 1
         linked = 0 if dry_run else await self._link_back(client, create_limit)
+        if not dry_run:
+            await self._note_issues()
         return {"created": created, "updated": updated, "failures noted": noted, "skipped, no spec": skipped,
                 "linked": linked}
+
+    async def _note_issues(self) -> None:
+        """Each idea carries its issue's address (`options["linear"]`), so the
+        task panel can name the issue (and say Todo there approves it)."""
+        for row in (await self.store.rows()).values():
+            task = await self.m.tasks.get(row.task_id)
+            if task is not None and row.url and (task.options or {}).get("linear") != row.url:
+                await self.m.tasks.set_option(task.id, "linear", row.url)
 
     async def _link_back(self, client: Client, limit: int | None) -> int:
         """Each issue links to its idea in dex: an attachment, re-made when the
