@@ -12,7 +12,7 @@ import pytest
 
 from dex import linear, ship
 from dex.bus import EventBus
-from dex.linear import (BACKLOG, CANCELED, DONE, IN_PROGRESS, TODO, LinearStore, LinearSync, Mapping,
+from dex.linear import (from_dex, BACKLOG, CANCELED, DONE, IN_PROGRESS, TODO, LinearStore, LinearSync, Mapping,
                         desired_state, strip_footer)
 from dex.models import Task, TaskState
 from dex.prompts import power_prompt
@@ -30,6 +30,8 @@ class FakeLinear:
         self.comments: list[tuple[str, str]] = []
         #: Every comment on an issue, as `issue(id:)` returns them: (issue, body, createdAt, author).
         self.thread: list[tuple[str, str, str, str]] = []
+        #: The comment each of `comments` replies to, if any.
+        self.replies: list[str | None] = []
         self.links: list[tuple[str, str]] = []
         self.limit_links: int | None = None
         self.clock = 0
@@ -77,10 +79,11 @@ class FakeLinear:
         if "issue(id:" in q:
             issue = self.issues[v["id"]]
             return self.ok({"issue": {"description": issue.get("description") or "", "comments": {"nodes": [
-                {"body": body, "createdAt": at, "user": {"name": who}}
-                for iid, body, at, who in self.thread if iid == v["id"]]}}})
+                {"id": f"c-{n}", "body": body, "createdAt": at, "user": {"name": who}, "parent": None}
+                for n, (iid, body, at, who) in enumerate(self.thread) if iid == v["id"]]}}})
         if "commentCreate" in q:
             self.comments.append((v["input"]["issueId"], v["input"]["body"]))
+            self.replies.append(v["input"].get("parentId"))
             self.thread.append((v["input"]["issueId"], v["input"]["body"], "2026-12-13T00:00:00.000Z", "Radu"))
             return self.ok({"commentCreate": {"success": True}})
         if "attachmentLinkURL" in q:
@@ -548,3 +551,35 @@ async def test_linears_rewrite_of_a_spec_leaves_spec_md_alone_but_an_edit_lands(
     issue.update(description="A new plan." + LINEAR_FOOTER.format(id=idea.id), updatedAt=fake.tick())
     await sync.sync()
     assert spec_file.read_text(encoding="utf-8") == "A new plan.\n"  # no footer in it
+
+
+async def test_a_follow_up_that_answers_a_question_replies_to_it_and_is_done(setup, config):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Add tiles")
+    await m.todos.decide(idea.id, "approved")
+    await sync.sync()
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=1765584000.0)
+    await sync.store.update(idea.id, ship={"done": True, "pr": None})
+    await sync.sync()
+    (issue_id,) = fake.issues
+    fake.thread.append((issue_id, "Why are the tiles still grey?", "2026-12-13T09:00:00.000Z", "Radu"))
+    question = f"c-{len(fake.thread) - 1}"
+    fake.move(issue_id, TODO)
+    await sync.sync()
+    fresh = await m.tasks.get(idea.id)
+    assert fresh.options["follow_up_comment"] == question
+    assert "ANSWER.md" in (directory / "FOLLOWUP.md").read_text()
+
+    # The run investigates and answers; it changes nothing.
+    (directory / "ANSWER.md").write_text("They are grey until the story is installed.")
+    (directory / "report.md").write_text("Answered the question.")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=1797000000.0)
+    before = len(fake.comments)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    posted = list(zip(fake.comments[before:], fake.replies[before:]))
+    assert posted == [((issue_id, "**dex's answer:**\n\nThey are grey until the story is installed."), question)]
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[DONE]
+    # Its answer is dex's own, not a new request, next time round.
+    assert from_dex(posted[0][0][1])

@@ -55,7 +55,13 @@ Linear to dex (polled every 30 s; dex has no public URL for webhooks):
   differs from the original. The last attempt's PR.md and report.md move to
   `previous/attempt-<n>/`, the issue's shipping record is cleared so it ships
   again (same branch, a new pull request if the old one was merged), and dex
-  comments that it picked the issue up. A finished run that has not shipped
+  comments that it picked the issue up. The request may be only a question:
+  the run then investigates and writes the answer to `ANSWER.md`, changing
+  nothing, and dex posts it as a reply in the thread of the newest comment the
+  operator made since the last attempt ("**dex's answer:**", in place of the
+  no-pull-request report), then moves the issue to Done. A question that comes
+  with a change gets both: the pull request, and the answer as a reply.
+  A finished run that has not shipped
   yet is left alone: move it to Todo once it is Done.
 - **Backlog** takes approval back.
 - **Canceled** or **Duplicate** rejects it, and stops a run under way.
