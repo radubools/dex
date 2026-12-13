@@ -730,3 +730,37 @@ async def test_a_comment_on_a_canceled_idea_brings_it_back_and_none_moves_one_in
     assert fake.issues[by_task[rejected.id]]["stateId"] == STATES[TODO]
     assert (await m.tasks.get(rejected.id)).approval == "approved"
     assert fake.issues[by_task[running.id]]["stateId"] == STATES[IN_PROGRESS]  # left to its run
+
+
+async def test_a_comment_rejecting_the_task_cancels_it_with_a_reply(as_app, config):
+    m, sync, fake = as_app
+    (idea,) = await propose(m, "Rewrite the engine")
+    await sync.sync()
+    (issue_id,) = fake.issues
+    fake.thread.append((issue_id, "No, we are not doing this. Rejected.", "2099-01-01T00:00:00.000Z", "Radu"))
+    no = f"c-{len(fake.thread) - 1}"
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[TODO]  # the run reads it and decides
+
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    text = (await linear_context(m.tasks, await m.tasks.get(idea.id), directory, sync.client())).read_text()
+    assert "REJECTED.md" in text and "A rejection ends it" in text
+    (directory / "REJECTED.md").write_text("The operator rejected it outright.")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    assert (fake.comments[-1], fake.replies[-1]) == \
+        ((issue_id, "**dex canceled this:** The operator rejected it outright."), no)
+    assert fake.thread[-1][3] == "dex"
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[CANCELED]
+    assert (await m.tasks.get(idea.id)).approval == "rejected"
+    await sync.sync()
+    assert fake.issues[issue_id]["stateId"] == STATES[CANCELED]  # dex's reply woke nothing
+
+    # Changed their mind: a comment brings it back as a follow-up.
+    fake.thread.append((issue_id, "On second thought, do it.", "2099-01-01T00:00:01.000Z", "Radu"))
+    await sync.sync()
+    fresh = await m.tasks.get(idea.id)
+    assert fresh.attempt == 2 and fresh.approval == "approved"
+    assert fake.issues[issue_id]["stateId"] == STATES[TODO]
+    assert (directory / "previous" / "attempt-1" / "REJECTED.md").exists()

@@ -17,7 +17,9 @@ request's text in `PR.md` in its directory. Then, in this order:
 A run that changed nothing, or a project with no repository, ships its report
 as the comment and goes to Done with no pull request. A run that answered
 a question asked on the issue (`ANSWER.md`) and changed nothing posts the answer as a reply
-to that question, in place of that comment, and the issue waits In Review; beside a pull
+to that question, in place of that comment, and the issue waits In Review; a run that
+found a comment rejecting the task (`REJECTED.md`) replies with that and the issue goes to
+Canceled, with nothing pushed; beside a pull
 request (a change was made too), the answer is posted and the issue goes to Done.
 """
 
@@ -30,7 +32,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .linear import ANSWERED, Client, Row, answer_text, branch_name, comment, reply_target
+from .linear import ANSWERED, CANCELED_NOTE, REJECTED, Client, Row, answer_text, branch_name, comment, reply_target
 
 if TYPE_CHECKING:
     from .linear import LinearSync
@@ -99,6 +101,15 @@ async def _ship(sync: LinearSync, client: Client, task: Task, row: Row) -> None:
     repo = sync.mapping.repo(row.project or "")
     branch = branch_name(row.identifier)
     state: dict[str, Any] = dict(row.ship)
+
+    rejected = answer_text(directory, REJECTED)
+    if rejected:
+        # The operator said not to do it: nothing is pushed, whatever the run left.
+        await comment(client, row.issue_id, f"{CANCELED_NOTE} {rejected}", reply_to=reply_target(task))
+        await sync.m.tasks.set_option(task.id, "approval", "rejected")
+        state.update(done=True, pr=None, rejected=True)
+        await sync.store.update(task.id, ship=state)
+        return
 
     reason = None
     if repo is None:

@@ -38,6 +38,7 @@ Ideas whose SPEC.md is gone (about 2,800 ml and power ideas from before
 | pending approval | Backlog |
 | approved, not started | Todo |
 | answered questions, changed nothing | In Review |
+| a comment rejected it | Canceled |
 | rejected | Canceled |
 | queued, running, waiting, paused (or sent back after starting) | In Progress |
 | failed | In Progress, and a comment with the error |
@@ -70,6 +71,12 @@ Linear to dex (polled every 30 s; dex has no public URL for webhooks):
   Review** (`ship["review"]`). The fix waits until the operator moves it back
   to Todo with no question left open. (A run that made a change and answered
   too posts both and goes to Done.)
+- **A rejection cancels.** When a NEW comment plainly says the task is not
+  to be done, with no hesitation, the run writes why to `REJECTED.md` and
+  does nothing else; dex replies with it ("**dex canceled this:**"), marks
+  the idea rejected, pushes nothing, and moves the issue to Canceled
+  (`ship["rejected"]`). A comment that only doubts the task is a question,
+  answered as above. A later comment on the Canceled issue brings it back.
 - **A comment is a Todo.** While dex signs in as its app, a comment of the
   operator's on an issue in Backlog, In Review, Done or Canceled moves it to Todo
   (`_comments`, every tick, from `linear:comments-cursor`; the first tick

@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-13
 
+- A comment that plainly rejects a Linear-mirrored idea cancels it. The comment moves the issue to Todo as any comment does, and the run, told in FOLLOWUP.md and the power brief, writes why to `REJECTED.md` and does nothing else; shipping then replies with it ("**dex canceled this:**", in the thread of the comment), sets the idea's approval to rejected, pushes nothing, and records `ship.rejected`, which shows as Canceled. Doubt is a question, answered as before. REJECTED.md moves to `previous/attempt-<n>/` on a follow-up. On the other instance: none needed.
+  Files: `src/dex/linear.py`, `src/dex/ship.py`, `src/dex/prompts.py`, `tests/test_linear.py`, `design/32_linear.md`
+
 - An operator's comment on a Canceled issue now moves it to Todo too (with Backlog, In Review and Done): a rejected idea is approved again, a stopped run gets a follow-up. Todo and In Progress are still left alone.
   Files: `src/dex/linear.py`, `tests/test_linear.py`, `design/32_linear.md`
 
