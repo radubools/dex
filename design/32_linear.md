@@ -56,6 +56,19 @@ Each side remembers what it last wrote and read (`pushed_state`,
 Labels: "Code size" and "Asset size" groups (`code ≤100`, `assets ≤1k`, the
 estimate's order of magnitude) and a "dex project" group.
 
+## Links both ways
+
+- **Linear to dex.** Each issue has a "dex idea" attachment, and new issues also
+  have an "open in dex" link in their footer. Both point at
+  `<dex_url>?project=<p>&view=ideas&package=ideas/<p>/<slug>`, which opens the
+  idea in the Ideas view (`linear.idea_url`). `dex_url` defaults to
+  `http://radus-mac-studio.tail4c49c.ts.net:4318/`, the web UI over Tailscale,
+  and `~/.dex/linear.json` can override it. `linear_issues.dex_link` records
+  what was linked, so a new address is linked again (60 issues per tick).
+- **dex to Linear.** `/api/ideas` gives each idea its issue (`linear`:
+  identifier and URL). The Ideas list shows Linear's mark at the end of the
+  row, which opens the issue in a new tab.
+
 ## Shipping
 
 The run of a mirrored idea is told (prompts.power_prompt) to work in a

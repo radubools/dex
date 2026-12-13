@@ -746,6 +746,9 @@ pre, code, .code-view, .md-code, .tool-out, .error-box, .diff-line code {
 }
 .asset-main .asset-name { flex: none; max-width: 100%; }
 .asset-size { font-size: 11px; color: var(--muted); white-space: nowrap; }
+/* An idea's Linear issue, at the end of its row (PackageLibrary LinearLink). */
+.linear-link { display: inline-flex; align-items: center; margin-left: 8px; padding: 3px; border-radius: 4px; color: var(--muted); cursor: pointer; flex: none; }
+.linear-link:hover, .linear-link:focus-visible { color: #5e6ad2; background: color-mix(in srgb, #5e6ad2 12%, transparent); outline: none; }
 
 /* ---------------- viewer ---------------- */
 

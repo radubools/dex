@@ -543,6 +543,8 @@ export type PackageEntry = {
   taskId?: string | null
   /** When its tasks last did anything, in seconds: the Library shows the latest first. */
   lastActivity?: number | null
+  /** An idea's Linear issue, when it is mirrored there (design/32). */
+  linear?: { identifier: string; url: string } | null
 }
 
 /** A tag and how many packages carry it, for the Library's filter pills. */

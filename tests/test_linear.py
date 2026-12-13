@@ -317,7 +317,7 @@ async def test_a_finished_idea_ships_a_pull_request_comments_and_merges_into_dev
     await ship.ship(sync, await m.tasks.get(idea.id), r)
     r = await row(sync, idea)
     assert r.ship["pr"] == "https://github.com/o/r/pull/9" and r.ship["develop"] == "merged"
-    assert fake.links == [(r.issue_id, "https://github.com/o/r/pull/9")]
+    assert (r.issue_id, "https://github.com/o/r/pull/9") in fake.links
     assert any("Adds b." in body and "pull/9" in body for _, body in fake.comments)
     assert (repo / "b.txt").exists()  # merged into develop
     assert _git(repo, "branch", "--show-current") == "develop"
@@ -364,3 +364,30 @@ def test_an_idea_about_dex_goes_to_dex_whatever_project_proposed_it():
     assert linear.linear_project_for(t, "anything", mapping) == "dex"
     t.project = "yoga"
     assert linear.linear_project_for(t, "src/dex/x.py", mapping) is None
+
+
+async def test_each_issue_links_back_to_its_idea_in_dex(setup, config):
+    m, sync, fake = setup
+    sync.mapping.dex_url = "http://studio.ts.net:4318/"
+    (idea,) = await propose(m, "Fix the parser")
+    counts = await sync.sync()
+    want = (f"http://studio.ts.net:4318/?project={config.default_project}&view=ideas"
+            f"&package=ideas/{config.default_project}/{idea.slug}")
+    (issue_id,) = fake.issues
+    assert counts["linked"] == 1 and fake.links == [(issue_id, want)]
+    assert f"[open in dex]({want})" in fake.issues[issue_id]["description"]
+    assert strip_footer(fake.issues[issue_id]["description"])[1] == idea.id
+    await sync.sync()
+    assert len(fake.links) == 1  # linked once
+    sync.mapping.dex_url = "http://elsewhere:4318"
+    await sync.sync()
+    assert fake.links[-1][1].startswith("http://elsewhere:4318/?project=")  # a new address is linked again
+
+
+async def test_the_ideas_view_gets_each_ideas_issue(setup):
+    m, sync, fake = setup
+    a, b = await propose(m, "One", "Two")
+    await sync.sync()
+    issues = await LinearStore(m.tasks.db).issues_for([a.id, b.id, "nope"])
+    assert set(issues) == {a.id, b.id}
+    assert issues[a.id]["identifier"].startswith("DEX-") and issues[a.id]["url"].startswith("https://linear.app/")
