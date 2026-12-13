@@ -585,14 +585,17 @@ class TaskStore:
         """Record how full the context window is after the latest model call."""
         await self.db.pool.execute("UPDATE tasks SET context_tokens = $2 WHERE id = $1", task_id, tokens)
 
-    async def sessions_without_context(self) -> list[tuple[str, str]]:
-        """(task id, session id) of every task not running that has no context size."""
+    async def sessions_without_context(self) -> list[tuple[str, str, str | None]]:
+        """(task id, session id, model) of every task not running that has no
+        context size. Which of those could still get one is the caller's to
+        decide (`dex.transcripts.backfill` skips the providers that never
+        write a transcript)."""
         rows = await self.db.pool.fetch(
-            """SELECT id, session_id FROM tasks
+            """SELECT id, session_id, model FROM tasks
                 WHERE context_tokens IS NULL AND session_id IS NOT NULL
                   AND state NOT IN ('running', 'awaiting_input')"""
         )
-        return [(r["id"], r["session_id"]) for r in rows]
+        return [(r["id"], r["session_id"], r["model"]) for r in rows]
 
     async def fill_context_tokens(self, sizes: dict[str, int]) -> int:
         """Give tasks the context size found for them, unless a run wrote one first."""
@@ -603,6 +606,23 @@ class TaskStore:
                  FROM unnest($1::text[], $2::bigint[]) AS s(id, tokens)
                 WHERE t.id = s.id AND t.context_tokens IS NULL""",
             list(sizes), list(sizes.values()),
+        )
+        return int(result.rsplit(" ", 1)[-1])
+
+    async def mark_context_unfound(self, task_ids: list[str]) -> int:
+        """Record that the transcript walk found nothing for these tasks, so a
+        later startup does not walk the whole projects tree for them again.
+
+        Zero is the mark: the panel shows nothing for a zero, exactly as for a
+        null (`formatContextTokens`), and a resumed run's first call overwrites
+        it with the real figure.
+        """
+        if not task_ids:
+            return 0
+        result = await self.db.pool.execute(
+            """UPDATE tasks SET context_tokens = 0
+                WHERE id = ANY($1::text[]) AND context_tokens IS NULL""",
+            task_ids,
         )
         return int(result.rsplit(" ", 1)[-1])
 
