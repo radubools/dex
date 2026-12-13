@@ -72,6 +72,9 @@ estimate's order of magnitude) and a "dex project" group.
   `http://radus-mac-studio.tail4c49c.ts.net:4318/`, the web UI over Tailscale,
   and `~/.dex/linear.json` can override it. `linear_issues.dex_link` records
   what was linked, so a new address is linked again (60 issues per tick).
+- **The pending note.** Each idea carries its issue's address
+  (`options["linear"]`, filled in by the sync loop), and a pending idea's task
+  panel says it can be approved there or by moving that issue to Todo.
 - **dex to Linear.** `/api/ideas` gives each idea its issue (`linear`:
   identifier and URL). The Ideas list shows Linear's mark at the end of the
   row, which opens the issue in a new tab. Linear limits how fast attachments are made apart from

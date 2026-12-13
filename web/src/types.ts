@@ -56,6 +56,8 @@ export type Task = {
   canPrioritize?: boolean
   /** A todo's: only an approved one runs (design/24). */
   approval?: 'pending' | 'approved' | 'rejected' | null
+  /** The task's run options as stored (`linear`: a mirrored idea's issue address, design/32). */
+  options?: Record<string, unknown>
   /** A todo an ideation task proposed, not started yet. */
   canApprove?: boolean
   canReject?: boolean

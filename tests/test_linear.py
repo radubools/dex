@@ -450,3 +450,13 @@ def test_the_dex_project_mirrors_to_linears_dex_and_issues_there_come_back_to_it
     t = Task(problem="p", title="t", slug="t", scope="power")
     t.project = "romans"
     assert linear.linear_project_for(t, "Change `src/dex/runner.py`", mapping) == "dex"
+
+
+async def test_each_idea_carries_its_issues_address(setup):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Named")
+    await sync.sync()
+    row = await LinearStore(m.tasks.db).get(idea.id)
+    task = await m.tasks.get(idea.id)
+    assert task.options["linear"] == row.url
+    assert task.options["approval"] == "pending" and task.options["proposed"]  # the rest kept
