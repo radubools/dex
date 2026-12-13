@@ -115,10 +115,15 @@ ANSWER = "ANSWER.md"
 ANSWERED = "**dex's answer:**"
 REJECTED = "REJECTED.md"
 CANCELED_NOTE = "**dex canceled this:**"
+QUESTION_NOTE = "**dex has a question:**"
+ANSWERED_IN_DEX = "**Answered in dex:**"
+#: How often a run waiting on a question reads its issue for a reply.
+QUESTION_POLL_S = 15.0
 PICKED_UP = "dex is running a follow-up,"
 #: How the comments dex posts begin (ship.py, push), told apart from the operator's.
 DEX_COMMENTS = ("**Pull request:**", "dex's run failed", "dex finished this", "dex could not ship",
-                "Not merged locally", "Could not merge", PICKED_UP, ANSWERED, CANCELED_NOTE)
+                "Not merged locally", "Could not merge", PICKED_UP, ANSWERED, CANCELED_NOTE,
+                QUESTION_NOTE, ANSWERED_IN_DEX)
 ACTIVE = (TaskState.QUEUED, TaskState.RUNNING, TaskState.AWAITING_INPUT, TaskState.BLOCKED, TaskState.PAUSED)
 #: dex's footer, as written and as Linear gives it back: it rewrites Markdown
 #: it stores (`_a `b` c_` comes back as `*a* `b` *c*`, links in `<>`).
@@ -1165,13 +1170,107 @@ def reply_target(task: Task) -> str | None:
     return comment_id if comment_id and attempt == str(task.attempt) else None
 
 
-async def comment(client: Client, issue_id: str, body: str, reply_to: str | None = None) -> None:
-    """A comment on the issue; with `reply_to`, a reply in that comment's thread."""
+async def comment(client: Client, issue_id: str, body: str, reply_to: str | None = None) -> str | None:
+    """A comment on the issue; with `reply_to`, a reply in that comment's thread.
+    Returns the new comment's id."""
     made: dict[str, Any] = {"issueId": issue_id, "body": body}
     if reply_to:
         made["parentId"] = reply_to
-    await client.gql("""mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success } }""",
-                     {"input": made})
+    data = await client.gql("""mutation($input: CommentCreateInput!) {
+      commentCreate(input: $input) { success comment { id } } }""", {"input": made})
+    return ((data.get("commentCreate") or {}).get("comment") or {}).get("id")
+
+
+def question_text(question: str, options: list[str], link: str) -> str:
+    """A run's question as a comment: numbered options, and where else to answer."""
+    lines = [QUESTION_NOTE, "", question.strip()]
+    if options:
+        lines += [""] + [f"{n}. {o.strip()}" for n, o in enumerate(options, 1)]
+    lines += ["", "Reply here with the number of an option, or in your own words; or answer it in "
+              f"[dex]({link}). The run is waiting for the answer."]
+    return "\n".join(lines)
+
+
+def reply_answer(reply: str, options: list[str]) -> str:
+    """What a reply on the issue answers: the option a bare number (or
+    "option 2") names, else the reply as written, for the run to follow."""
+    m = re.fullmatch(r"\s*(?:option\s*)?#?(\d+)[.)]?\s*", reply, re.I)
+    if m and 1 <= int(m.group(1)) <= len(options):
+        return options[int(m.group(1)) - 1]
+    return reply.strip()
+
+
+async def relay_question(tasks: Any, task: Task, question: str, options: list[str],
+                         answer: Any, posted: dict[str, Any], client: Client | None = None,
+                         poll_s: float | None = None) -> None:
+    """Post a run's question to its idea's Linear issue, then read the issue
+    every `QUESTION_POLL_S` for the operator's reply, and give the first one
+    to `answer` (the parked question's future; dex's own answer may come
+    first, and then this is cancelled). `posted` gets the question comment's
+    id, so the caller can say on the issue that dex answered it instead."""
+    try:
+        store = LinearStore(tasks.db)
+        row = await store.get(task.id)
+    except Exception:
+        return
+    if row is None:
+        return
+    own = client is None
+    client = client or Client(credentials())
+    try:
+        posted["issue_id"] = row.issue_id
+        posted["id"] = await comment(client, row.issue_id,
+                                     question_text(question, options, idea_url(Mapping.load().dex_url, task)))
+        asked_at = time.time()
+        while True:
+            await asyncio.sleep(QUESTION_POLL_S if poll_s is None else poll_s)
+            try:
+                thread = await issue_thread(client, row.issue_id)
+            except Exception as exc:
+                log.info("could not read %s for a reply to the question: %s", row.identifier, exc)
+                continue
+            replies = [c for c in thread["comments"] if not c.get("dex") and (
+                (c.get("parent") or {}).get("id") == posted["id"] or _after(c, asked_at))]
+            if not replies:
+                continue
+            reply = replies[0]
+            posted["answered_by_linear"] = True
+            row = await store.get(task.id) or row
+            await store.update(task.id, seen_comments=sorted(set(row.seen_comments) | {reply["id"]}))
+            answer(reply_answer(reply.get("body") or "", options))
+            return
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.warning("could not relay %s's question to Linear: %s", row.identifier, exc)
+    finally:
+        if own:
+            await client.close()
+
+
+def _after(c: dict[str, Any], since: float) -> bool:
+    """A top-level comment made after `since` (a reply in another thread is about something else)."""
+    from datetime import datetime  # noqa: PLC0415
+
+    if (c.get("parent") or {}).get("id"):
+        return False
+    try:
+        return datetime.fromisoformat((c.get("createdAt") or "").replace("Z", "+00:00")).timestamp() > since
+    except ValueError:
+        return False
+
+
+async def answered_in_dex(posted: dict[str, Any], answer: str) -> None:
+    """Say on the issue that the question it was asked was answered in dex."""
+    if not posted.get("id") or posted.get("answered_by_linear"):
+        return
+    client = Client(credentials())
+    try:
+        await comment(client, posted["issue_id"], f"{ANSWERED_IN_DEX} {answer}", reply_to=posted["id"])
+    except Exception as exc:
+        log.info("could not note the answer on Linear: %s", exc)
+    finally:
+        await client.close()
 
 
 def newest_request(new: list[dict[str, Any]]) -> str | None:

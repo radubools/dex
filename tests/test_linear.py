@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -99,11 +100,12 @@ class FakeLinear:
                 {"id": f"c-{n}", "body": body, "createdAt": at, "user": {"id": USERS[who], "name": who}, "parent": None}
                 for n, (iid, body, at, who) in enumerate(self.thread) if iid == v["id"]]}}})
         if "commentCreate" in q:
+            made_id = f"c-{len(self.thread)}"
             self.comments.append((v["input"]["issueId"], v["input"]["body"]))
             self.replies.append(v["input"].get("parentId"))
             self.thread.append((v["input"]["issueId"], v["input"]["body"], "2026-12-13T00:00:00.000Z",
                                 "dex" if app else "Radu"))
-            return self.ok({"commentCreate": {"success": True}})
+            return self.ok({"commentCreate": {"success": True, "comment": {"id": made_id}}})
         if "attachmentLinkURL" in q:
             if self.limit_links is not None and len(self.links) >= self.limit_links:
                 return httpx.Response(200, json={"errors": [{"message": "ratelimit exceeded"}]})
@@ -800,3 +802,54 @@ async def test_a_follow_up_that_only_answers_on_an_unmerged_branch_replies_not_s
         [((issue_id, "**dex's answer:**\n\nNo: b is a new file."), question)]  # no second pull request comment
     await sync.sync()
     assert fake.issues[issue_id]["stateId"] == STATES[IN_REVIEW]
+
+
+def test_a_reply_names_an_option_by_number_or_says_its_own():
+    from dex.linear import reply_answer
+    options = ["Keep the allowlist", "Drop find too"]
+    assert reply_answer("2", options) == "Drop find too"
+    assert reply_answer(" option 1. ", options) == "Keep the allowlist"
+    assert reply_answer("3", options) == "3"
+    assert reply_answer("Neither: ask me first.", options) == "Neither: ask me first."
+
+
+async def test_a_question_goes_to_the_issue_and_the_operators_reply_answers_it(as_app):
+    from dex.linear import relay_question
+    m, sync, fake = as_app
+    (idea,) = await propose(m, "Narrow the allowlist")
+    await m.todos.decide(idea.id, "approved")
+    await sync.sync()
+    (issue_id,) = fake.issues
+    task = await m.tasks.get(idea.id)
+    got: list[str] = []
+    posted: dict = {}
+    relay = asyncio.create_task(relay_question(m.tasks, task, "Which way?", ["Keep it", "Drop it"],
+                                               got.append, posted, client=sync.client(), poll_s=0.01))
+    for _ in range(100):
+        if posted.get("id"):
+            break
+        await asyncio.sleep(0.01)
+    body = fake.comments[-1][1]
+    assert body.startswith("**dex has a question:**\n\nWhich way?\n\n1. Keep it\n2. Drop it")
+    assert "view=ideas" in body and fake.thread[-1][3] == "dex"
+    await asyncio.sleep(0.05)
+    assert not got  # dex's own comment is not an answer
+    fake.thread.append((issue_id, "2", "2099-01-01T00:00:00.000Z", "Radu"))
+    await asyncio.wait_for(relay, 2)
+    assert got == ["Drop it"] and posted["answered_by_linear"]
+    assert f"c-{len(fake.thread) - 1}" in (await row(sync, idea)).seen_comments  # not news to a follow-up
+
+
+async def test_a_question_answered_in_dex_says_so_on_the_issue(as_app, monkeypatch):
+    from dex.linear import answered_in_dex
+    m, sync, fake = as_app
+    (idea,) = await propose(m, "Narrow the allowlist")
+    await sync.sync()
+    (issue_id,) = fake.issues
+    real, transport = linear.Client, sync._transport
+    monkeypatch.setattr(linear, "Client", lambda auth, *a, **k: real(auth, transport=transport))
+    await answered_in_dex({"id": "c-7", "issue_id": issue_id}, "Keep it")
+    assert (fake.comments[-1], fake.replies[-1]) == ((issue_id, "**Answered in dex:** Keep it"), "c-7")
+    before = len(fake.comments)
+    await answered_in_dex({"id": "c-7", "issue_id": issue_id, "answered_by_linear": True}, "Keep it")
+    assert len(fake.comments) == before

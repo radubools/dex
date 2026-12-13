@@ -443,6 +443,14 @@ class TaskRunner:
             if self.task.state is TaskState.AWAITING_INPUT:
                 self.set_state(TaskState.RUNNING)
 
+    def _answer_pending(self, key: str, value: Any) -> bool:
+        """Answer a parked question from elsewhere than the API (Linear)."""
+        future = self.task.pending.get(key)
+        if future is None or future.done():
+            return False
+        future.set_result(value)
+        return True
+
     async def _auto_answer(self, kind: str, options: list[str]) -> str | None:
         """The answer dex gives on the operator's behalf, or None to ask them.
 
@@ -530,7 +538,26 @@ class TaskRunner:
             if auto is not None:
                 self.emit("question_answered", id=question_id, answer=auto, auto=True)
                 return {"content": [{"type": "text", "text": auto}]}
-            answer = await self._park(question_id, "waiting on a clarifying question")
+            # An idea mirrored to Linear asks there too: the operator can reply
+            # on the issue, read every QUESTION_POLL_S (linear.relay_question).
+            posted: dict[str, Any] = {}
+            relay = None
+            if self.task.is_power:
+                from .linear import relay_question  # noqa: PLC0415
+
+                relay = asyncio.create_task(relay_question(
+                    self.store, self.task, question, options,
+                    lambda value: self._answer_pending(question_id, value), posted),
+                    name=f"dex-linear-question-{self.task.slug}")
+            try:
+                answer = await self._park(question_id, "waiting on a clarifying question")
+            finally:
+                if relay is not None:
+                    relay.cancel()
+            if relay is not None and not posted.get("answered_by_linear"):
+                from .linear import answered_in_dex  # noqa: PLC0415
+
+                asyncio.create_task(answered_in_dex(posted, str(answer)))
             self.emit("question_answered", id=question_id, answer=answer)
             asyncio.create_task(
                 self._remember_answer(question, options, str(answer))
