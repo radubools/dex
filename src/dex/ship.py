@@ -15,7 +15,9 @@ request's text in `PR.md` in its directory. Then, in this order:
    so a reload cannot cut it short; `settle_merges` reads its outcome after.
 
 A run that changed nothing, or a project with no repository, ships its report
-as the comment and goes to Done with no pull request.
+as the comment and goes to Done with no pull request. A follow-up that answered
+a question (`ANSWER.md`) posts the answer as a reply to that question, in
+place of that comment, or beside the pull request when it changed code too.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .linear import Client, Row, branch_name, comment
+from .linear import ANSWERED, Client, Row, answer_text, branch_name, comment
 
 if TYPE_CHECKING:
     from .linear import LinearSync
@@ -110,7 +112,8 @@ async def _ship(sync: LinearSync, client: Client, task: Task, row: Row) -> None:
             if ahead.strip() in ("", "0"):
                 reason = f"`{branch}` has no commits beyond `{BASE}`"
     if reason:
-        await comment(client, row.issue_id, f"dex finished this, with no pull request: {reason}.\n\n{text}")
+        if not await _answer(client, task, row, directory):
+            await comment(client, row.issue_id, f"dex finished this, with no pull request: {reason}.\n\n{text}")
         state.update(done=True, pr=None)
         await sync.store.update(task.id, ship=state)
         return
@@ -128,10 +131,23 @@ async def _ship(sync: LinearSync, client: Client, task: Task, row: Row) -> None:
       attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success } }""",
                      {"issueId": row.issue_id, "url": url, "title": "Pull request"})
     await comment(client, row.issue_id, f"**Pull request:** {url}\n\n{text}")
+    await _answer(client, task, row, directory)
     state.update(done=True, pr=url, branch=branch)
     await sync.store.update(task.id, ship=state)
     sync.wake()
     await merge_into_develop(sync, client, task, row, repo, branch, state)
+
+
+async def _answer(client: Client, task: Task, row: Row, directory: Path) -> bool:
+    """A follow-up's ANSWER.md, as a reply to the question it answers."""
+    answer = answer_text(directory)
+    if not answer:
+        return False
+    options = task.options or {}
+    follow_up = str(options.get("follow_up")) == str(task.attempt)
+    reply_to = options.get("follow_up_comment") if follow_up else None
+    await comment(client, row.issue_id, f"{ANSWERED}\n\n{answer}", reply_to=reply_to)
+    return True
 
 
 async def _pull_request(repo: Path, task: Task, row: Row, branch: str, text: str) -> str:

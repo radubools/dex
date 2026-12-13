@@ -453,7 +453,9 @@ def power_prompt(problem: str, task_dir: Path, workspace: Path, ship: dict | Non
             "\n\n## This is a follow-up\n\n"
             f"An earlier attempt at this has run. Read `{follow_up}` first: it holds the Linear issue's "
             "description and comments, the new ones marked, and says how to find the request to carry "
-            "out now. That request comes before the original one above where they differ."
+            "out now. That request comes before the original one above where they differ. If it is only "
+            f"a question, answer it in `{task_dir}/ANSWER.md` and change nothing: dex posts the answer "
+            "on the issue as a reply."
         )
     if not ship:
         return brief
