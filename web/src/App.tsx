@@ -668,6 +668,9 @@ export default function App() {
   const mayRun = unrestricted || can(me.user, 'run_tasks')
   const mayDesign = unrestricted || can(me.user, 'design')
   const mayManageProjects = unrestricted || can(me.user, 'manage_projects')
+  // Skills are admin-only, but an open install has no admin to sign in as:
+  // the server lets it manage them, so the menu must too.
+  const mayManageSkills = unrestricted || can(me.user, 'manage_users')
 
   if (fatal) {
     return (
@@ -815,12 +818,9 @@ export default function App() {
           {menuItem('📺', 'Review feed', view === 'feed', () => showView('feed'))}
           <hr className="thread-divider" aria-hidden="true" />
           {menuItem('💰', 'Cost dashboard', showCosts, () => showPane('costs'))}
-          {me?.user && can(me.user, 'manage_users') && (
-            <>
-              {menuItem('🧩', 'Skills', showSkills, () => showPane('skills'))}
-              {menuItem('👥', 'Users and access', showUsers, () => showPane('users'))}
-            </>
-          )}
+          {mayManageSkills && menuItem('🧩', 'Skills', showSkills, () => showPane('skills'))}
+          {me?.user && can(me.user, 'manage_users') &&
+            menuItem('👥', 'Users and access', showUsers, () => showPane('users'))}
           {me?.user?.username && menuItem('🔑', 'Change my password', false, () => setShowPassword(true))}
           {me?.user && menuItem(
             '🚪',
@@ -1158,7 +1158,7 @@ export default function App() {
       {/* Gated the same way and for the same reason: the endpoint refuses a
           caller without the capability, so this only avoids rendering a pane
           that would come back empty. */}
-      {showSkills && can(me.user, 'manage_users') && (
+      {showSkills && mayManageSkills && (
         <Suspense fallback={null}>
           <SkillAdmin
             projects={projects}
