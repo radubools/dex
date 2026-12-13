@@ -29,6 +29,7 @@ class FakeLinear:
         self.issues: dict[str, dict] = {}
         self.comments: list[tuple[str, str]] = []
         self.links: list[tuple[str, str]] = []
+        self.limit_links: int | None = None
         self.clock = 0
         self.calls: list[str] = []
 
@@ -75,6 +76,8 @@ class FakeLinear:
             self.comments.append((v["input"]["issueId"], v["input"]["body"]))
             return self.ok({"commentCreate": {"success": True}})
         if "attachmentLinkURL" in q:
+            if self.limit_links is not None and len(self.links) >= self.limit_links:
+                return httpx.Response(200, json={"errors": [{"message": "ratelimit exceeded"}]})
             self.links.append((v["issueId"], v["url"]))
             return self.ok({"attachmentLinkURL": {"success": True}})
         if "issues(filter" in q:
@@ -425,3 +428,25 @@ async def test_issues_move_to_the_project_their_dex_project_maps_to(setup):
     assert await sync.move_projects() == []  # nothing left to move
     back = await sync.move_projects(to="games")  # the undo
     assert back and (await store.get(a.id)).project == "games"
+
+
+async def test_a_rate_limit_on_links_pauses_linking_not_the_sync(setup):
+    m, sync, fake = setup
+    a, b = await propose(m, "One", "Two")
+    fake.limit_links = 1
+    counts = await sync.sync()
+    assert counts["created"] == 2 and counts["linked"] == 1  # the second was refused; no error
+    assert sync._links_paused_until > 0
+    assert (await sync.sync())["linked"] == 0  # still waiting
+    sync._links_paused_until = 0
+    fake.limit_links = None
+    assert (await sync.sync())["linked"] == 1
+
+
+def test_the_dex_project_mirrors_to_linears_dex_and_issues_there_come_back_to_it():
+    mapping = Mapping()
+    assert mapping.projects["dex"] == "dex" == mapping.projects["power"]
+    assert mapping.homes["dex"] == "dex"
+    t = Task(problem="p", title="t", slug="t", scope="power")
+    t.project = "romans"
+    assert linear.linear_project_for(t, "Change `src/dex/runner.py`", mapping) == "dex"
