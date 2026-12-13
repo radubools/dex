@@ -474,6 +474,12 @@ bringing a change in: **do not merge into any checkout, and do not push.** dex d
    `git -C {repo} worktree add ~/.dex-power/{slug} -b {branch} origin/main`
    (if `{branch}` exists already, from an earlier attempt: `git -C {repo} worktree add ~/.dex-power/{slug} {branch}`,
    then `git merge origin/main` in it, since that attempt's pull request may have been merged already).
+   Then connect the worktree to the checkout's symlinks — in dex's repository, `assets/` and
+   `datasets/`, the real data the tests read; a fresh worktree carries only their README
+   placeholders, and tests fail without them:
+   `{workspace}/.venv/bin/python {workspace}/scripts/link_worktree.py ~/.dex-power/{slug}`
+   (idempotent; `--dry-run` first if you like; it leaves the worktree's `git status` as clean
+   as the checkout's).
 2. Make the change and test it there, then commit it on `{branch}` (several commits are fine).
    **Do not edit `CHANGELOG.md`** or any other file the whole repository shares as a running
    log, whatever its AGENTS.md says: every branch adding to one conflicts with every other, and
