@@ -585,6 +585,7 @@ class LinearSync:
         self._loop: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
         self._shipping: asyncio.Task[Any] | None = None
+        self._upstream: Any = None
         self.status: dict[str, Any] = {"lastSync": None, "error": None}
         self._links_paused_until = 0.0
 
@@ -617,9 +618,25 @@ class LinearSync:
                 if await self.enabled():
                     await self.sync()
                     self.status = {"lastSync": time.time(), "error": None}
+                    await self.follow_upstream()
             except Exception as exc:
                 log.exception("the Linear mirror could not sync")
                 self.status = {"lastSync": self.status.get("lastSync"), "error": str(exc)[:300]}
+
+    async def follow_upstream(self) -> None:
+        """GitHub's `main` into the local `main` and `develop` (upstream.py),
+        never while a ship is under way. Only the live loop calls it: a test's
+        sync() must not touch the real checkouts."""
+        from .upstream import Upstream  # noqa: PLC0415
+
+        if self._shipping is not None and not self._shipping.done():
+            return
+        if self._upstream is None:
+            self._upstream = Upstream(self)
+        try:
+            await self._upstream.tick()
+        except Exception:
+            log.exception("could not follow GitHub's main")
 
     async def move_projects(self, *, dry_run: bool = False,
                             to: str | None = None) -> list[tuple[str, str, str]]:

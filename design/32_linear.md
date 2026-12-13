@@ -190,3 +190,23 @@ and merging the pull requests on GitHub brings `main` up to it.
 - **One ship at a time.** Shipping waits its turn in the loop; a slow push
   holds the next one.
 
+**The changelog is written on `main`, not on branches.** Every branch that adds
+to `CHANGELOG.md` conflicts with every other one, so a shipping run leaves the
+file alone (prompts.power_prompt) and puts its entry in PR.md's `## Changelog`
+section; an edit left on the branch is taken off in a commit of its own before
+the push (`ship.keep_changelog_out`). The entry is written when the pull request
+lands, below.
+
+**GitHub's `main` is followed locally** (`upstream.py`). GitHub cannot reach this
+computer, so each minute the live loop (never a test's `sync()`), with no ship
+under way, fetches `origin/main` for each repository ideas ship to and:
+fast-forwards the local `main` (never if it has commits of its own); finds the
+shipped ideas whose branch is now in `origin/main` (the repository merges with
+merge commits only, so a merged branch is an ancestor) and writes their PR.md
+entries into `CHANGELOG.md` under today's date, one commit pushed to `main`
+(`ship.landed`, `ship.changelog`); and merges `main` into `develop` in its own
+session (a reload in dex's repository), when `git merge-tree` says beforehand
+that it is clean. One that would conflict is left alone, noted on the issues
+that just landed, and not tried again until `main` moves (`upstream:blocked`).
+A repository not on `develop`, or mid-merge, is skipped.
+
