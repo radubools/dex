@@ -41,9 +41,14 @@ READ_ONLY_TOOLS = {"Read", "Glob", "Grep", "NotebookRead", "TodoWrite", "WebSear
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 
 #: First word of a shell command that the task is expected to run on its own.
+#: `find`, `sed` and `awk` are deliberately not here, though they read like the
+#: inspection tools beside them: each can run another program as a sub-command
+#: (`find -exec`, `awk system()`, sed's `e` command), which a check on the first
+#: word cannot see, so `find … -exec rm -rf {} +` slipped past the `DANGEROUS`
+#: list a literal `rm` hits. They go to the operator like any unlisted command.
 ALLOWED_COMMANDS = {
     "python", "python3", "pytest", "manim", "ls", "cat", "head", "tail", "wc",
-    "mkdir", "cp", "mv", "echo", "pwd", "which", "find", "grep", "sed", "awk",
+    "mkdir", "cp", "mv", "echo", "pwd", "which", "grep",
     "test", "true", "file", "ffmpeg", "ffprobe", "uv",
     # Building a widget and testing it. Both are named in every project guide,
     # and neither was allowed here: a design turn stopped for the operator on

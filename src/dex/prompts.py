@@ -687,7 +687,7 @@ and nothing else.
   instructions above — which still means asking the operator first, at the end,
   about code you have already run. Not the project's own `utils/`: that one is
   materialised from the skills and anything written there is undone.
-- Read what you need with `grep`, `sed`, and small scripts run through
+- Read what you need with `grep` and small scripts run through
   `{python}`. Prefer one pass over the whole project to a hundred separate
   reads.
 - Nothing outside `{task_dir}` is yours — not another project, not dex's own

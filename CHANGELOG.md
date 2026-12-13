@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-13
 
+- `find`, `sed` and `awk` are no longer auto-approved: each can run another program as a sub-command (`find -exec`, `awk system()`, sed's `e` command), and the allowlist checks only the first word of a command, so `find … -exec rm -rf {} +` slipped past the `DANGEROUS` list a literal `rm` hits (DEX-365). They go to the operator like any unlisted command; the sweep guidance no longer suggests `sed` for reading. On the other instance: none needed.
+  Files: `src/dex/permissions.py`, `src/dex/prompts.py`, `tests/test_permissions.py`
+
 - Fix: an OpenCode tool call was taken for background work when its output merely contained "moved to the background" or "running in the background" anywhere (DEX-365's run read CHANGELOG.md with `sed`, whose text mentions it), and a `Bash` tool (capitalised) counted as a subagent, so the finished task waited up to two hours on a job with no process. Now only OpenCode's notice on the result's first line (or `metadata.status == "running"`) counts, and a call with a `command`, or a tool named shell/bash/execute in any case, is a command, not a subagent. On the other instance: none needed.
   Files: `src/dex/opencode.py`, `tests/test_opencode.py`
 
