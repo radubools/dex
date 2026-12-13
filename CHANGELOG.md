@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-13
 
+- Every run of a Linear-mirrored idea, the first included, now reads the issue's comments: a question asked before the idea was approved (DEX-365, approved in dex two minutes after the question) was never seen, because comments reached only follow-ups. As the run starts, `linear_context` (replacing `follow_up_brief`) fetches the description and comments; if any operator comment has not been shown to a run of the idea, or the attempt is a follow-up, it writes FOLLOWUP.md (new comments marked NEW by id, not by time), records the newest new comment's thread as `reply_to` = `<attempt>:<comment id>` (replacing `follow_up_comment`), and adds every comment id to `linear_issues.seen_comments` (new JSONB column). Moving an issue to Todo no longer writes FOLLOWUP.md itself; the run does, so comments added after the move are included. ship.py replies with ANSWER.md to `reply_target(task)`. On the other instance: none needed (the column is added on start; existing ideas' runs see their operator comments as new once).
+  Files: `src/dex/linear.py`, `src/dex/ship.py`, `src/dex/prompts.py`, `src/dex/runner.py`, `src/dex/schema.sql`, `tests/test_linear.py`, `design/32_linear.md`
+
 - `find`, `sed` and `awk` are no longer auto-approved: each can run another program as a sub-command (`find -exec`, `awk system()`, sed's `e` command), and the allowlist checks only the first word of a command, so `find … -exec rm -rf {} +` slipped past the `DANGEROUS` list a literal `rm` hits (DEX-365). They go to the operator like any unlisted command; the sweep guidance no longer suggests `sed` for reading. On the other instance: none needed.
   Files: `src/dex/permissions.py`, `src/dex/prompts.py`, `tests/test_permissions.py`
 
