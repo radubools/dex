@@ -53,6 +53,9 @@ Linear to dex (polled every 30 s; dex has no public URL for webhooks):
   idea in its project's home dex project (a "dex project" label can name
   another), with its description as SPEC.md.
 - A changed description rewrites SPEC.md while the idea has not started.
+  Only a change to the words counts: Linear rewrites the Markdown it is given
+  (code spans joined onto one line, `*` bullets, its own emphasis around the
+  footer), and adding a link to an issue changes it too (`linear.same_text`).
 - **Priority** orders the approved ideas waiting to run (urgent first, none
   last, then the oldest). New ideas get it from their severity: high is High,
   medium is Medium, low is Low, incremental is none.

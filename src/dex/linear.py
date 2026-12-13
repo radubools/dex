@@ -94,7 +94,16 @@ SIZE_NAMES = ["≤1", "≤10", "≤100", "≤1k", "≤10k", "≤100k", "≤1M"]
 CODE_GROUP, ASSET_GROUP, PROJECT_GROUP = "Code size", "Asset size", "dex project"
 
 ACTIVE = (TaskState.QUEUED, TaskState.RUNNING, TaskState.AWAITING_INPUT, TaskState.BLOCKED, TaskState.PAUSED)
-FOOTER = re.compile(r"\n*---\n_Mirrored from dex: task `([0-9a-f]+)`[^\n]*_\s*$")
+#: dex's footer, as written and as Linear gives it back: it rewrites Markdown
+#: it stores (`_a `b` c_` comes back as `*a* `b` *c*`, links in `<>`).
+FOOTER = re.compile(r"\n*---\s*\n\s*[_*]?Mirrored from dex: task[_*]?\s*`([0-9a-f]+)`.*\Z", re.S)
+#: What Linear's rewriting leaves alone: words, not spacing or emphasis.
+_FORMATTING = re.compile(r"[\s*_`<>\\-]+")
+
+
+def same_text(a: str, b: str) -> bool:
+    """Whether two specs differ only in formatting (Linear's rewrite of one)."""
+    return _FORMATTING.sub("", a) == _FORMATTING.sub("", b)
 
 
 class LinearError(RuntimeError):
@@ -696,9 +705,16 @@ class LinearSync:
         digest = spec_hash(spec)
         if spec and digest != row.spec_hash and task.state is TaskState.TODO and not task.started_at:
             directory = task.output_dir(self.m.config.assets_dir, self.m.config.default_project)
-            with contextlib.suppress(OSError):
-                directory.mkdir(parents=True, exist_ok=True)
-                (directory / "SPEC.md").write_text(spec + "\n", encoding="utf-8")
+            try:
+                current = (directory / "SPEC.md").read_text(encoding="utf-8")
+            except OSError:
+                current = ""
+            # Linear rewrites the Markdown it is given, and adding a link to an
+            # issue changes it too: only an edit to the words is the operator's.
+            if not same_text(strip_footer(current)[0], spec):
+                with contextlib.suppress(OSError):
+                    directory.mkdir(parents=True, exist_ok=True)
+                    (directory / "SPEC.md").write_text(spec + "\n", encoding="utf-8")
             fields["spec_hash"] = digest
         await self.store.update(row.task_id, **fields)
 
