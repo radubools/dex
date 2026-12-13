@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-13
 
+- `find`, `sed` and `awk` are no longer auto-approved: each can run another program as a sub-command (`find -exec`, `awk system()`, sed's `e` command), and the allowlist checks only the first word of a command, so `find … -exec rm -rf {} +` slipped past the `DANGEROUS` list a literal `rm` hits (DEX-365). They go to the operator like any unlisted command; the sweep guidance no longer suggests `sed` for reading. On the other instance: none needed.
+  Files: `src/dex/permissions.py`, `src/dex/prompts.py`, `tests/test_permissions.py`
+
 - A Linear follow-up whose request is only a question gets an answer, not a change. When an issue moves back to Todo, dex records the thread of the newest comment the operator made since the last attempt (`follow_up_comment` option); FOLLOWUP.md and the power brief tell the run to investigate and write the answer to `ANSWER.md`, committing nothing. Shipping posts ANSWER.md as a reply in that comment's thread, headed "**dex's answer:**", in place of the no-pull-request report, and the issue goes to Done; with a code change too, the answer is posted beside the pull request comment. `comment()` takes a `reply_to`; the thread query reads comment ids and parents; a previous ANSWER.md moves to `previous/attempt-<n>/` with PR.md and report.md. On the other instance: none needed.
   Files: `src/dex/linear.py`, `src/dex/ship.py`, `src/dex/prompts.py`, `tests/test_linear.py`, `design/32_linear.md`
 
