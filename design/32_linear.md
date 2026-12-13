@@ -8,7 +8,7 @@ before anyone reviews it.
 
 | dex project | Linear project | Repository |
 |---|---|---|
-| power | dex | `~/dex` |
+| dex (and power, its project before 2026-12-13) | dex | `~/dex` |
 | ml | ml-workshop | `~/games` |
 | romans | romans | `~/games` |
 | chinese | chinese | `~/games` |
@@ -74,7 +74,9 @@ estimate's order of magnitude) and a "dex project" group.
   what was linked, so a new address is linked again (60 issues per tick).
 - **dex to Linear.** `/api/ideas` gives each idea its issue (`linear`:
   identifier and URL). The Ideas list shows Linear's mark at the end of the
-  row, which opens the issue in a new tab.
+  row, which opens the issue in a new tab. Linear limits how fast attachments are made apart from
+  its hourly budget; when it refuses one, linking waits 10 minutes and the rest
+  of the sync carries on (20 links per tick).
 
 ## Shipping
 

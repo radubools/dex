@@ -61,18 +61,22 @@ CONFIG_FILE = Path.home() / ".dex" / "linear.json"
 DEX_URL = "http://radus-mac-studio.tail4c49c.ts.net:4318/"
 #: At most this many issues given their dex link per tick (the first ticks
 #: after this shipped link every issue made before it).
-LINKS_PER_TICK = 60
+LINKS_PER_TICK = 20
+#: Linear limits how fast attachments are made, apart from its hourly request
+#: budget: when it says so, linking waits this long and the rest of the sync
+#: carries on.
+LINK_PAUSE_S = 600
 
 #: dex project -> Linear project (by name). Projects not here are not mirrored.
 PROJECTS = {
-    "power": "dex",
+    "power": "dex", "dex": "dex",
     "ml": "ml-workshop", "romans": "romans", "chinese": "chinese", "games": "many-builders",
     "investments": "investments",
     "interviews": "interviews",
 }
 #: Linear project -> the dex project an issue made in Linear goes to, unless a
 #: "dex project" label names another.
-HOMES = {"dex": "power", "ml-workshop": "ml", "romans": "romans", "chinese": "chinese",
+HOMES = {"dex": "dex", "ml-workshop": "ml", "romans": "romans", "chinese": "chinese",
          "many-builders": "games", "investments": "investments", "interviews": "interviews"}
 #: Linear project -> the repository its code changes go to (ship.py).
 REPOS = {"dex": "~/dex", "ml-workshop": "~/games", "romans": "~/games", "chinese": "~/games",
@@ -260,7 +264,7 @@ def linear_project_for(task: Task, spec: str, mapping: Mapping) -> str | None:
     home = mapping.projects.get(task.project or "")
     if home is None:
         return None
-    dex = next((name for name, project in mapping.homes.items() if project == "power"), "dex")
+    dex = mapping.projects.get("power", "dex")
     if home != dex and len(DEX_PATHS.findall(spec)) > len(GAME_PATHS.findall(spec)):
         return dex
     return home
@@ -452,6 +456,7 @@ class LinearSync:
         self._wake = asyncio.Event()
         self._shipping: asyncio.Task[Any] | None = None
         self.status: dict[str, Any] = {"lastSync": None, "error": None}
+        self._links_paused_until = 0.0
 
     # ----------------------------------------------------------- lifecycle
 
@@ -601,6 +606,8 @@ class LinearSync:
         """Each issue links to its idea in dex: an attachment, re-made when the
         address changes (`dex_url`)."""
         linked = 0
+        if time.monotonic() < self._links_paused_until:
+            return 0
         for row in (await self.store.rows()).values():
             task = await self.m.tasks.get(row.task_id)
             if task is None:
@@ -610,9 +617,16 @@ class LinearSync:
                 continue
             if limit is not None and linked >= min(limit, LINKS_PER_TICK):
                 break
-            await client.gql("""mutation($issueId: String!, $url: String!, $title: String) {
-              attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success } }""",
-                             {"issueId": row.issue_id, "url": url, "title": "dex idea"})
+            try:
+                await client.gql("""mutation($issueId: String!, $url: String!, $title: String) {
+                  attachmentLinkURL(issueId: $issueId, url: $url, title: $title) { success } }""",
+                                 {"issueId": row.issue_id, "url": url, "title": "dex idea"})
+            except LinearError as exc:
+                if "ratelimit" not in str(exc).lower().replace(" ", ""):
+                    raise
+                log.info("Linear is rate-limiting attachments: linking waits %d s", LINK_PAUSE_S)
+                self._links_paused_until = time.monotonic() + LINK_PAUSE_S
+                break
             await self.store.update(row.task_id, dex_link=url)
             linked += 1
         return linked
