@@ -22,6 +22,32 @@ overwrites data. The changelog entry names the script and says to run it once
 on the other instance. This applies to power tasks too. It does not apply to the
 content a task generates (`assets/`, `skills/*/<id>/`).
 
+## Branches: `main`, feature branches, and the local `develop`
+
+`develop` exists only on this computer and is never pushed to GitHub. It
+holds everything in `main` plus every change not yet merged into `main` on
+GitHub, and it is what is checked out in `~/dex`: the running dex is this branch.
+
+- **A change you make directly** (an agent session working in this
+  repository, not a dex task) goes into `main`. Commit it in a worktree cut
+  from `origin/main`, so `develop`'s working tree is left alone, and push
+  `main` to GitHub. Then merge `main` into the local `develop`
+  (`git -C ~/dex merge main`).
+- **A change made through dex's power skill** (a power task, or a Linear
+  issue dex runs) goes on a feature branch, `dex/<issue>`. dex pushes the
+  branch and opens a pull request against `main`, which waits for review and
+  merge on GitHub. dex also merges the branch into the local `develop`
+  straight away, without waiting for the review, so the change runs here
+  first.
+- **Restarting after a merge into `develop`.** dex reloads itself when
+  `src/dex` changes, which pauses what is running and then resumes it.
+  Restart anything else the change needs; the user's servers on 4317 and
+  4318 restart themselves.
+- **When a pull request is merged on GitHub**, pull `main` and merge it into
+  `develop` again. The feature branch is then merged in both places.
+- Never push `develop`, and never commit to it directly: it only ever
+  receives merges, from `main` and from feature branches.
+
 ## Do not touch the user's running servers
 
 The user runs dex themselves, persistently:
