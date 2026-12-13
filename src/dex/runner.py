@@ -1278,7 +1278,10 @@ class TaskRunner:
                 history=payload["history"],
             )
         elif self.task.is_power:
-            prompt = power_prompt(self.task.problem, self.task_dir, self.config.workspace)
+            from .linear import ship_brief  # noqa: PLC0415
+
+            prompt = power_prompt(self.task.problem, self.task_dir, self.config.workspace,
+                                  ship=await ship_brief(self.store.db, self.task))
         elif self.task.is_todos:
             prompt = todos_prompt(self.task.problem)
         elif self.task.is_ideation:

@@ -1,0 +1,108 @@
+# 32 — Ideas in Linear, and pull requests for them
+
+Ideas (design/24: proposed power todos) are mirrored to Linear, and Linear
+drives them. A finished idea ships as a pull request, and dex runs it locally
+before anyone reviews it.
+
+## Where an idea goes
+
+| dex project | Linear project | Repository |
+|---|---|---|
+| power | dex | `~/dex` |
+| ml, romans, chinese, games | games | `~/games` |
+| investments | investments | none |
+| interviews | interviews | none |
+
+An idea whose spec is about dex's own code (`src/dex/`, `~/dex`, `web/src/`
+outnumber game paths; `~/dex/assets` is content and does not count) goes to
+Linear's dex project and ships to `~/dex`, whatever project proposed it
+(`linear.linear_project_for`). The choice is stored per issue
+(`linear_issues.project`). `~/.dex/linear.json` can override the team key
+(`DEX`), the project map, the home project for issues made in Linear, and
+the repositories.
+
+Ideas whose SPEC.md is gone (about 2,800 ml and power ideas from before
+`ideas/` moved, 2026-10-30 to 11-27; only titles survive) are not mirrored.
+
+## States
+
+| dex | Linear |
+|---|---|
+| pending approval | Backlog |
+| approved, not started | Todo |
+| rejected | Canceled |
+| queued, running, waiting, paused (or sent back after starting) | In Progress |
+| failed | In Progress, and a comment with the error |
+| succeeded, shipped | Done |
+| cancelled, archived | Canceled |
+
+Linear to dex (polled every 30 s; dex has no public URL for webhooks):
+
+- **Todo** approves the idea. After a failed or stopped run, it starts a new
+  attempt.
+- **Backlog** takes approval back.
+- **Canceled** or **Duplicate** rejects it, and stops a run under way.
+- An issue made in Linear, in a mapped project, in Backlog or Todo, becomes an
+  idea in its project's home dex project (a "dex project" label can name
+  another), with its description as SPEC.md.
+- A changed description rewrites SPEC.md while the idea has not started.
+- **Priority** orders the approved ideas waiting to run (urgent first, none
+  last, then the oldest). New ideas get it from their severity: high is High,
+  medium is Medium, low is Low, incremental is none.
+
+Each side remembers what it last wrote and read (`pushed_state`,
+`seen_state`), so a change is applied once and the two never fight.
+
+Labels: "Code size" and "Asset size" groups (`code ≤100`, `assets ≤1k`, the
+estimate's order of magnitude) and a "dex project" group.
+
+## Shipping
+
+The run of a mirrored idea is told (prompts.power_prompt) to work in a
+worktree on `dex/<issue>` cut from `origin/main`, commit there, write `PR.md`
+(Summary, Findings, Reasoning, Changes with one line per file, Testing), and
+neither merge nor push. When it succeeds, `ship.py`:
+
+1. pushes the branch over HTTPS with `gh`'s credentials, and opens a pull
+   request against `main` (or finds the open one);
+2. links the pull request on the issue and posts PR.md there as a comment;
+   the issue goes to Done;
+3. merges the branch into the checkout's `develop`, last. In `~/dex` that
+   reloads the server, so the merge runs in its own process session and
+   `settle_merges` reads its outcome after the reload. A conflict is aborted
+   and commented; the pull request stands.
+
+A run that leaves no branch or no commits, or a project with no repository,
+posts its report and goes to Done with no pull request.
+
+`develop` is the branch the checkouts run on: `main` plus every shipped
+branch, merged as it ships, and `origin/main` merged in each time. Reviewing
+and merging the pull requests on GitHub brings `main` up to it.
+
+## Running it
+
+- The key: LINEAR_API_KEY from ~/.zshrc (read at each sync, so no restart is
+  needed), else the environment. `scripts/run_api.py` passes it on too.
+- The switch: setting `linear:enabled`.
+- `scripts/backfill_linear_ideas.py` creates the projects and labels, mirrors
+  every idea, and turns the switch on; `--undo` archives what it made.
+
+## Improvement opportunities
+
+- **Polling, not webhooks.** A change in Linear reaches dex within 30 seconds.
+  A webhook would need a public URL, which a laptop doesn't have.
+- **Lost specs.** About 2,800 ml and power ideas have only their titles left
+  and are not mirrored. They stay pending in dex, where nothing can approve
+  them (approval needs a SPEC.md).
+- **Routing by paths.** "About dex" is a count of paths in the spec. An idea
+  that changes dex without naming its files stays in its own project's Linear
+  project. A `target` field on `add_todos` would be exact.
+- **The power skill still says `main`.** Power tasks that are not mirrored
+  ideas still fast-forward their branch into the checkout, which is now
+  `develop`, and never reach a pull request. Its text ("rebase if `main`
+  moved") predates `develop`.
+- **Progress is not mirrored.** In Progress says a run is under way, not how
+  far it is. dex's activity line could be posted as a comment.
+- **One ship at a time.** Shipping waits its turn in the loop; a slow push
+  holds the next one.
+

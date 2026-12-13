@@ -18,10 +18,19 @@ def test_token_comes_from_the_last_export_in_zshrc(tmp_path):
 
 
 def test_only_dex_settings_basics_and_the_token_get_through(monkeypatch):
-    monkeypatch.setattr(run_api, "token_from_zshrc", lambda: "tok")
+    monkeypatch.setattr(run_api, "token_from_zshrc", lambda name=run_api.TOKEN: "tok" if name == run_api.TOKEN else "")
     env = run_api.clean_env({
         "DEX_PORT": "4317", "HOME": "/h", "PATH": "/bin",
         "ANTHROPIC_API_KEY": "x", "ANTHROPIC_BASE_URL": "http://proxy", "CLAUDECODE": "1",
         "CLAUDE_CODE_SESSION_ID": "s", "CLAUDE_CODE_OAUTH_TOKEN": "from-the-shell", "OPENAI_API_KEY": "y",
     })
     assert env == {"DEX_PORT": "4317", "HOME": "/h", "PATH": "/bin", "CLAUDE_CODE_OAUTH_TOKEN": "tok"}
+
+
+def test_the_linear_key_gets_through_from_zshrc_else_the_shell(monkeypatch):
+    monkeypatch.setattr(run_api, "token_from_zshrc",
+                        lambda name=run_api.TOKEN: "lin_rc" if name == "LINEAR_API_KEY" else "tok")
+    assert run_api.clean_env({"HOME": "/h"})["LINEAR_API_KEY"] == "lin_rc"
+    assert run_api.clean_env({"HOME": "/h", "LINEAR_API_KEY": "lin_sh"})["LINEAR_API_KEY"] == "lin_rc"
+    monkeypatch.setattr(run_api, "token_from_zshrc", lambda name=run_api.TOKEN: "")
+    assert run_api.clean_env({"HOME": "/h", "LINEAR_API_KEY": "lin_sh"})["LINEAR_API_KEY"] == "lin_sh"

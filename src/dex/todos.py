@@ -118,19 +118,7 @@ class Todos:
                 project=project, scope="power", state=TaskState.TODO,
                 options={**inherited(root), "todo": root.id, **proposed},
             )
-            self._dir(task).mkdir(parents=True, exist_ok=True)
-            spec = str(item["spec"]).strip()
-            if root.is_ideation:
-                code, assets = int(item["code_lines"]), int(item["asset_lines"])
-                tags = size_tags(code, assets)
-                severity, sampled = SEVERITIES[item["severity"]], " ".join(str(item.get("sampled") or "").split())
-                spec = (f"**Estimated change:** up to {code:,} lines of code ({tags[0].split(':')[1]}), "
-                        f"up to {assets:,} lines of assets ({tags[1].split(':')[1]})\n\n"
-                        f"**Severity:** {severity}.{f' Sampled: {sampled}' if sampled else ''}\n\n{spec}")
-                tags.append(f"severity:{severity}")
-                (self._dir(task) / "manifest.json").write_text(
-                    json.dumps({"title": task.title, "tags": tags}, indent=2), encoding="utf-8")
-            (self._dir(task) / SPEC_FILE).write_text(spec + "\n", encoding="utf-8")
+            write_idea_files(self._dir(task), task.title, item, proposed=root.is_ideation)
             made.append(task)
             if root.is_ideation:
                 self.log(project, f"proposed: {task.title} ({task.slug}), {SEVERITIES[item['severity']]} severity")
@@ -140,6 +128,8 @@ class Todos:
         await self._announce(thread["id"], made, (
             f"Proposed {count}, waiting for your approval." if root.is_ideation else f"Added {count}."))
         self.wake()
+        if getattr(self.m, "linear", None) is not None:
+            self.m.linear.wake()  # mirrored to Linear now rather than at the next poll
         return made
 
     def log(self, project: str, text: str) -> str:
@@ -337,8 +327,11 @@ class Todos:
         log.info("todo %s went back: other work comes first", task.slug)
 
     async def _start_next(self, waiting: list[Task]) -> None:
-        """Start the oldest. One that was waiting on tasks waits again."""
-        for task in sorted(waiting, key=lambda t: t.created_at):
+        """Start the next: by its Linear issue's priority, then the oldest. One
+        that was waiting on tasks waits again."""
+        linear = getattr(self.m, "linear", None)
+        ordered = await linear.ranked(waiting) if linear is not None else sorted(waiting, key=lambda t: t.created_at)
+        for task in ordered:
             if task.waiting_on:
                 await self._move(task, TaskState.BLOCKED, "waiting on the tasks it started")
                 continue
@@ -400,6 +393,27 @@ class Todos:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._loop
             self._loop = None
+
+
+def write_idea_files(directory: Path, title: str, item: dict[str, Any], *, proposed: bool) -> None:
+    """A todo's SPEC.md, and for a proposed one its estimate, severity and manifest.
+
+    Also how scripts/backfill_linear_ideas.py puts back a spec it recovers from
+    the `add_todos` call that proposed it.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    spec = str(item["spec"]).strip()
+    if proposed:
+        code, assets = int(item["code_lines"]), int(item["asset_lines"])
+        tags = size_tags(code, assets)
+        severity, sampled = SEVERITIES[item["severity"]], " ".join(str(item.get("sampled") or "").split())
+        spec = (f"**Estimated change:** up to {code:,} lines of code ({tags[0].split(':')[1]}), "
+                f"up to {assets:,} lines of assets ({tags[1].split(':')[1]})\n\n"
+                f"**Severity:** {severity}.{f' Sampled: {sampled}' if sampled else ''}\n\n{spec}")
+        tags.append(f"severity:{severity}")
+        (directory / "manifest.json").write_text(json.dumps({"title": title, "tags": tags}, indent=2),
+                                                 encoding="utf-8")
+    (directory / SPEC_FILE).write_text(spec + "\n", encoding="utf-8")
 
 
 def _estimated(item: dict[str, Any]) -> bool:

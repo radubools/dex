@@ -1,0 +1,366 @@
+"""Ideas mirrored to Linear, and Linear driving them (dex/linear.py, dex/ship.py)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import httpx
+import pytest
+
+from dex import linear, ship
+from dex.bus import EventBus
+from dex.linear import (BACKLOG, CANCELED, DONE, IN_PROGRESS, TODO, LinearStore, LinearSync, Mapping,
+                        desired_state, strip_footer)
+from dex.models import Task, TaskState
+from dex.prompts import power_prompt
+from dex.queue import TaskManager
+
+STATES = {name: f"st-{name}" for name in (BACKLOG, TODO, IN_PROGRESS, DONE, CANCELED, "Duplicate")}
+
+
+class FakeLinear:
+    """Just enough of Linear's GraphQL API: one team, its projects, labels and issues."""
+
+    def __init__(self) -> None:
+        self.labels: dict[str, dict] = {}
+        self.issues: dict[str, dict] = {}
+        self.comments: list[tuple[str, str]] = []
+        self.links: list[tuple[str, str]] = []
+        self.clock = 0
+        self.calls: list[str] = []
+
+    def tick(self) -> str:
+        self.clock += 1
+        return f"2026-12-13T00:00:{self.clock:02d}.000Z"
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        q, v = body["query"], body.get("variables") or {}
+        self.calls.append(q.split("(")[0].split()[-1] if q.split() else q)
+        if "teams(filter" in q:
+            return self.ok({"teams": {"nodes": [{"id": "team-1", "states": {"nodes": [
+                {"id": sid, "name": name, "type": linear.STATE_TYPES[name]} for name, sid in STATES.items()]}}]}})
+        if "projects(first" in q:
+            return self.ok({"projects": {"nodes": [{"id": "p-dex", "name": "dex"}, {"id": "p-games", "name": "games"}]}})
+        if "labels(first" in q:
+            return self.ok({"team": {"labels": {"nodes": [
+                {"id": lid, "name": lab["name"],
+                 "parent": {"name": self.labels[lab["parentId"]]["name"]} if lab.get("parentId") else None}
+                for lid, lab in self.labels.items()], "pageInfo": {"hasNextPage": False, "endCursor": None}}}})
+        if "issueLabelCreate" in q:
+            lid = f"lab-{len(self.labels)}"
+            self.labels[lid] = v["input"]
+            return self.ok({"issueLabelCreate": {"issueLabel": {"id": lid}}})
+        if "issueBatchCreate" in q:
+            made = []
+            for spec in v["input"]["issues"]:
+                n = len(self.issues) + 1
+                issue = {**spec, "id": f"iss-{n}", "identifier": f"DEX-{n}", "url": f"https://linear.app/x/DEX-{n}",
+                         "updatedAt": self.tick()}
+                self.issues[issue["id"]] = issue
+                made.append({k: issue[k] for k in ("id", "identifier", "url")})
+            return self.ok({"issueBatchCreate": {"issues": made}})
+        if "issueUpdate" in q:
+            self.issues[v["id"]].update(v["input"], updatedAt=self.tick())
+            return self.ok({"issueUpdate": {"success": True}})
+        if "commentCreate" in q:
+            self.comments.append((v["input"]["issueId"], v["input"]["body"]))
+            return self.ok({"commentCreate": {"success": True}})
+        if "attachmentLinkURL" in q:
+            self.links.append((v["issueId"], v["url"]))
+            return self.ok({"attachmentLinkURL": {"success": True}})
+        if "issues(filter" in q:
+            since = (v["filter"].get("updatedAt") or {}).get("gt") or ""
+            nodes = [self.node(i) for i in self.issues.values() if i["updatedAt"] > since]
+            return self.ok({"issues": {"nodes": nodes, "pageInfo": {"hasNextPage": False, "endCursor": None}}})
+        raise AssertionError(f"unexpected query: {q[:80]}")
+
+    def node(self, issue: dict) -> dict:
+        state = next(name for name, sid in STATES.items() if sid == issue["stateId"])
+        project = {"p-dex": "dex", "p-games": "games"}.get(issue.get("projectId") or "")
+        labels = [{"name": self.labels[lid]["name"],
+                   "parent": {"name": self.labels[self.labels[lid]["parentId"]]["name"]} if self.labels[lid].get("parentId") else None}
+                  for lid in issue.get("labelIds") or [] if lid in self.labels]
+        return {"id": issue["id"], "identifier": issue["identifier"], "url": issue["url"], "title": issue["title"],
+                "description": issue.get("description") or "", "priority": issue.get("priority", 0),
+                "updatedAt": issue["updatedAt"], "state": {"name": state},
+                "project": {"name": project} if project else None, "labels": {"nodes": labels}}
+
+    def move(self, issue_id: str, state: str, **fields) -> None:
+        """What the operator does in Linear."""
+        self.issues[issue_id].update(stateId=STATES[state], updatedAt=self.tick(), **fields)
+
+    def add(self, title: str, state: str, project: str = "p-dex", description: str = "") -> str:
+        n = len(self.issues) + 1
+        issue = {"id": f"iss-{n}", "identifier": f"DEX-{n}", "url": f"https://linear.app/x/DEX-{n}", "title": title,
+                 "description": description, "stateId": STATES[state], "projectId": project, "priority": 0,
+                 "labelIds": [], "updatedAt": self.tick()}
+        self.issues[issue["id"]] = issue
+        return issue["id"]
+
+    @staticmethod
+    def ok(data: dict) -> httpx.Response:
+        return httpx.Response(200, json={"data": data})
+
+
+@pytest.fixture
+async def setup(config, db, monkeypatch):
+    monkeypatch.setenv("LINEAR_API_KEY", "lin_test")
+    monkeypatch.setattr(TaskManager, "starting_up", property(lambda self: False))
+    bus = EventBus(db)
+    await bus.start()
+    m = TaskManager(config, bus, db)
+
+    async def post(thread_id, message):
+        pass
+
+    m.post = post
+    fake = FakeLinear()
+    project = config.default_project
+    directory = config.project_dir(project)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "skills.json").write_text(json.dumps({"skills": {"power": "abc"}}))
+    mapping = Mapping(projects={project: "dex"}, homes={"dex": project}, repos={})
+    sync = LinearSync(m, transport=httpx.MockTransport(fake.handler), mapping=mapping)
+    m.linear = sync
+    try:
+        yield m, sync, fake
+    finally:
+        await m.todos.stop()
+        await m.graph.stop()
+        await bus.stop()
+
+
+async def propose(m, *titles, severity="high"):
+    ideation = await m.submit("look", title="Ideation", scope="ideation", options={"todo": True})
+    return await m.todos.add(ideation, [{"title": t, "spec": f"Do {t}.", "code_lines": 40, "asset_lines": 0,
+                                         "severity": severity, "sampled": "1 of 8"} for t in titles])
+
+
+async def row(sync, task):
+    return await LinearStore(sync.m.tasks.db).get(task.id)
+
+
+async def test_an_idea_becomes_a_backlog_issue_with_priority_sizes_and_project(setup, config):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Fix the parser")
+    counts = await sync.sync()
+    assert counts["created"] == 1
+    (issue,) = fake.issues.values()
+    assert issue["stateId"] == STATES[BACKLOG] and issue["projectId"] == "p-dex"
+    assert issue["priority"] == 2  # high severity
+    assert (await row(sync, idea)).project == "dex"
+    names = {fake.labels[lid]["name"] for lid in issue["labelIds"]}
+    assert names == {config.default_project, "code ≤100", "assets ≤1"}
+    assert issue["description"].startswith("**Estimated change:** up to 40 lines of code")
+    assert strip_footer(issue["description"])[1] == idea.id
+    manifest = json.loads((idea.output_dir(config.assets_dir, config.default_project) / "manifest.json").read_text())
+    assert "linear:DEX-1" in manifest["tags"]
+    # Rerunning creates nothing more.
+    assert (await sync.sync())["created"] == 0 and len(fake.issues) == 1
+
+
+async def test_dex_decisions_and_runs_move_the_issue(setup):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Fix it")
+    await sync.sync()
+    (issue,) = fake.issues.values()
+    await m.todos.decide(idea.id, "approved")
+    await sync.sync()
+    assert issue["stateId"] == STATES[TODO]
+    await m.tasks.set_state(idea.id, TaskState.RUNNING, started_at=1.0)
+    await sync.sync()
+    assert issue["stateId"] == STATES[IN_PROGRESS]
+    await m.tasks.set_state(idea.id, TaskState.FAILED, finished_at=2.0, error="tests failed")
+    await sync.sync()
+    assert issue["stateId"] == STATES[IN_PROGRESS]
+    assert any("tests failed" in body for _, body in fake.comments)
+    await sync.sync()
+    assert sum("tests failed" in body for _, body in fake.comments) == 1  # said once
+
+
+async def test_linear_todo_approves_backlog_takes_it_back_and_canceled_rejects(setup):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Fix it")
+    await sync.sync()
+    (issue_id,) = fake.issues
+    fake.move(issue_id, TODO)
+    await sync.sync()
+    assert (await m.tasks.get(idea.id)).approval == "approved"
+    fake.move(issue_id, BACKLOG)
+    await sync.sync()
+    assert (await m.tasks.get(idea.id)).approval == "pending"
+    fake.move(issue_id, CANCELED)
+    await sync.sync()
+    assert (await m.tasks.get(idea.id)).approval == "rejected"
+    assert fake.issues[issue_id]["stateId"] == STATES[CANCELED]
+
+
+async def test_todo_after_a_failed_run_runs_it_again(setup):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Fix it")
+    await m.todos.decide(idea.id, "approved")
+    await sync.sync()
+    await m.tasks.set_state(idea.id, TaskState.FAILED, finished_at=2.0, error="boom")
+    await sync.sync()
+    (issue_id,) = fake.issues
+    fake.move(issue_id, TODO)
+    await sync.sync()
+    fresh = await m.tasks.get(idea.id)
+    assert fresh.state is TaskState.TODO and fresh.attempt == 2 and fresh.approval == "approved"
+
+
+async def test_an_issue_made_in_linear_becomes_an_idea(setup, config):
+    m, sync, fake = setup
+    fake.add("Speed up the queue", TODO, description="Make claims faster.")
+    fake.add("Elsewhere", TODO, project="")  # no mapped project: left alone
+    counts = await sync.sync()
+    assert counts["imported"] == 1
+    (task,) = [t for t in await sync.ideas()]
+    assert task.title == "Speed up the queue" and task.approval == "approved" and task.state is TaskState.TODO
+    assert task.is_power and task.proposed
+    spec = (task.output_dir(config.assets_dir, config.default_project) / "SPEC.md").read_text()
+    assert spec == "Make claims faster.\n"
+    assert (await row(sync, task)).identifier == "DEX-1"
+
+
+async def test_linear_priority_orders_what_runs_next(setup):
+    m, sync, fake = setup
+    old, new = await propose(m, "Old", "New", severity="low")
+    await sync.sync()
+    await LinearStore(m.tasks.db).update(new.id, priority=1)  # urgent in Linear
+    ranked = await sync.ranked([await m.tasks.get(old.id), await m.tasks.get(new.id)])
+    assert [t.id for t in ranked] == [new.id, old.id]
+
+
+def test_desired_states():
+    t = Task(problem="p", title="t", slug="t", scope="power", state=TaskState.TODO)
+    t.options = {"approval": "pending"}
+    assert desired_state(t, False) == BACKLOG
+    t.options = {"approval": "approved"}
+    assert desired_state(t, False) == TODO
+    t.started_at = 1.0  # sent back for regular work: still under way
+    assert desired_state(t, False) == IN_PROGRESS
+    t.state = TaskState.SUCCEEDED
+    assert desired_state(t, False) == IN_PROGRESS and desired_state(t, True) == DONE
+    t.state = TaskState.CANCELLED
+    assert desired_state(t, False) == CANCELED
+
+
+def test_the_key_comes_from_zshrc_when_the_environment_has_none(tmp_path, monkeypatch):
+    monkeypatch.delenv("LINEAR_API_KEY", raising=False)
+    rc = tmp_path / ".zshrc"
+    rc.write_text("export LINEAR_API_KEY=old\nexport LINEAR_API_KEY='lin_api_new'\n")
+    assert linear.api_key(rc) == "lin_api_new"
+
+
+def test_a_mirrored_idea_is_told_to_ship_as_a_pull_request(tmp_path):
+    plain = power_prompt("Fix it", tmp_path / "todo-fix", tmp_path)
+    assert "pull request" not in plain
+    brief = power_prompt("Fix it", tmp_path / "todo-fix", tmp_path,
+                         ship={"identifier": "DEX-7", "url": "u", "repo": "/r", "branch": "dex/dex-7"})
+    assert "do not merge into any checkout, and do not push" in brief
+    assert "worktree add ~/.dex-power/todo-fix -b dex/dex-7 origin/main" in brief
+    for section in ("## Summary", "## Findings", "## Reasoning", "## Changes", "## Testing"):
+        assert section in brief
+
+
+def test_ssh_remotes_are_pushed_over_https():
+    assert ship.https_remote("git@github.com:radubools/dex.git") == "https://github.com/radubools/dex.git"
+    assert ship.https_remote("/tmp/origin.git") == "/tmp/origin.git"
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """A checkout on `develop` with an `origin` (a bare repo), and a fake `gh`."""
+    origin = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    work = tmp_path / "work"
+    subprocess.run(["git", "clone", "-q", str(origin), str(work)], check=True, capture_output=True)
+    for args in (("config", "user.email", "t@t"), ("config", "user.name", "t"), ("checkout", "-q", "-b", "main")):
+        _git(work, *args)
+    (work / "a.txt").write_text("a\n")
+    _git(work, "add", "a.txt")
+    _git(work, "commit", "-qm", "a")
+    _git(work, "push", "-q", "origin", "main")
+    _git(work, "checkout", "-q", "-b", "develop")
+    _git(work, "checkout", "-q", "-b", "dex/dex-1", "origin/main")
+    (work / "b.txt").write_text("b\n")
+    _git(work, "add", "b.txt")
+    _git(work, "commit", "-qm", "b")
+    _git(work, "checkout", "-q", "develop")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text('#!/bin/sh\nif [ "$2" = list ]; then exit 0; fi\necho https://github.com/o/r/pull/9\n')
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{os.environ['PATH']}")
+    return work
+
+
+async def test_a_finished_idea_ships_a_pull_request_comments_and_merges_into_develop(setup, config, repo):
+    m, sync, fake = setup
+    sync.mapping.repos = {"dex": str(repo)}
+    (idea,) = await propose(m, "Add b")
+    await sync.sync()
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    (directory / "PR.md").write_text("## Summary\nAdds b.\n\n## Changes\n- `b.txt` — new file\n")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    r = await row(sync, idea)
+    await ship.ship(sync, await m.tasks.get(idea.id), r)
+    r = await row(sync, idea)
+    assert r.ship["pr"] == "https://github.com/o/r/pull/9" and r.ship["develop"] == "merged"
+    assert fake.links == [(r.issue_id, "https://github.com/o/r/pull/9")]
+    assert any("Adds b." in body and "pull/9" in body for _, body in fake.comments)
+    assert (repo / "b.txt").exists()  # merged into develop
+    assert _git(repo, "branch", "--show-current") == "develop"
+    assert "dex/dex-1" in _git(repo, "ls-remote", "--heads", "origin")
+    await sync.sync()
+    (issue,) = fake.issues.values()
+    assert issue["stateId"] == STATES[DONE]
+
+
+async def test_a_run_with_no_branch_reports_and_is_done(setup, config):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Nothing to do")
+    await sync.sync()
+    (idea.output_dir(config.assets_dir, config.default_project) / "report.md").write_text("Not needed.")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    assert (await row(sync, idea)).ship["done"] is True
+    assert any("no pull request" in body and "Not needed." in body for _, body in fake.comments)
+
+
+async def test_the_mirror_is_off_without_the_setting(setup):
+    m, sync, fake = setup
+    assert not await sync.enabled()
+    await m.settings.set(linear.ENABLED, True)
+    assert await sync.enabled()
+
+
+async def test_an_idea_without_its_spec_is_not_mirrored(setup, config):
+    m, sync, fake = setup
+    (idea,) = await propose(m, "Lost")
+    (idea.output_dir(config.assets_dir, config.default_project) / "SPEC.md").unlink()
+    counts = await sync.sync()
+    assert counts["created"] == 0 and counts["skipped, no spec"] == 1 and not fake.issues
+
+
+def test_an_idea_about_dex_goes_to_dex_whatever_project_proposed_it():
+    mapping = Mapping()
+    t = Task(problem="p", title="t", slug="t", scope="power")
+    t.project = "ml"
+    assert linear.linear_project_for(t, "Change `src/dex/runner.py` so the queue ...", mapping) == "dex"
+    assert linear.linear_project_for(t, "Fix `engine/stage.js` in ~/games", mapping) == "games"
+    assert linear.linear_project_for(t, "`~/dex/assets/romans` has no readings; `~/dex/assets/ml` has", mapping) == "games"
+    t.project = "power"
+    assert linear.linear_project_for(t, "anything", mapping) == "dex"
+    t.project = "yoga"
+    assert linear.linear_project_for(t, "src/dex/x.py", mapping) is None

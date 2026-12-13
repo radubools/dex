@@ -29,15 +29,15 @@ KEEP = {"HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDI
 TOKEN = "CLAUDE_CODE_OAUTH_TOKEN"
 
 
-def token_from_zshrc(path: Path = Path.home() / ".zshrc") -> str:
-    """The last `export CLAUDE_CODE_OAUTH_TOKEN=…` in ~/.zshrc, unquoted ('' if none)."""
+def token_from_zshrc(path: Path = Path.home() / ".zshrc", name: str = TOKEN) -> str:
+    """The last `export <name>=…` (CLAUDE_CODE_OAUTH_TOKEN) in ~/.zshrc, unquoted ('' if none)."""
     try:
         lines = path.read_text().splitlines()
     except OSError:
         return ""
     found = ""
     for line in lines:
-        m = re.match(rf"\s*(?:export\s+)?{TOKEN}=(.*)$", line)
+        m = re.match(rf"\s*(?:export\s+)?{name}=(.*)$", line)
         if m:
             value = m.group(1).strip()
             if value[:1] in "\"'" and value[-1:] == value[:1]:
@@ -63,6 +63,12 @@ def clean_env(environ: dict[str, str]) -> dict[str, str]:
     token = token_from_zshrc() or token_from_env_file()
     if token:
         env[TOKEN] = token
+    # The Linear mirror's key, ~/.zshrc first as for the token: a shell that
+    # has not re-read it carries the old one (linear.py also reads ~/.zshrc
+    # itself, so a key added there works before dex-api is next restarted).
+    linear = token_from_zshrc(name="LINEAR_API_KEY") or environ.get("LINEAR_API_KEY")
+    if linear:
+        env["LINEAR_API_KEY"] = linear
     return env
 
 
