@@ -205,7 +205,7 @@ async def project(manager, config):
 
 
 async def propose(m, ideation, *titles):
-    return await m.todos.add(ideation, [{"title": t, "spec": f"Do {t}.", "code_lines": 40, "asset_lines": 0,
+    return await m.todos.add(ideation, [{"title": t, "spec": f"Do {t}.", "tldr": "In short.", "code_lines": 40, "asset_lines": 0,
                                           "severity": "low", "sampled": "1 of 8 tests"}
                                          for t in titles])
 
@@ -619,10 +619,11 @@ def test_the_magnitude_is_the_power_of_ten_that_bounds_it(lines, order):
 
 async def test_a_proposal_states_its_estimate_and_is_tagged_by_it(manager, project, config):
     ideation = await manager.todos.discovery(project)
-    p, = await manager.todos.add(ideation, [{"title": "i", "spec": "Why.", "code_lines": 1500, "asset_lines": 7,
+    p, = await manager.todos.add(ideation, [{"title": "i", "spec": "Why.", "tldr": "In short.", "code_lines": 1500, "asset_lines": 7,
                                                 "severity": "medium", "sampled": "4 of 12 random stories"}])
     directory = p.output_dir(config.assets_dir, config.default_project)
     assert (directory / "SPEC.md").read_text() == (
+        "**TL;DR:** In short.\n\n"
         "**Estimated change:** up to 1,500 lines of code (4c), up to 7 lines of assets (1a)\n\n"
         "**Severity:** 🟠 medium. Sampled: 4 of 12 random stories\n\nWhy.\n")
     await manager.todos.tick()
@@ -643,12 +644,19 @@ async def test_a_proposal_without_an_estimate_is_refused(manager, project, item)
 async def test_a_proposal_without_a_measured_severity_is_refused(manager, project, item):
     ideation = await manager.todos.discovery(project)
     with pytest.raises(Refused, match="severity"):
-        await manager.todos.add(ideation, [{"title": "i", "spec": "Why.", "code_lines": 5, "asset_lines": 0, **item}])
+        await manager.todos.add(ideation, [{"title": "i", "spec": "Why.", "tldr": "In short.", "code_lines": 5, "asset_lines": 0, **item}])
+
+
+async def test_a_proposal_needs_a_tldr(manager, project):
+    ideation = await manager.todos.discovery(project)
+    with pytest.raises(Refused, match="tldr"):
+        await manager.todos.add(ideation, [{"title": "i", "spec": "Why.", "code_lines": 5, "asset_lines": 0,
+                                            "severity": "incremental", "tldr": "  "}])
 
 
 async def test_a_feature_improvement_is_incremental_and_needs_no_sample(manager, project, config):
     ideation = await manager.todos.discovery(project)
-    p, = await manager.todos.add(ideation, [{"title": "i", "spec": "Why.", "code_lines": 5, "asset_lines": 0,
+    p, = await manager.todos.add(ideation, [{"title": "i", "spec": "Why.", "tldr": "In short.", "code_lines": 5, "asset_lines": 0,
                                              "severity": "incremental"}])
     directory = p.output_dir(config.assets_dir, config.default_project)
     assert "**Severity:** 🟢 incremental.\n\nWhy.\n" in (directory / "SPEC.md").read_text()
@@ -658,7 +666,7 @@ async def test_a_feature_improvement_is_incremental_and_needs_no_sample(manager,
 async def test_a_reassessment_replaces_pending_proposals(manager, project, config):
     first = await manager.todos.discovery(project)
     old, other = await propose(manager, first, "old", "other")
-    new, = await manager.todos.add(first, [{"title": "new", "spec": "Why.", "code_lines": 5, "asset_lines": 0,
+    new, = await manager.todos.add(first, [{"title": "new", "spec": "Why.", "tldr": "In short.", "code_lines": 5, "asset_lines": 0,
                                             "severity": "incremental", "replaces": [old.id]}])
     assert (await manager.tasks.get(old.id)).options["approval"] == "rejected"
     assert (await manager.tasks.get(other.id)).options["approval"] == "pending"
@@ -673,7 +681,7 @@ async def test_only_a_pending_proposal_can_be_replaced(manager, project):
     done, = await propose(manager, first, "done")
     await manager.todos.decide(done.id, "approved")
     with pytest.raises(Refused, match="can't be replaced"):
-        await manager.todos.add(first, [{"title": "new", "spec": "Why.", "code_lines": 5, "asset_lines": 0,
+        await manager.todos.add(first, [{"title": "new", "spec": "Why.", "tldr": "In short.", "code_lines": 5, "asset_lines": 0,
                                          "severity": "incremental", "replaces": [done.id]}])
 
 

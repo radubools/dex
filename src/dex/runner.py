@@ -739,6 +739,8 @@ class TaskRunner:
                     "title": {"type": "string", "description": "A short title, as a to-do."},
                     "spec": {"type": "string", "description": "SPEC.md: the proposed change at a high "
                              "level, in Markdown. It may hold tables and Mermaid diagrams."},
+                    "tldr": {"type": "string", "description": "Ideation: TL;DR, two or three plain "
+                             "sentences: what is wrong or missing, and what the change does. It opens SPEC.md."},
                     "code_lines": {"type": "integer", "description": "Ideation: upper bound on lines of "
                                    "code changed, 0 if none."},
                     "asset_lines": {"type": "integer", "description": "Ideation: upper bound on lines of "
