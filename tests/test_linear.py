@@ -393,7 +393,7 @@ def test_a_mirrored_idea_is_told_to_ship_as_a_pull_request(tmp_path):
     assert f"{tmp_path}/.venv/bin/python {tmp_path}/scripts/link_worktree.py ~/.dex-power/todo-fix" in brief
     for section in ("## Summary", "## Findings", "## Reasoning", "## Changes", "## Testing"):
         assert section in brief
-    assert "**Do not edit `CHANGELOG.md`**" in brief
+    assert "**do not edit it**" in brief and "skills\n   (`skills/`)" in brief
     assert "write no PR.md" in brief and "posts report.md to DEX-7" in brief
 
 
