@@ -644,6 +644,33 @@ def test_background_work_is_tracked_and_the_turn_opencode_starts_for_it_ends_whe
     asyncio.run(main())
 
 
+def test_output_that_only_mentions_the_background_is_not_background_work() -> None:
+    """A file read whose text says "moved to the background" is a finished call."""
+    async def decide(_name, data, _ctx):
+        return PermissionResultAllow(updated_input=data)
+
+    async def main() -> None:
+        client = _client(decide)
+        client._in_turn, client.session = True, "ses_1"
+        client._update({"sessionUpdate": "tool_call", "toolCallId": "toolu_2", "name": "Bash",
+                        "status": "pending", "rawInput": {"command": "sed -n '1,80p' CHANGELOG.md"}})
+        client._update({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_2", "status": "completed",
+                        "content": [{"type": "content", "content": {"type": "text", "text":
+                                     "# Changelog\n\n- OpenCode: a tool call whose result says it moved to the "
+                                     "background is waited for.\n"}}]})
+        assert client.pending_background() == {}
+
+        # A real notice from a "Bash" tool is a command, not a subagent.
+        client._update({"sessionUpdate": "tool_call", "toolCallId": "toolu_3", "name": "Bash",
+                        "status": "pending", "rawInput": {"command": "npm test"}})
+        client._update({"sessionUpdate": "tool_call_update", "toolCallId": "toolu_3", "status": "completed",
+                        "content": [{"type": "content", "content": {"type": "text", "text":
+                                     "Command moved to the background."}}]})
+        assert client.pending_background() == {"toolu_3": "npm test"} and not client.background_agents()
+
+    asyncio.run(main())
+
+
 def test_a_woken_turn_waits_for_the_call_it_is_making(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(opencode, "WOKEN_QUIET_S", 0.2)
 
