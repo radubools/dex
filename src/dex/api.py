@@ -518,8 +518,10 @@ def create_app(config: Config = CONFIG) -> FastAPI:
     # with `Access-Control-Allow-Origin: *`, runs every query as the
     # `dex_readonly` role, and refuses anything that is not a single read.
     # Loopback only unless `allow_remote=True`, which would publish the
-    # database to the network.
-    app.include_router(build_sql_router(config.database_url))
+    # database to the network. A request dex-web's proxy relays is loopback
+    # whatever its real caller was (DEX-428), so it carries `x-dex-web` and
+    # must pass the same access check as every other route.
+    app.include_router(build_sql_router(config.database_url, authenticate=access_dep))
 
     async def visible(access: Access) -> list[str]:
         """The project slugs this caller may see, in listing order."""

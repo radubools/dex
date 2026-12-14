@@ -16,6 +16,17 @@ import presets from './api-servers.json'
 
 export const API_COOKIE = 'dex_api'
 
+/**
+ * The header stamped on every request this server relays (DEX-428). dex-api's
+ * `/api/sql` trusts a loopback source address for direct callers — a widget
+ * frame has no credentials to send — but every request relayed here arrives
+ * from loopback whatever its real caller was, so it marks them and dex-api
+ * makes a marked request authenticate like on any other route. Set (overwriting
+ * any client-supplied value) on every proxied request; the value is not a
+ * secret, and a forged or absent one can only make dex-api stricter.
+ */
+export const WEB_PROXY_HEADER = 'x-dex-web'
+
 type Req = { headers: Record<string, string | string[] | undefined>; url?: string }
 type Res = {
   statusCode: number
@@ -83,8 +94,13 @@ export function apiProxy(fallback: string): ProxyOptions {
       // The proxy reads its arguments by position from the end, so a trailing
       // `undefined` callback would be taken for the options and the target
       // lost: pass a callback only when there is one.
-      ;(proxy as unknown as { web: typeof web }).web = (req, res, options = {}, ...cb) =>
-        web(req, res, { ...(options as object), target: chosen(req, fallback) }, ...cb.filter(Boolean))
+      ;(proxy as unknown as { web: typeof web }).web = (req, res, options = {}, ...cb) => {
+        // Stamp every relayed request (DEX-428): assignment replaces whatever
+        // the client sent, and http-proxy reads `req.headers` when it builds
+        // the outgoing request, after this point.
+        req.headers[WEB_PROXY_HEADER] = '1'
+        return web(req, res, { ...(options as object), target: chosen(req, fallback) }, ...cb.filter(Boolean))
+      }
     },
   }
 }
