@@ -183,6 +183,12 @@ paths that cannot be reached, `$HOME` itself, `/`, a denylist of credential and
 system directories, and anything overlapping dex's own workspace — the last
 because a walker following that link would not stop.
 
+The denylist is matched by **directory identity** — device and inode — not by
+the resolved string: APFS is case-insensitive but preserves the casing a path
+was typed with, so `~/.SSH` resolves to a different string than `~/.ssh` while
+being the same directory. Identity is spelling-independent; a string
+comparison is not.
+
 The denylist is **not a security boundary.** A design turn is operator-driven
 and the operator owns the machine. It is a guard against the path pasted by
 mistake or completed by a model into something plausible, where the failure is

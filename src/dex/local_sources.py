@@ -71,6 +71,34 @@ class Blocked(Exception):
     """The path was refused. The message is shown to the operator verbatim."""
 
 
+def _identity(path: Path) -> tuple[int, int] | None:
+    """The (device, inode) identifying the directory `path` is, or None.
+
+    None when the path cannot be stat'd — it does not exist, or is out of
+    reach. A denylist entry that cannot be stat'd denies nothing.
+    """
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino
+
+
+def _is_at_or_under(target: Path, root: Path) -> bool:
+    """True when `target` is `root` or lives inside it, decided by identity.
+
+    Comparing resolved strings is not enough on a case-insensitive
+    filesystem: APFS preserves the casing a path was typed with, so
+    `~/.SSH` resolves to a different string than `~/.ssh` while being the
+    same directory. Identity (device + inode) does not care how the path
+    was spelled, only where it lands.
+    """
+    root_id = _identity(root)
+    if root_id is None:
+        return False
+    return any(_identity(p) == root_id for p in (target, *target.parents))
+
+
 @dataclass
 class Link:
     """One linked directory, and what listing it through the link found."""
@@ -116,7 +144,11 @@ def check(raw: str, workspace: Path) -> Path:
     """Resolve a path the operator gave, or say why it cannot be linked.
 
     Every check runs against the **resolved** path. A symlink that points at
-    `~/.ssh` is `~/.ssh`, and checking the name as typed would miss it.
+    `~/.ssh` is `~/.ssh`, and checking the name as typed would miss it. The
+    denylist is then matched by directory identity (device and inode), not by
+    the resolved string: on a case-insensitive filesystem the resolved path
+    keeps the casing it was typed with, so `~/.SSH` and `~/.ssh` are
+    different strings for the same directory.
     """
     text = (raw or "").strip()
     if not text:
@@ -146,11 +178,10 @@ def check(raw: str, workspace: Path) -> Path:
         raise Blocked("`/` is the whole filesystem. Name a directory inside it.")
 
     for denied in DENIED_ABSOLUTE:
-        root = Path(denied)
-        if target == root or root in target.parents:
+        if _is_at_or_under(target, Path(denied)):
             raise Blocked(f"`{target}` is inside `{denied}`, which dex will not link.")
     for denied in DENIED:
-        if (home / denied).resolve() in (target, *target.parents):
+        if _is_at_or_under(target, (home / denied).resolve()):
             raise Blocked(f"`{target}` is inside `~/{denied}`, which dex will not link.")
 
     # Linking dex's own tree at itself would put the Library inside the
