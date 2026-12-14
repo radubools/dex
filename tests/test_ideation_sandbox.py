@@ -6,6 +6,7 @@ it. These run real commands the way the runner would hand them to the agent.
 
 from __future__ import annotations
 
+import shutil
 import socket
 import subprocess
 import threading
@@ -147,6 +148,22 @@ async def test_the_write_tools_reach_only_its_notes(run):
 
 async def test_without_a_sandbox_there_is_no_shell(run, monkeypatch):
     monkeypatch.setattr(sandbox, "available", lambda: False)
+
+    refused = await run.decide("Bash", {"command": "ls"}, SimpleNamespace(title=None))
+
+    assert isinstance(refused, PermissionResultDeny)
+    assert "nothing can confine it" in refused.message
+
+
+async def test_a_sandbox_that_cannot_confine_is_refused_not_broken(run, monkeypatch):
+    """The binary is there but macOS refuses a second profile inside a sandbox
+    (exit 71): `available()` probes, sees it, and Bash is refused with the
+    documented message instead of failing every command with that error."""
+    fake = run.ideas / "sandbox-exec"
+    fake.write_text("#!/bin/sh\nexit 71\n", encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setattr(sandbox, "_available", None)
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: str(fake) if name == "sandbox-exec" else None)
 
     refused = await run.decide("Bash", {"command": "ls"}, SimpleNamespace(title=None))
 
