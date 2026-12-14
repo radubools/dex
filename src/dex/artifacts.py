@@ -25,12 +25,25 @@ KINDS = {
     # Music projects: a score, what it sounds like, and the page that plays it.
     ".mid": "midi", ".midi": "midi",
     ".wav": "audio", ".mp3": "audio", ".ogg": "audio", ".flac": "audio",
-    ".html": "page", ".css": "code", ".js": "code", ".ts": "code",
+    ".html": "page", ".htm": "page", ".css": "code", ".js": "code", ".ts": "code",
+    ".mjs": "code", ".cjs": "code", ".tsx": "code", ".jsx": "code",
+    ".sh": "code", ".sql": "code",
     ".csv": "data", ".tsv": "data",
+    ".srt": "captions",
+    ".txt": "text", ".xml": "text", ".rst": "markdown", ".markdown": "markdown",
+    ".toml": "manifest", ".yaml": "manifest", ".yml": "manifest",
+    ".cfg": "manifest", ".ini": "manifest",
+    # Music projects: ABC notation and LilyPond are both text scores.
+    ".abc": "text", ".ly": "text",
     # 3D models (the games project). Without these a task that rewrote a model
     # sent no asset event, so open viewers never refreshed, and a follow-up
     # that only replaced a .glb was judged to have written nothing.
     ".glb": "model", ".gltf": "model",
+    # Keep in step with `api.TEXT_SUFFIXES`, the suffixes the asset viewer
+    # renders as text: everything the viewer can show a person should count as
+    # a deliverable here, or a task whose only output is one of them (a
+    # schema.sql, a config.yaml) writes a file dex never sees. tests/test_artifacts.py
+    # enforces the two agree.
 }
 
 

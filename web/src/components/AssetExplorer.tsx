@@ -16,12 +16,15 @@ const GROUPS: { label: string; kinds: AssetKind[]; match?: RegExp }[] = [
   { label: 'Tests', kinds: ['code'], match: /^test_|_test\.py$/ },
   { label: 'Solutions', kinds: ['code'] },
   { label: 'Manifest', kinds: ['manifest'] },
-  { label: 'Other', kinds: ['image', 'file'] },
+  // Everything else with a kind of its own: without this a page, model, table,
+  // score, or plain text file matched no group and never appeared in the list.
+  { label: 'Other', kinds: ['image', 'page', 'model', 'data', 'midi', 'text', 'file'] },
 ]
 
 const ICONS: Record<AssetKind, string> = {
   animation: '🎞', video: '🎬', markdown: '📘', code: '🐍',
   manifest: '📋', image: '🖼', audio: '🔊', captions: '💬', file: '📄',
+  page: '📃', model: '🧊', data: '📊', midi: '🎼', text: '📝',
 }
 
 /**

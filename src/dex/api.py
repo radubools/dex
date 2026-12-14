@@ -136,6 +136,10 @@ TEXT_SUFFIXES = {
     ".html", ".htm", ".css", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx",
     ".csv", ".tsv", ".vtt", ".srt", ".xml", ".sql", ".sh", ".ini", ".rst",
     ".abc", ".ly",  # music projects: ABC notation and LilyPond are both text
+    # Keep in step with `artifacts.KINDS`, which decides whether a written file
+    # counts as an artifact at all: everything here should be there too, or the
+    # watcher and runner ignore deliverables this viewer can render.
+    # tests/test_artifacts.py enforces the two agree.
 }
 
 
