@@ -48,6 +48,29 @@ GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
 
 
+def _safe_destination(destination: str) -> str:
+    """Normalise a `next` parameter to a root-relative path, or fall back to "/".
+
+    Only a path, never an absolute URL: an open redirector here would let
+    someone bounce a victim through a trusted origin. Browsers (WHATWG URL
+    spec) treat ``\\`` as ``/`` and strip tabs and newlines from URLs, so a
+    prefix check on the raw value is not enough: ``/\\evil.com`` passes
+    `startswith("/") and not startswith("//")` yet the browser resolves it
+    to ``https://evil.com``. So normalise first -- backslashes to slashes,
+    tabs and newlines away -- and only accept what is left when it is still
+    a single-slash path with neither scheme nor authority.
+    """
+    normalised = "".join(
+        ch for ch in destination.replace("\\", "/") if ch not in "\t\r\n"
+    )
+    if not normalised.startswith("/") or normalised.startswith("//"):
+        return "/"
+    parts = urllib.parse.urlsplit(normalised)
+    if parts.scheme or parts.netloc:
+        return "/"
+    return normalised
+
+
 @dataclass
 class Access:
     """What the current caller may do.
@@ -311,7 +334,7 @@ def build_router(config: Config, db: Database, access_dep: Any) -> APIRouter:
         verifier, challenge = pkce_pair()
         # Only a path, never an absolute URL: an open redirector here would let
         # someone bounce a victim through a trusted origin.
-        destination = next if next.startswith("/") and not next.startswith("//") else "/"
+        destination = _safe_destination(next)
         state = await identity.begin_oauth(verifier, destination)
         params = {
             "client_id": config.google_client_id,
