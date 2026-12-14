@@ -692,6 +692,65 @@ def test_nothing_to_adopt_is_not_an_error(workspace):
     assert skills.adopt(root, root / "assets") == []
 
 
+def test_adopting_by_name_leaves_other_drafts_on_disk(workspace):
+    """A turn publishes the skills it drafted, and nothing else (DEX-411).
+
+    A draft on disk is not necessarily this conversation's to finish: another
+    chat may have one half-written. Publishing it would move every project on
+    that skill onto untested work, so the caller names what it touched and
+    the rest stays for its own conversation.
+    """
+    root, project = workspace()
+    second = root / "assets" / "other"
+    second.mkdir(parents=True)
+    skills.materialise(root, project, ["figure"])
+    skills.materialise(root, second, ["packages"])
+    on_packages = skills.read_enabled(second).skills["packages"]
+
+    mine = skills.fork(root, "figure")
+    (mine.utils_dir / "measure.py").write_text("X = 1\n")
+    theirs = skills.fork(root, "packages")
+    (theirs.utils_dir / "half.py").write_text("# mid-thought, not reviewed\n")
+
+    done = skills.adopt(root, root / "assets", names={"figure"})
+
+    assert [name for name, _, _ in done] == ["figure"]
+    assert [s.name for s in skills.drafts(root)] == ["packages"]
+    assert skills.read_enabled(second).skills["packages"] == on_packages
+    assert skills.adopt(root, root / "assets", names=set()) == []
+
+
+def test_draft_fingerprints_spot_what_a_turn_drafted(workspace):
+    """The before/after snapshots say which drafts a run wrote itself.
+
+    A draft that was already on disk and did not change during the run is not
+    in the set — that is how a clean turn leaves another conversation's
+    half-written draft alone. A draft the run created is in the set because it
+    was not in the snapshot at all.
+    """
+    root, project = workspace()
+    skills.materialise(root, project, ["figure", "packages"])
+    abandoned = skills.fork(root, "packages")
+    (abandoned.utils_dir / "half.py").write_text("# mid-thought\n")
+    before = skills.draft_fingerprints(root)
+
+    # Another conversation reads the draft without changing it: no news.
+    assert skills.draft_fingerprints(root) == before
+
+    mine = skills.fork(root, "figure")
+    (mine.utils_dir / "extra.py").write_text("E = 1\n")
+    fresh = skills.fork(root, "brand-new")
+    (fresh.utils_dir / "thing.py").write_text("T = 1\n")
+
+    now = skills.draft_fingerprints(root)
+    names = {name for name, digest in now.items() if before.get(name) != digest}
+    assert names == {"figure", "brand-new"}
+
+    done = skills.adopt(root, root / "assets", names=names)
+    assert sorted(name for name, _, _ in done) == ["brand-new", "figure"]
+    assert [s.name for s in skills.drafts(root)] == ["packages"]
+
+
 def test_a_published_version_is_never_a_draft(workspace):
     root, _ = workspace()
     assert not skills.is_draft(skills.find(root, "figure"))
