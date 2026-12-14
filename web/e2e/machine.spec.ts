@@ -16,22 +16,40 @@ const base = {
 const tasks = [
   { ...base, id: 'cloud', title: 'Cloud task', slug: 'cloud', outputDir: 'alpha/cloud', outputSlug: 'cloud', model: 'claude-opus-5-5' },
   { ...base, id: 'local', title: 'Local task', slug: 'local', outputDir: 'alpha/local', outputSlug: 'local', model: 'oc:local/qwen3.8-flash-next' },
+  { ...base, id: 'silent', title: 'Silent task', slug: 'silent', outputDir: 'alpha/silent', outputSlug: 'silent', model: 'oc:local/qwen3.8-flash-next' },
   { ...base, id: 'studio', title: 'Studio task', slug: 'studio', outputDir: 'alpha/studio', outputSlug: 'studio', model: 'oc:local/qwen3.8-flash-next' },
   { ...base, id: 'bare', title: 'Bare task', slug: 'bare', outputDir: 'alpha/bare', outputSlug: 'bare', model: 'claude-opus-5-5' },
 ]
 // One task a thread: a thread's running tasks fold into one chip.
 const threadOf = (t: (typeof tasks)[number]) => ({ id: 't1', title: 'Widgets', project: 'alpha', kind: 'chat', createdAt: now, updatedAt: now, messageCount: 1, taskIds: [t.id] })
-const cost = (taskId: string, seq: number) => ({
+const cost = (taskId: string, seq: number, throughput?: { in: number; inS: number; out: number; outS: number }) => ({
   type: 'cost', taskId, seq, ts: now - 5, costUsd: 0.1, estimate: true,
-  throughput: { in: 4000, inS: 10, out: 340, outS: 10 },
+  ...(throughput ? { throughput } : {}),
+})
+// What the model router counted for a local task's own requests (a `proxy_stats`
+// event): its tokens over the seconds the server spent on them.
+const proxy = (taskId: string, seq: number, over: Record<string, unknown> = {}) => ({
+  type: 'proxy_stats', taskId, seq, ts: now - 4,
+  contextTokens: 40_000, requests: 5, inTokens: 40_000, cachedTokens: 38_000,
+  outTokens: 340, reasoningTokens: 0, prefillTokens: 2_000, prefillMs: 5_000, decodeMs: 10_000,
+  ...over,
 })
 const events: Record<string, unknown[]> = {
-  cloud: [cost('cloud', 1)],
+  cloud: [cost('cloud', 1, { in: 4000, inS: 10, out: 340, outS: 10 })],
   // Power and the GPU only: no DRAM (a Mac without IOReport) and no token rates (no --metrics).
-  local: [cost('local', 1), {
-    type: 'machine', taskId: 'local', seq: 2, ts: now - 3,
+  // The cost tick's throughput is the agent's own report, which a local model's stats
+  // ignore: the router's counts (the proxy_stats event) are what the lines show.
+  local: [cost('local', 1, { in: 9_000_000, inS: 1, out: 9_000_000, outS: 1 }), proxy('local', 2), {
+    type: 'machine', taskId: 'local', seq: 3, ts: now - 3,
     power: { adapter_w: 86.9, wall_w: 89.5, battery_w: 13.1, fresh_s: 30 },
     gpu: { active: 1, mhz: 1119, ceiling_tflops: 11.4, busy_ceiling_tflops: 11.4 },
+    tokens: null,
+  }],
+  // A local model whose run ended before the router was read: the agent's numbers
+  // are not shown instead of them.
+  silent: [cost('silent', 1, { in: 4000, inS: 10, out: 340, outS: 10 }), {
+    type: 'machine', taskId: 'silent', seq: 2, ts: now - 3,
+    gpu: { active: 0.5, mhz: 1400, ceiling_tflops: 30.5, busy_ceiling_tflops: 28.1 },
     tokens: null,
   }],
   // A Mac with no battery (a Studio): no `power`, its whole draw from the power supply.
@@ -98,6 +116,12 @@ test('a cloud model shows only the lines it has, on hover, first in the header r
 
 test('a local model shows every line, a dash for each missing one, until a click outside', async ({ page }) => {
   await open(page, 'Local task')
+  // The header's own stats come from the router's counts too: the agent's 9-million-
+  // token report on the cost tick is not what they show, and the context is the
+  // router's count of the latest request's prompt.
+  const meta = page.locator('.task-panel .panel-meta')
+  await expect(meta.locator('.throughput')).toHaveText('in 400 t/s · out 34 t/s ·')
+  await expect(meta.locator('.context-tokens')).toHaveText('40k ·')
   await button(page).click()
   await expect(pop(page)).toBeVisible()
   const want: [string, RegExp][] = [
@@ -131,6 +155,17 @@ test('a local model shows every line, a dash for each missing one, until a click
   await expect(pop(page)).toBeVisible()
   await button(page).click()
   await expect(pop(page)).toBeHidden()
+})
+
+test('a local model the router never counted shows a dash, not the agent\'s numbers', async ({ page }) => {
+  await open(page, 'Silent task')
+  // Its cost tick carries the agent's own throughput (in 400 t/s): shown for a cloud
+  // model, ignored here, where only the proxy's counts are.
+  await expect(page.locator('.task-panel .panel-meta .throughput')).toHaveCount(0)
+  await button(page).click()
+  await expect(pop(page)).toBeVisible()
+  await expect(page.locator('.machine-line[data-key="in"]')).toHaveText(/📥.*—/)
+  await expect(page.locator('.machine-line[data-key="out"]')).toHaveText(/📤.*—/)
 })
 
 test('a Mac without a battery shows its whole draw, and no adapter or battery lines', async ({ page }) => {

@@ -1,4 +1,4 @@
-import type { DexEvent, MachineReading, Task, TaskMessage, TaskState, ThreadMessage } from './types'
+import type { DexEvent, MachineReading, ProxyStats, Task, TaskMessage, TaskState, ThreadMessage } from './types'
 import { trimmed, type SpeedSample } from './throughput'
 
 /** One entry in a task's activity feed. */
@@ -27,6 +27,9 @@ export type TaskView = {
   speed?: SpeedSample[]
   /** The local model proxy's latest reading of the machine (a `machine` event), and when it came. */
   machine?: MachineReading & { ts: number }
+  /** What the model router counted for this task's own requests (a local model's
+   * token stats), latest first, and when it came. */
+  proxy?: ProxyStats & { ts: number }
 }
 
 export type State = {
@@ -317,6 +320,16 @@ function applyEvent(state: State, event: DexEvent): State {
     case 'machine':
       return next({
         machine: { ts: event.ts, power: event.power, watts: event.watts, dram: event.dram, gpu: event.gpu, tokens: event.tokens },
+      })
+
+    // What the model router counted for this task's requests, its latest reading;
+    // not a feed entry.
+    case 'proxy_stats':
+      return next({
+        proxy: { ts: event.ts, contextTokens: event.contextTokens, requests: event.requests,
+                 inTokens: event.inTokens, cachedTokens: event.cachedTokens, outTokens: event.outTokens,
+                 reasoningTokens: event.reasoningTokens, prefillTokens: event.prefillTokens,
+                 prefillMs: event.prefillMs, decodeMs: event.decodeMs },
       })
 
     // Cost ticks up while the task runs; it is not a feed entry.
