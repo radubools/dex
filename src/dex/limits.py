@@ -42,21 +42,25 @@ class DynamicLimiter:
 
     async def __aenter__(self) -> "DynamicLimiter":
         acquired = False
-        async with self._condition:
-            while True:
-                limit = await self._get_limit()
+        while not acquired:
+            # Read the ceiling outside the lock: it is a database round trip,
+            # and holding the lock across it serialises every acquirer behind
+            # that latency even with room to spare. The lock still guards the
+            # compare-and-increment, so the count never exceeds a limit read.
+            limit = await self._get_limit()
+            async with self._condition:
                 if self._active < limit:
                     self._active += 1
                     acquired = True
-                    break
-                # Re-check on a timeout as well as on release, so a raised
-                # ceiling frees waiters even when nothing has finished.
-                try:
-                    await asyncio.wait_for(self._condition.wait(), timeout=1.0)
-                except asyncio.TimeoutError:
-                    pass
-        if acquired:
-            await self._notify()
+                else:
+                    # Re-check on a timeout as well as on release, so a raised
+                    # ceiling frees waiters even when nothing has finished.
+                    # Looping back re-reads the limit outside the lock too.
+                    try:
+                        await asyncio.wait_for(self._condition.wait(), timeout=1.0)
+                    except asyncio.TimeoutError:
+                        pass
+        await self._notify()
         return self
 
     async def __aexit__(self, *_exc: object) -> None:
