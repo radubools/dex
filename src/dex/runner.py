@@ -1068,6 +1068,13 @@ class TaskRunner:
 
         # Before the policy and the prompt, which both name the copies.
         self._prepare_skill_work()
+        # What drafts are already on disk, before this turn writes anything:
+        # a design turn publishes only the drafts it drafted itself (see
+        # `_adopt_drafts`), and a half-written draft from another conversation
+        # must not ride along on a clean turn.
+        self._drafts_before = (
+            skills.draft_fingerprints(self.config.workspace) if self.task.is_design else {}
+        )
         policy = PermissionPolicy(
             workspace=self.config.workspace,
             task_dir=self.task_dir,
@@ -2235,9 +2242,21 @@ class TaskRunner:
         an authoring act — deliberate, and tested before it lands — so
         everything on that skill moves, or the thing just designed is running
         nowhere.
+
+        Only what this turn drafted: the drafts on disk when the run started
+        are snapshotted (`_drafts_before`) and the turn publishes just the ones
+        that appeared or changed since. A draft another conversation left
+        half-written stays on disk for its own conversation to finish.
         """
         try:
-            done = skills.adopt(self.config.workspace, self.config.assets_dir)
+            before: dict[str, str] = getattr(self, "_drafts_before", {})
+            names = {
+                name for name, digest in skills.draft_fingerprints(self.config.workspace).items()
+                if before.get(name) != digest
+            }
+            if not names:
+                return
+            done = skills.adopt(self.config.workspace, self.config.assets_dir, names=names)
             for name, version, moved in done:
                 log.info("published %s@%s onto %s", name, version, moved or "nobody")
                 where = ", ".join(moved) if moved else "no project yet"
