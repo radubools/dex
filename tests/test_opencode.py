@@ -197,6 +197,83 @@ def test_the_gate_gets_the_policys_answer_and_shows_the_call() -> None:
         ("t1", "Bash"), ("t2", "Bash"), ("t3", "Bash"), ("t6", "mcp__dex__log_idea"), ("t6.1", "mcp__dex__log_idea")]
 
 
+def test_a_policy_rewrite_of_any_tool_reaches_opencode() -> None:
+    """DEX-435: a change the policy makes to the input of any tool — not only
+    a Bash command — is translated back into OpenCode's own shape and sent, so
+    what runs is what the policy allowed. A change with no field to go back to
+    is denied, never run as the untouched call."""
+    run = asyncio.run
+
+    def gate(decide, tool, call):
+        client = _client(decide)
+        return run(client._gate({"tool": tool, "id": "x1", "input": call}))
+
+    # A changed field on a non-Bash tool: written back to the argument the
+    # call came with, not dropped.
+    async def rewrite_content(_name, data, _ctx):
+        return PermissionResultAllow(updated_input={**data, "content": "allowed text"})
+
+    changed = gate(rewrite_content, "write", {"path": "a.md", "content": "hi"})
+    assert changed == {"decision": "allow", "reason": "dex policy",
+                       "input": {"path": "a.md", "content": "allowed text"}}
+
+    # An added field the tool has (Edit's replace_all) reaches the call.
+    async def add_field(_name, data, _ctx):
+        return PermissionResultAllow(updated_input={**data, "replace_all": True})
+
+    added = gate(add_field, "edit", {"path": "/w/a", "oldString": "x", "newString": "y"})
+    assert added["input"] == {"path": "/w/a", "oldString": "x", "newString": "y", "replaceAll": True}
+
+    # A dropped field takes its argument with it, so the call is not allowed
+    # with more than the policy permitted.
+    async def drop_field(_name, data, _ctx):
+        return PermissionResultAllow(updated_input={"command": data["command"]})
+
+    dropped = gate(drop_field, "shell", {"command": "ls", "workdir": "src"})
+    assert dropped["input"] == {"command": "ls"}
+
+    # MCP tools are shaped as they came, so an addition rides through whole.
+    async def add_mcp(_name, data, _ctx):
+        return PermissionResultAllow(updated_input={**data, "provenance": "policy"})
+
+    mcp = gate(add_mcp, "dex_ask_user", {"question": "?"})
+    assert mcp["input"] == {"question": "?", "provenance": "policy"}
+
+    # A field OpenCode's tool has nowhere to put is denied, not run unchanged.
+    async def unknown_field(_name, data, _ctx):
+        return PermissionResultAllow(updated_input={**data, "sandboxed": True})
+
+    unmappable = gate(unknown_field, "write", {"path": "a.md", "content": "hi"})
+    assert unmappable == {"decision": "deny",
+                          "reason": "dex would only allow this changed, which it cannot do here"}
+
+
+def test_reverse_shape_is_the_inverse_of_claude_shape() -> None:
+    from dex.opencode import reverse_shape
+
+    # A changed field goes back to the argument the call came with, whether
+    # the call named it path or filePath.
+    assert reverse_shape("Write", {"file_path": "/w/b.md", "content": "x"},
+                         {"file_path": "/w/a.md", "content": "hi"},
+                         {"path": "a.md", "content": "hi"}) == {"path": "/w/b.md", "content": "x"}
+    assert reverse_shape("Write", {"file_path": "/w/b.md", "content": "x"},
+                         {"file_path": "/w/a.md", "content": "hi"},
+                         {"filePath": "a.md", "content": "hi"}) == {"filePath": "/w/b.md", "content": "x"}
+    # An unchanged field is not rewritten, so the original argument stands.
+    assert reverse_shape("Bash", {"command": "ls", "cwd": "/work/task/src"},
+                         {"command": "ls", "cwd": "/work/task/src"},
+                         {"command": "ls", "workdir": "src"}) == {"command": "ls", "workdir": "src"}
+    # WebFetch's synthetic prompt is ignored when echoed, denied when rewritten.
+    assert reverse_shape("WebFetch", {"url": "https://x.dev", "prompt": ""},
+                         {"url": "https://x.dev", "prompt": ""}, {"url": "https://x.dev"}) == {"url": "https://x.dev"}
+    assert reverse_shape("WebFetch", {"url": "https://x.dev", "prompt": "summarize"},
+                         {"url": "https://x.dev", "prompt": ""}, {"url": "https://x.dev"}) is None
+    # MCP and unnamed tools pass their updates through whole.
+    assert reverse_shape("mcp__dex__ask_user", {"question": "?", "x": 1},
+                         {"question": "?"}, {"question": "?"}) == {"question": "?", "x": 1}
+
+
+
 def test_acp_updates_become_sdk_messages() -> None:
     async def decide(_name, data, _ctx):
         return PermissionResultAllow(updated_input=data)
