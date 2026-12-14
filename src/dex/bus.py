@@ -39,7 +39,7 @@ DELTA_FLUSH_S = 0.25
 DELTA_TYPES = ("text_delta", "thinking_delta")
 TERMINAL_STATES = {"succeeded", "failed", "cancelled"}
 #: A task's events that say only what it is like now: its history keeps the latest of each.
-COLLAPSED = ("cost", "task_state", "machine", "package_sizes")
+COLLAPSED = ("cost", "task_state", "machine", "proxy_stats", "package_sizes")
 
 
 class EventBus:

@@ -108,6 +108,10 @@ EventType = Literal[
     #: The local model proxy's reading of the Mac and its server while a task's
     #: model runs: power, DRAM, GPU, tokens per second (runner._machine).
     "machine",
+    #: What the local model proxy (the model router) counted for this task's own
+    #: requests: its token totals, phase times and latest prompt size, which the
+    #: task panel reads its token stats from (runner._proxy_stats_loop).
+    "proxy_stats",
     "result",
     "error",
 ]

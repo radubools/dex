@@ -597,6 +597,13 @@ window size it declares for a local model:
 | Codex | the thread compacts itself when full (design 29) | only the falling token counts |
 | Antigravity | `agy`'s own | only the falling token counts |
 
+On a local model the panel's context number is not the agent's: what OpenCode
+reports of a local model's usage adds up wrong (DEX-485), so the task panel
+reads the context -- the latest request's prompt size, as the server counted
+it -- from the model router's per-task counts instead (design 09,
+`proxy_stats`). The falling figure below is still what the agent's compaction
+does; only where the number on the panel comes from differs.
+
 ```mermaid
 sequenceDiagram
     autonumber

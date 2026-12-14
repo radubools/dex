@@ -42,8 +42,10 @@ function ago(seconds: number): string {
 
 /**
  * Every line there could be, for this model, its latest machine reading and its
- * own tokens per second (the task's timed calls, throughput.ts): all of them
- * for a local model, only those with a value for any other.
+ * tokens per second: a local model's own are what the model router counted for
+ * its requests (a `proxy_stats` event, throughput.ts), a cloud model's its
+ * timed calls; all of them for a local model, only those with a value for any
+ * other.
  */
 export function machineLines(
   model: string | null | undefined,

@@ -5,7 +5,8 @@ import {
 } from '../api'
 import type { SubtreeCounts } from '../api'
 import { formatContextTokens } from '../contextTokens'
-import { WINDOW_S, formatRate, windowRates } from '../throughput'
+import { WINDOW_S, formatRate, proxyRates, windowRates } from '../throughput'
+import { isLocal } from '../machine'
 import { progressOf, type FeedItem, type TaskView } from '../store'
 import type { Routed, SourceAnchor, Task, TaskGraph, TaskMessage, TaskState } from '../types'
 
@@ -123,12 +124,21 @@ export function TaskPanel({
   // paused task is still live: dex will start it again by itself.
   const live = !['succeeded', 'failed', 'cancelled'].includes(task.state)
   const maker = makerOf(task.model)
-  const context = formatContextTokens(task.contextTokens)
+  // A local model's token stats are what the model router counted for this task's
+  // own requests (a `proxy_stats` event): the server's counts, where the agent's
+  // reports of them add up wrong (a task once showed a 4-billion-token context and
+  // 500k tokens a second). A cloud model's stats stay the task's own.
+  const local = isLocal(task.model)
+  const fromProxy = local ? proxyRates(view.proxy) : null
   // Tokens per second over the minute up to the task's latest timed call: it
   // stays on the task between calls (a local model can take minutes on one)
   // and after it ends, and changes only when another call is timed.
   const latest = (view.speed ?? []).reduce((a, s) => Math.max(a, s.ts), 0)
-  const speed = windowRates(view.speed, latest)
+  const speed = fromProxy ?? windowRates(view.speed, latest)
+  // The context is the router's count of the latest request's prompt where there
+  // is one: the window's size now, as the server saw it.
+  const context = formatContextTokens(
+    view.proxy && view.proxy.contextTokens > 0 ? view.proxy.contextTokens : task.contextTokens)
 
   // The activity opens at its end and stays there while it loads and grows
   // (its events arrive after the panel opens, and images and code blocks grow
@@ -208,18 +218,21 @@ export function TaskPanel({
         <span className="panel-activity" title={label}>{label}</span>
         </div>
         <div className="meta-row panel-stats">
-        <MachineButton model={task.model} machine={view.machine} speed={latest > 0 ? speed : { in: null, out: null }} />
+        <MachineButton model={task.model} machine={view.machine} speed={speed} />
         {task.turns != null && <span className="muted small">{task.turns} turns</span>}
         {context && (
           <span className="muted small context-tokens" title="Tokens in the context window after the latest model call">
             {context}{task.costUsd ? ' ·' : ''}
           </span>
         )}
-        {latest > 0 && (speed.in != null || speed.out != null) && (
+        {(speed.in != null || speed.out != null) && (
           <span
             className="muted small throughput"
-            title={`Tokens per second over the ${WINDOW_S} s up to the latest timed model call `
-              + `(${new Date(latest * 1000).toLocaleTimeString()}): input read (uncached) and output written`}
+            title={fromProxy
+              ? 'Counted by the model server for this task’s own requests: the tokens it read '
+                + 'uncached and wrote, over the seconds each took'
+              : `Tokens per second over the ${WINDOW_S} s up to the latest timed model call `
+                + `(${new Date(latest * 1000).toLocaleTimeString()}): input read (uncached) and output written`}
           >
             in {formatRate(speed.in)} t/s · out {formatRate(speed.out)} t/s ·
           </span>

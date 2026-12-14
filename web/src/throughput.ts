@@ -6,6 +6,7 @@
  * never an average of rates: one slow call of five tokens says less than a fast
  * one of five thousand.
  */
+import type { ProxyStats } from './types'
 
 /** One timed change, as a `cost` event carries it. */
 export type SpeedSample = { ts: number; in: number; inS: number; out: number; outS: number }
@@ -26,6 +27,19 @@ export function windowRates(samples: SpeedSample[] | undefined, now: number, win
     tin += s.in; sin += s.inS; tout += s.out; sout += s.outS
   }
   return { in: rate(tin, sin), out: rate(tout, sout) }
+}
+
+/**
+ * A task's token rates from the model router's own counts of its requests (a
+ * `proxy_stats` event): the input it read uncached over the seconds it spent
+ * reading prompts, and what it wrote over the seconds it spent generating. The
+ * agent's own reports of a local model's tokens add up wrong; these are the
+ * server's. Null where nothing has been timed yet.
+ */
+export function proxyRates(p: ProxyStats | undefined): { in: number | null; out: number | null } {
+  if (!p) return { in: null, out: null }
+  const tin = p.prefillTokens > 0 ? p.prefillTokens : p.inTokens - p.cachedTokens
+  return { in: rate(tin, p.prefillMs / 1000), out: rate(p.outTokens, p.decodeMs / 1000) }
 }
 
 /** Keeps what the window can still use: the newest sample's minute. */
