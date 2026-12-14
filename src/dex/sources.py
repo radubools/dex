@@ -252,7 +252,10 @@ class Decoded:
         if anchor.line:
             lines = self.text.splitlines(keepends=True)
             start = sum(len(x) for x in lines[: anchor.line - 1])
-            last = anchor.end_line or len(lines)
+            # An anchor with no end covers its own extent — one line, just as
+            # an anchor with no end page covers one page — never the rest of
+            # the document.
+            last = anchor.end_line or anchor.line
             end = sum(len(x) for x in lines[:last])
             return start, end
         return 0, len(self.text)
@@ -428,6 +431,10 @@ def _size_nodes(nodes: list[Node], decoded: Decoded, name: str) -> None:
                 # `Anchor` is frozen, so the node takes a new one rather than
                 # the field being written behind the dataclass's back.
                 node.anchor = replace(node.anchor, end_page=end)
+        elif node.anchor.line and i + 1 < len(nodes) and nodes[i + 1].anchor.line:
+            end = nodes[i + 1].anchor.line - 1
+            if end > node.anchor.line:
+                node.anchor = replace(node.anchor, end_line=end)
 
 
 def _docx_paragraphs(target: Path) -> list[tuple[str, str]]:

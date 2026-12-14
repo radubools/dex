@@ -206,6 +206,25 @@ def test_peek_at_a_line_returns_that_line(data):
     assert sources.peek(data, "doc.md", anchor).strip() == "two"
 
 
+def test_peek_at_a_heading_stops_at_the_next_heading(data):
+    """A heading's own extent is its section, not the rest of the file."""
+    (data / "doc.md").write_text(
+        "## First\n\nfirst body\n\n## Second\n\nsecond body, never peeked\n"
+    )
+    node = sources.outline(data, "doc.md").nodes[0]
+    text = sources.peek(data, "doc.md", node.anchor)
+    assert "first body" in text
+    assert "Second" not in text
+    assert "never peeked" not in text
+
+
+def test_peek_at_a_search_hit_returns_only_its_own_line(data):
+    """A hit with no end covers its own line, the way a page covers one page."""
+    (data / "doc.md").write_text("alpha\nbeta gamma\nand more below\n")
+    hit = sources.search(data, "doc.md", "beta")[0]
+    assert sources.peek(data, "doc.md", hit.anchor).strip() == "beta gamma"
+
+
 # ---------------------------------------------------------------- the listing
 
 
