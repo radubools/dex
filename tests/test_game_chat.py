@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import shlex
+import sys
 import time
 from pathlib import Path
 
@@ -348,9 +350,24 @@ def test_a_chat_is_told_to_pull_what_other_tasks_made_with_the_games_own_puller(
     (tmp_path / "games" / "tools").mkdir()
     (tmp_path / "games" / "tools" / "pull_dex_assets.py").write_text("")
     cmd = pull_command(entry)
-    assert cmd.endswith(f"pull_dex_assets.py {game}")
+    assert cmd.endswith(f"{shlex.quote(sys.executable)} {shlex.quote(str(game.parent / 'tools' / 'pull_dex_assets.py'))} {shlex.quote(str(game))}")
     brief = chat_brief(entry, ChatMessage(text="hello"))
     assert f"{cmd} --only <task-dir>" in brief and "never force it" in brief
+
+
+def test_the_pull_command_quotes_paths_with_spaces(tmp_path):
+    from dex.game_chat import pull_command
+
+    game = tmp_path / "games" / "my game"
+    game.mkdir(parents=True)
+    tools = game.parent / "tools"
+    tools.mkdir()
+    (tools / "pull_dex_assets.py").write_text("")
+    cmd = pull_command({"game": "My Game", "root": str(game)})
+    # The agent runs the command verbatim: it must split into three words.
+    argv = shlex.split(cmd)
+    assert argv[1] == str(tools / "pull_dex_assets.py")
+    assert argv[2] == str(game)
 
 
 def test_chat_brief_starts_a_lesson_set_with_the_catalog(tmp_path):
