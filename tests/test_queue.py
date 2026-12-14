@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 import pytest
 
@@ -157,6 +158,47 @@ async def test_cancelling_a_queued_task_stops_it_from_starting(manager):
 
     assert not BlockingRunner.started["c"].is_set()
     assert (await manager.tasks.get(third.id)).state is TaskState.CANCELLED
+
+
+async def test_a_task_bounced_by_its_models_quota_keeps_its_priority(manager, config, db):
+    """A task whose pinned model is out of quota is claimed and handed straight
+    back. It re-enters the queue with the priority it was claimed at, not zero
+    (DEX-432): a woken or prioritized task keeps its ordering advantage."""
+    from tests.test_skill_models import enable
+
+    project = config.default_project
+    enable(config, project, "game-reading")
+    settings = SettingsStore(db)
+    await settings.set(SettingsStore.MODEL, "claude-opus-5-5")
+    await settings.set(SettingsStore.skill_model_key("game-reading"), "agy:gemini-4-carbon-medium")
+    await settings.set(SettingsStore.LIMIT_SNAPSHOT, {
+        "antigravity": {"status": "rejected", "resetsAt": time.time() + 900, "seenAt": time.time()},
+    })
+
+    parent = await manager.submit("a lesson", title="Lesson", project=project)
+    child = await manager.graph.spawn(parent, skill="game-reading", title="The source",
+                                      brief="Retell it.")
+    assert child.model == "agy:gemini-4-carbon-medium"
+    raised = await manager.tasks.prioritize([child.id], 2)
+    assert raised and raised[0].priority == 2
+
+    # The parent is claimable once the child is bounced; hold its run open so
+    # the test does not depend on it finishing.
+    arm("lesson")
+    await manager.start()
+
+    bounced = None
+    for _ in range(400):
+        stored = await manager.tasks.get(child.id)
+        if stored.state is TaskState.QUEUED and "out of quota" in (stored.activity or ""):
+            bounced = stored
+            break
+        await asyncio.sleep(0.05)
+    assert bounced is not None, "the worker never bounced the task back to the queue"
+    # The priority it was claimed at comes back with it, not zero.
+    assert bounced.priority == 2
+
+    BlockingRunner.release["lesson"].set()
 
 
 async def test_resume_continues_the_same_package(manager):
