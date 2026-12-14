@@ -456,6 +456,24 @@ async def test_a_finished_idea_ships_a_pull_request_comments_and_merges_into_dev
     assert issue["stateId"] == STATES[DONE]
 
 
+async def test_a_dirty_checkout_skips_the_merge_and_says_why(setup, config, repo):
+    m, sync, fake = setup
+    sync.mapping.repos = {"dex": str(repo)}
+    (repo / "a.txt").write_text("dirty\n")  # someone's uncommitted edit in the checkout
+    (idea,) = await propose(m, "Add b")
+    await sync.sync()
+    directory = idea.output_dir(config.assets_dir, config.default_project)
+    (directory / "report.md").write_text("## Summary\nAdds b.\n")
+    await m.tasks.set_state(idea.id, TaskState.SUCCEEDED, finished_at=3.0)
+    await ship.ship(sync, await m.tasks.get(idea.id), await row(sync, idea))
+    r = await row(sync, idea)
+    assert r.ship["pr"] == "https://github.com/o/r/pull/9"  # the pull request stands
+    assert r.ship["develop"] == "skipped"
+    assert not (repo / "b.txt").exists()  # the merge was never attempted
+    assert (repo / "a.txt").read_text() == "dirty\n"  # the local edit is untouched
+    assert any("uncommitted changes" in body and "pull request stands" in body for _, body in fake.comments)
+
+
 async def test_a_run_with_no_branch_reports_and_is_done(setup, config):
     m, sync, fake = setup
     (idea,) = await propose(m, "Nothing to do")

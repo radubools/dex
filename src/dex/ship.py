@@ -281,6 +281,15 @@ async def merge_into_develop(sync: LinearSync, client: Client, task: Task, row: 
         await comment(client, row.issue_id, f"Not merged locally: `{repo}` is on `{current or 'a detached HEAD'}`, "
                       f"not `{DEVELOP}`.")
         return
+    # The checkout is a human's or another task's working tree: a merge landing
+    # on uncommitted edits fails confusingly or rewrites history mid-edit.
+    _, dirty = await git(repo, "status", "--porcelain")
+    if dirty:
+        state["develop"] = "skipped"
+        await sync.store.update(task.id, ship=state)
+        await comment(client, row.issue_id, f"Not merged locally: `{repo}` has uncommitted changes; "
+                      f"the pull request stands, merge it yourself once they are committed or stashed.")
+        return
     state["develop"] = "merging"
     await sync.store.update(task.id, ship=state)
     code, out = await run("sh", "-c", MERGE.format(base=BASE, branch=branch, develop=DEVELOP),
