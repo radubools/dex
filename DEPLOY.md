@@ -37,6 +37,15 @@ tasks that run an agent which writes files and executes commands, on your Claude
 account. On a public address that is a remote-code-execution endpoint with a
 web UI. The entrypoint prints a warning at startup if it is empty.
 
+`/api/sql`, the read-only query endpoint widgets use, used to trust a loopback
+source address alone — but `dex-web` relays every request from loopback, so on
+this topology it answered any visitor who reached 4318. It now treats a request
+relayed by `dex-web` as remote: it must carry `DEX_TOKEN` or a signed-in
+session, like every other route. A widget on the same machine as dex still
+works unauthenticated by reaching 4317 directly; a frame on someone else's
+machine has no credentials and is refused — by design, since answering it
+would publish the database to the network.
+
 **`DEX_BIND`.** Defaults to `127.0.0.1`, so the ports are reachable only from
 the instance itself — the right default, and it means you reach the UI over an
 SSH tunnel (`ssh -L 4318:127.0.0.1:4318 ec2-user@host`) until a proxy and a

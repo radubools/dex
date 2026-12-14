@@ -27,6 +27,11 @@ of how much they matter:
     a null-origin frame has no credentials to send — so `allow_remote=False`
     keeps it reachable from a browser on this machine and from nowhere else.
     Turning that off publishes every row in the database to the network.
+    Loopback alone is not enough once dex's own `dex-web` proxy is in the
+    path: every request it relays arrives from 127.0.0.1 whatever the real
+    caller was (DEX-428), so it stamps each one with `x-dex-web` and a
+    stamped request must authenticate like every other route — `DEX_TOKEN`
+    or a signed-in session — instead of being trusted for its source IP.
 3.  **A statement guard**, which refuses anything that is not a single read.
     A regex over SQL is the weakest of the three and is here to turn a mistake
     into a 400 rather than a rollback. Never rely on it alone.
@@ -47,7 +52,7 @@ import logging
 import re
 import time
 import uuid
-from typing import Any, Sequence
+from typing import Any, Awaitable, Callable, Sequence
 from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
@@ -372,18 +377,40 @@ def is_loopback(request: Request) -> bool:
         return False
 
 
+#: The header dex-web's proxy (`web/apiServer.ts`) stamps on every request it
+#: relays, overwriting whatever the client sent. Its presence means the request
+#: reached this server through the proxy, so its loopback address is the
+#: proxy's and says nothing about the real caller (DEX-428). The value is not
+#: a secret and not checked: a forged or missing one can only ever make the
+#: endpoint stricter, never looser.
+PROXY_HEADER = "x-dex-web"
+
+
+def came_via_web_proxy(request: Request) -> bool:
+    """True if dex-web's proxy relayed this request to dex-api."""
+    return request.headers.get(PROXY_HEADER) is not None
+
+
 def build_sql_router(
     database_url: str,
     *,
     readonly_url: str | None = None,
     allow_remote: bool = False,
     enabled: bool = True,
+    authenticate: Callable[[Request], Awaitable[Any]] | None = None,
 ) -> APIRouter:
     """The `/api/sql` router.
 
     `database_url` is dex's own DSN; the role is swapped into it.
     `readonly_url` overrides that entirely. `allow_remote=True` drops the
     loopback check and publishes the database to the network — do not.
+
+    `authenticate` is dex's access dependency (`authn.build_access_dependency`):
+    an async `(request) -> Access` that raises `HTTPException` for a caller it
+    does not admit. It is required for requests dex-web's proxy relays — those
+    come from loopback whatever their real origin was — and never consulted for
+    direct ones, which keep the unauthenticated loopback-only behaviour the
+    widget frame needs. Left `None`, a relayed request is refused outright.
     """
     router = APIRouter(tags=["sql"])
     pool = ReadOnlyPool(readonly_url or readonly_dsn(database_url))
@@ -395,10 +422,26 @@ def build_sql_router(
     async def answer(request: Request, sql: str, params: Sequence[Any], limit: int) -> JSONResponse:
         if not enabled:
             return reply({"error": "/api/sql is disabled"}, 404)
-        if not allow_remote and not is_loopback(request):
-            host = request.client.host if request.client else "?"
-            log.warning("refused /api/sql from %s", host)
-            return reply({"error": "this endpoint answers only on loopback"}, 403)
+        if not allow_remote:
+            if came_via_web_proxy(request):
+                # Relayed by dex-web: loopback here is the proxy's own address,
+                # so the real caller could be anyone who can reach the web port.
+                # It has to prove itself like on every other route.
+                if authenticate is None:
+                    log.warning("refused proxied /api/sql with no auth configured")
+                    return reply(
+                        {"error": "this endpoint does not answer proxied requests "
+                                  "without authentication"},
+                        403,
+                    )
+                try:
+                    await authenticate(request)
+                except HTTPException as exc:
+                    return reply({"error": exc.detail}, exc.status_code)
+            elif not is_loopback(request):
+                host = request.client.host if request.client else "?"
+                log.warning("refused /api/sql from %s", host)
+                return reply({"error": "this endpoint answers only on loopback"}, 403)
         try:
             statement = check(sql)
         except Refused as exc:
