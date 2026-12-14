@@ -87,6 +87,8 @@ class _Scan:
     header: list[str]
     starts: list[int]
     total: int
+    #: The file's widest row, so every page agrees on the column count.
+    width: int
 
 
 _scans: OrderedDict[Path, _Scan] = OrderedDict()
@@ -102,18 +104,23 @@ def _scan(path: Path) -> _Scan:
     header: list[str] = []
     starts: list[int] = []
     total = 0
+    width = 0
+    delimited = path.suffix.lower() in DELIMITED
     with path.open("rb") as file:
         text = _Text(file)
         rows = _records(path, text)
-        if path.suffix.lower() in DELIMITED:
+        if delimited:
             header = next(rows, [])
+            width = len(header)
         start = text.at
-        for _ in rows:
+        for row in rows:
             if total % STEP == 0:
                 starts.append(start)
             total += 1
+            if delimited:  # a JSON Line can name any value, not just a list
+                width = max(width, len(row))
             start = text.at
-    scan = _scans[path] = _Scan(stamp, header, starts, total)
+    scan = _scans[path] = _Scan(stamp, header, starts, total, width)
     _scans.move_to_end(path)
     while len(_scans) > SCANS:
         _scans.popitem(last=False)
@@ -177,15 +184,14 @@ def _delimited_or_lines(path: Path, offset: int, limit: int) -> dict[str, Any]:
             at = _Text(file, scan.starts[offset // STEP])
             rows = list(itertools.islice(_records(path, at), offset % STEP, offset % STEP + limit))
     if path.suffix.lower() in DELIMITED:
-        return _table(scan.header, rows, scan.total)
+        return _table(scan.header, rows, scan.total, scan.width)
     # Each line names its own fields: the columns are those this page has.
     return _objects([_flat(row) if isinstance(row, dict) else {"value": row} for row in rows], scan.total)
 
 
-def _table(header: list[Any], rows: Iterable[list[Any]], total: int) -> dict[str, Any]:
-    """Rows may be longer or shorter than the header: every one comes out as wide."""
+def _table(header: list[Any], rows: Iterable[list[Any]], total: int, width: int) -> dict[str, Any]:
+    """Rows may be longer or shorter than the header: every one comes out `width` wide."""
     rows = list(rows)
-    width = max([len(header), *(len(row) for row in rows)])
     columns = [_cell(c) for c in header] + [""] * (width - len(header))
     return {
         "columns": columns,
@@ -212,8 +218,10 @@ def _spreadsheet(path: Path, sheet: str | None, offset: int, limit: int) -> dict
     name = sheet if sheet in names else names[0]
     info = path.stat()
     rows = _sheet(path, (info.st_mtime_ns, info.st_size), name)
+    # A sheet comes out rectangular, but its width is the whole sheet's, not this page's.
+    width = max((len(row) for row in rows), default=0)
     return {
-        **_table(rows[0] if rows else [], rows[offset + 1:offset + 1 + limit], max(0, len(rows) - 1)),
+        **_table(rows[0] if rows else [], rows[offset + 1:offset + 1 + limit], max(0, len(rows) - 1), width),
         "sheets": names,
         "sheet": name,
     }
