@@ -73,6 +73,11 @@ log = logging.getLogger("dex.runner")
 MACHINE_KEYS = ("power", "watts", "dram", "gpu", "tokens")
 #: Fewest seconds between two `machine` events of one run.
 MACHINE_EVERY_S = 5.0
+#: Seconds between two readings of what the model router counted for this task's own
+#: requests (its /api/tasks, summed by the X-Task-Id every local request carries): a
+#: local model's token stats are the router's counts, which are the server's own,
+#: while the agent's reports of them add up wrong (runner._proxy_stats_loop).
+PROXY_STATS_EVERY_S = 10.0
 
 
 def manim_available() -> bool:
@@ -309,6 +314,10 @@ class TaskRunner:
         self._meter = throughput.Meter()
         #: When this run last emitted the local model proxy's machine snapshot.
         self._machine_sent = 0.0
+        #: The poll reading the model router's per-task stats for this run (a local
+        #: model's token stats), and the last reading it emitted.
+        self._proxy_stats: asyncio.Task[Any] | None = None
+        self._proxy_last: dict[str, Any] | None = None
         #: When each streamed block's first delta came, by index.
         self._block_started: dict[tuple[Any, int], float] = {}
         #: The API message each lane is streaming, to file its final usage under.
@@ -1327,6 +1336,10 @@ class TaskRunner:
         before = self._artifacts() if self.task.builds_package else {}
         self._artifacts_before = before
 
+        # A local model's token stats are read from the model router while it runs
+        # (the agent's own reports of them add up wrong); stopped in the finally.
+        self._start_proxy_stats()
+
         try:
             async with asyncio.timeout(self.config.task_timeout_s):
                 async with self._client(options) as client:
@@ -1417,6 +1430,7 @@ class TaskRunner:
                 else:
                     self._resync_skills()
         finally:
+            self._stop_proxy_stats()
             try:
                 self._count_scripted()
             except Exception:
@@ -1526,6 +1540,66 @@ class TaskRunner:
             return
         self._machine_sent = now
         self.emit("machine", **keep)
+
+    def _start_proxy_stats(self) -> None:
+        """A local model's token stats come from the model router, which counts
+        every request's tokens itself (its /api/tasks, summed by the X-Task-Id
+        each local request carries): the agent's own reports of them add up wrong
+        (a task showed a 4-billion-token context). A cloud model's stats stay the
+        agent's, and a router that does not answer leaves them as they were."""
+        if self._proxy_stats is None and opencode.is_local(self.task.model):
+            self._proxy_stats = asyncio.create_task(
+                self._proxy_stats_loop(), name=f"dex-proxy-stats-{self.task.id}")
+
+    async def _proxy_stats_loop(self) -> None:
+        """Every PROXY_STATS_EVERY_S, what the router counted for this task's own
+        requests, as a `proxy_stats` event when it has moved. A router answering
+        without the endpoint (an older one) ends the poll: there is nothing to
+        read there."""
+        import httpx
+
+        entry = opencode._local(self.task.model) or {}
+        base = str(entry.get("url") or opencode.ROUTER_URL).rstrip("/")
+        if base.endswith("/v1"):
+            base = base[: -len("/v1")]
+        names = {str(entry.get(k) or "").lower() for k in ("served", "id")} - {""}
+        async with httpx.AsyncClient(timeout=5.0) as client:
+            while True:
+                await asyncio.sleep(PROXY_STATS_EVERY_S)
+                try:
+                    reply = await client.get(f"{base}/api/tasks", params={"ids": self.task.id})
+                    if reply.status_code == 404:
+                        return  # an older router, without the endpoint: nothing to read
+                    if reply.status_code != 200:
+                        continue
+                    rows = (reply.json().get("tasks") or {}).get(self.task.id) or []
+                except (httpx.HTTPError, ValueError):
+                    continue
+                # The row of this task's model, when the router served more than one.
+                stats = (next((r for r in rows if str(r.get("model") or "").lower() in names), None)
+                         or (rows[0] if len(rows) == 1 else None))
+                if not isinstance(stats, dict) or not stats.get("requests"):
+                    continue
+                data = {
+                    "contextTokens": int(stats.get("context_tokens") or 0),
+                    "requests": int(stats.get("requests") or 0),
+                    "inTokens": int(stats.get("tokens_in") or 0),
+                    "cachedTokens": int(stats.get("tokens_cached") or 0),
+                    "outTokens": int(stats.get("tokens_out") or 0),
+                    "reasoningTokens": int(stats.get("tokens_reasoning") or 0),
+                    "prefillTokens": int(stats.get("prefill_tokens") or 0),
+                    "prefillMs": round(float(stats.get("prefill_ms") or 0), 1),
+                    "decodeMs": round(float(stats.get("decode_ms") or 0), 1),
+                }
+                if data != self._proxy_last:
+                    self._proxy_last = data
+                    self.emit("proxy_stats", **data)
+
+    def _stop_proxy_stats(self) -> None:
+        poll = self._proxy_stats
+        self._proxy_stats = None
+        if poll is not None and not poll.done():
+            poll.cancel()
 
     async def _query(self, client: Any, prompt: str) -> None:
         """Start a turn: the model is given new input, after its process starts."""

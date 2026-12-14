@@ -438,7 +438,33 @@ def test_a_tasks_requests_are_summed_per_model_written_or_not(stats_db) -> None:
     assert (q["model"], q["requests"], q["errors"]) == ("Q", 3, 1)
     assert (q["tokens_in"], q["tokens_out"], q["tokens_cached"]) == (2000, 400, 800)
     assert q["cost_total"] > 0 and q["prefill_ms"] > 0 and q["first_at"] <= q["last_at"]
+    # The context is the latest chat request's prompt, written or buffered: 1000 from
+    # t1's newest row, not the summed 2000.
+    assert q["context_tokens"] == 1000
     assert [m["model"] for m in out["t2"]] == ["R"]
+    assert out["t2"][0]["context_tokens"] == 1000
+
+
+def test_the_context_is_the_latest_chat_requests_prompt(stats_db) -> None:
+    """A task's `context_tokens` is its newest chat request's prompt size, as the server
+    counted it: an older row and an embeddings request do not move it, and it survives
+    the rows being written."""
+    s = rs.Stats(stats_db, flush_s=3600, read_prices=dict)
+
+    async def go():
+        await s.start()
+        s.finish(trace(task_id="t1"))
+        await s.flush()
+        s.finish(trace(task_id="t1", usage={"prompt_tokens": 2500, "completion_tokens": 10}))
+        s.finish(trace(task_id="t1", endpoint="/v1/embeddings", usage={"prompt_tokens": 9000}))
+        buffered = await s.task_usage(["t1"])
+        await s.flush()
+        written = await s.task_usage(["t1"])
+        await s.stop()
+        return buffered, written
+    buffered, written = asyncio.run(go())
+    assert buffered["t1"][0]["context_tokens"] == 2500
+    assert written["t1"][0]["context_tokens"] == 2500
 
 
 def test_the_keys_of_the_last_window_come_from_written_and_buffered_requests(stats_db) -> None:

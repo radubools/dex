@@ -202,6 +202,7 @@ export type DexEvent = Base &
         throughput?: { in: number; inS: number; out: number; outS: number }
       }
     | ({ type: 'machine' } & MachineReading)
+    | ({ type: 'proxy_stats' } & ProxyStats)
     | { type: 'task_message'; message: TaskMessage }
     | { type: 'task_message_delivered'; count: number; startedTaskId: string }
     | { type: 'thread_message'; threadId: string; message: ThreadMessage }
@@ -251,6 +252,21 @@ export type MachineReading = {
    * per second of prompt reading) and `decode_tps` (output tokens per second of generating).
    */
   tokens?: { in_tps?: number; out_tps?: number; tflops?: number; prefill_tps?: number; decode_tps?: number } | null
+}
+
+/**
+ * What the model router counted for one task's own requests (a local model's
+ * proxy, scripts/model_router.py's /api/tasks, a `proxy_stats` event): its token
+ * totals, the milliseconds the server spent reading prompts and generating, and
+ * the prompt size of its latest request -- the task panel's token stats for a
+ * local model, which the agent's own reports get wrong.
+ */
+export type ProxyStats = {
+  contextTokens: number
+  requests: number
+  inTokens: number; cachedTokens: number; outTokens: number; reasoningTokens: number
+  prefillTokens: number
+  prefillMs: number; decodeMs: number
 }
 
 export type AssetKind =

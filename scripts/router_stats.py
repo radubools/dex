@@ -1018,14 +1018,16 @@ class Stats:
 
     async def task_usage(self, task_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
         """Each task's requests summed per model: what a client that sends `X-Task-Id` reads back.
-        Rows still waiting to be written count too. A task with no requests is left out."""
+        Rows still waiting to be written count too. A task with no requests is left out.
+        Each row also carries `context_tokens`: the prompt size of the task's latest chat
+        request, counted by the server itself -- how full its context window is now."""
         sums = TASK_SUMS
         out: dict[tuple[str, str], dict[str, Any]] = {}
 
         def add(r: dict[str, Any]) -> None:
             v = out.setdefault((r["task_id"], r["model"]), {
                 "model": r["model"], "requests": 0, "errors": 0, **dict.fromkeys(sums, 0),
-                "first_at": None, "last_at": None})
+                "first_at": None, "last_at": None, "context_tokens": None})
             v["requests"] += r.get("requests", 1)
             v["errors"] += r.get("errors", 0 if 200 <= r.get("status", 200) < 400 else 1)
             for k in sums:
@@ -1045,9 +1047,25 @@ class Stats:
                     f"min(at) AS first_at, max(at) AS last_at FROM requests "
                     f"WHERE task_id = ANY($1::text[]) GROUP BY task_id, model", ids):
                 add(dict(r))
+            # The latest chat request's prompt per task and model: the window's size now.
+            for r in await self.pool.fetch(
+                    "SELECT DISTINCT ON (task_id, model) task_id, model, tokens_in FROM requests "
+                    "WHERE task_id = ANY($1::text[]) AND tokens_in IS NOT NULL "
+                    "AND endpoint NOT LIKE '%embeddings%' "
+                    "ORDER BY task_id, model, at DESC, id DESC", ids):
+                v = out.get((r["task_id"], r["model"]))
+                if v is not None:
+                    v["context_tokens"] = int(r["tokens_in"])
+        # Rows not written yet, oldest first: the last of them is the newest, and
+        # its prompt is the window's size now.
         for r in self.buffer:
             if r.get("task_id") in ids:
                 add(r)
+                tokens = r.get("tokens_in")
+                if tokens is not None and not str(r.get("endpoint") or "").endswith("embeddings"):
+                    v = out.get((r["task_id"], r["model"]))
+                    if v is not None:
+                        v["context_tokens"] = int(tokens)
         tasks: dict[str, list[dict[str, Any]]] = {}
         for (task, _), v in sorted(out.items()):
             v["first_at"], v["last_at"] = (v[k].astimezone().isoformat() for k in ("first_at", "last_at"))
