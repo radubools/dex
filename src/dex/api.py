@@ -832,7 +832,9 @@ def create_app(config: Config = CONFIG) -> FastAPI:
         draft = skills.fork(config.workspace, name, source.version)
         (draft.path / "SKILL.md").write_text(body.text, encoding="utf-8")
         try:
-            done = skills.adopt(config.workspace, config.assets_dir)
+            # Only this skill: a draft another conversation left on disk is
+            # not this edit's to publish.
+            done = skills.adopt(config.workspace, config.assets_dir, names={name})
         except skills.Collision as exc:
             raise HTTPException(409, str(exc)) from exc
         published = next((d for d in done if d[0] == name), None)

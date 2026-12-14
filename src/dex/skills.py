@@ -1007,8 +1007,20 @@ def drafts(workspace: Path) -> list[Skill]:
     return [s for s in all_skills(workspace) if is_draft(s)]
 
 
-def adopt(workspace: Path, assets_dir: Path) -> list[tuple[str, str, list[str]]]:
-    """Publish every draft, and move each project onto what it produced.
+def draft_fingerprints(workspace: Path) -> dict[str, str]:
+    """`{name: content hash}` of every draft on disk.
+
+    Taken before a run and compared after it, this says which drafts the run
+    itself wrote: a name that appeared, or whose contents moved, during the
+    turn. Drafts another conversation left half-written stay recognisable
+    between the two snapshots, so a turn never publishes what it did not
+    touch.
+    """
+    return {s.name: fingerprint(s.path) for s in drafts(workspace)}
+
+
+def adopt(workspace: Path, assets_dir: Path, names: set[str] | None = None) -> list[tuple[str, str, list[str]]]:
+    """Publish drafts, and move each project onto what it produced.
 
     This is the design chat's half of the story, and it differs from a task's
     on purpose. A task that promotes a helper is doing it in passing, so only
@@ -1017,12 +1029,21 @@ def adopt(workspace: Path, assets_dir: Path) -> list[tuple[str, str, list[str]]]
     skill moves to the new version**. Leaving them behind would mean the thing
     just designed is running nowhere.
 
+    `names` scopes the publish to the named skills; the per-turn caller must
+    pass what its turn actually drafted (see `draft_fingerprints`), because a
+    draft on disk is not necessarily this conversation's to finish: another
+    chat may have one half-written, and publishing it would move every project
+    on that skill onto untested work. `None` publishes every draft, which is
+    the whole-disk sweep only an explicit "publish everything" call wants.
+
     Returns `(name, version, projects moved)` per published draft.
     """
     from .locks import skill_lock
 
     done: list[tuple[str, str, list[str]]] = []
     for draft in drafts(workspace):
+        if names is not None and draft.name not in names:
+            continue
         # Lock, read, write, release: no task's promotion lands between the
         # rebase and the projects moving.
         with skill_lock(workspace / ".dex", draft.name):
