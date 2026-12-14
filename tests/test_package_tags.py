@@ -118,6 +118,10 @@ async def test_a_manifest_at_the_project_root_is_not_a_package(watcher, config):
         # Kebab-case is the convention, so the near-misses fold into it.
         (["topic: Two Pointers"], ["topic:two-pointers"]),
         (["topic:union_find"], ["topic:union-find"]),
+        # A spaced hyphen is the same separator, not an extra one stacked
+        # on the existing hyphen: "two - pointers" is "two-pointers".
+        (["topic: two - pointers"], ["topic:two-pointers"]),
+        (["muscle:lower - back"], ["muscle:lower-back"]),
         # Half a tag names nothing.
         (["topic:", ":arrays"], []),
         # A tag with no group at all is still usable — it just has no heading.
@@ -164,6 +168,14 @@ def test_one_tag_spelled_three_ways_is_one_pill():
     assert normalise_tags(
         ["topic:two-pointers", "Topic: Two Pointers", "topic:two_pointers"]
     ) == ["topic:two-pointers"]
+
+
+def test_hyphen_variants_all_fold_into_one_pill():
+    """A compound spelled with spaced or doubled hyphens is the same tag,
+    not a new pill of its own."""
+    assert normalise_tags(
+        ["muscle:lower-back", "muscle: lower - back", "muscle:lower--back"]
+    ) == ["muscle:lower-back"]
 
 
 def test_tag_order_is_kept_because_a_manifest_lists_them_deliberately():
