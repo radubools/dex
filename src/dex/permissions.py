@@ -110,7 +110,14 @@ POWER_FORBIDDEN = (
     (re.compile(r"(^|[\s;&|(])sudo\b"), "`sudo` changes the machine, not code"),
     (re.compile(r"(^|[\s;&|(/])pm2\b"), "pm2 runs dex and the operator's other services"),
     (re.compile(r"(^|[\s;&|(/])(kill|pkill|killall)\b"), "killing processes can take dex down"),
-    (re.compile(r"\b431[78]\b"), "ports 4317 and 4318 are the running dex's"),
+    # The running dex's ports may be *invoked* — curl its API, open its UI,
+    # reproduce an issue against it — so only binding them is refused, and
+    # only through the variables that pick the port: a stray listener on
+    # 4317/4318 fails with "address already in use" while the real one is up.
+    (re.compile(r"\bDEX_PORT\s*=\s*[\"']?4317\b"),
+     "4317 is the running dex's port: invoke it if you must, but your own server binds 4400-4499"),
+    (re.compile(r"\bDEX_WEB_PORT\s*=\s*[\"']?4318\b"),
+     "4318 is the running UI's port: invoke it if you must, but your own server binds 4400-4499"),
     (re.compile(r"\.venv/bin/dex\b"), "a second dex would fight the running one for its queue"),
     (re.compile(r"\bgit\b.*\bpush\b.*(--force|\s-f\b)"), "a force-push rewrites shared history"),
     (re.compile(r"\bgit\b.*\breset\b.*--hard"), "`git reset --hard` throws away uncommitted work"),
@@ -122,6 +129,13 @@ POWER_NO_CONTENT = (
     "A power task changes code. It makes no content: no packages, stories, models, sounds, "
     "images or captions, and nothing in a game's installed assets. Those are made by their "
     "own tasks in their own threads; say in your report what the requester should ask them for."
+)
+
+#: On top of `POWER_FORBIDDEN`, for the runs approved unasked: an ideation run
+#: tests assets and tests, never the running dex, and there is no operator to
+#: catch a bind it mistakes for a call, so its ports stay refused outright.
+UNATTENDED_FORBIDDEN = POWER_FORBIDDEN + (
+    (re.compile(r"\b431[78]\b"), "ports 4317 and 4318 are the running dex's"),
 )
 
 
@@ -348,7 +362,7 @@ class PermissionPolicy:
             if not sandbox.available():
                 return "An ideation run has no shell here: nothing can confine it (sandbox-exec is missing)."
             command = str(input_data.get("command", ""))
-            for pattern, why in POWER_FORBIDDEN:
+            for pattern, why in UNATTENDED_FORBIDDEN:
                 if pattern.search(command):
                     return f"Not this command: {why}."
         return None
