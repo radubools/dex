@@ -344,3 +344,28 @@ The task panel's first header item opens them, one figure a line
 (`web/src/machine.ts`): a local model's popup always has every line, a dash
 where a value is missing; a cloud model's only the lines it has (its tokens
 per second), and no button with nothing to show.
+
+### A local model's token stats come from the router
+
+The agent's own reports of a local model's tokens add up wrong: OpenCode's
+per-step usage for one ran to a 4-billion-token context and rates of hundreds
+of thousands of tokens a second, figures no Mac produces. The model router
+(`scripts/model_router.py`), which every local request goes through, counts
+them itself: it asks each server for the reply's own `usage` chunk
+(`stream_options.include_usage`), and every request carries the task's id
+(`X-Task-Id`), so `/api/tasks?ids=…` sums what a task's requests read, wrote,
+cached, and how long the server spent reading prompts and generating -- and,
+since DEX-485, the latest request's prompt size, the context window's size
+now.
+
+While a local task runs, the runner reads that endpoint every
+`PROXY_STATS_EVERY_S` and records it as a `proxy_stats` event when it has
+moved (`runner._proxy_stats_loop`; a router without the endpoint ends the
+poll, and a cloud model's stats stay the agent's). The task panel reads a
+local model's tokens per second and context size from those counts -- input
+over the seconds spent reading prompts, output over the seconds spent
+generating, the latest prompt as the context -- and shows a dash where the
+router has counted nothing, rather than the agent's figures
+(`web/src/throughput.ts` `proxyRates`, `components/TaskPanel.tsx`). The
+popup's "this task" lines are the same counts; the server's own rates stay
+the machine reading's.
