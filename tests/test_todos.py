@@ -499,6 +499,9 @@ def test_an_unattended_run_keeps_its_hard_limits(config, tmp_path):
     policy = scouting_policy(config, tmp_path, scout=True, unattended=True)
     assert policy._refuse_reason("Bash", {"command": "sudo reboot"}) is not None
     assert policy._refuse_reason("Bash", {"command": "pm2 restart dex-api"}) is not None
+    # The running dex's ports are refused outright here — the power task's
+    # right to invoke them (DEX-486) is not an ideation run's.
+    assert policy._refuse_reason("Bash", {"command": "curl http://127.0.0.1:4317/api/health"}) is not None
     assert policy._refuse_reason("Write", {"file_path": "/elsewhere/x.py"}) is not None
     assert policy._refuse_reason("Write", {"file_path": str(tmp_path / "notes.md")}) is None
     assert "log_idea" in policy._refuse_reason("Write", {"file_path": str(tmp_path / "IDEAS.md")})
