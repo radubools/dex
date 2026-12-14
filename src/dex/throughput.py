@@ -45,6 +45,12 @@ that called no tool is followed by the next with no boundary in between.
 
 The dashboard averages over buckets as total tokens over total seconds (never
 an average of rates), which is why rows keep the four sums rather than rates.
+
+The task panel's live figure looks back over a trailing `WINDOW_S` window. Each
+usage's change covers a span — from the call's last recording (or its start,
+for the first) to the usage's arrival — which the meter reports as
+`last_span`, so the panel counts only the part of a long call's span that
+falls inside the window instead of its whole duration at its end.
 """
 
 from __future__ import annotations
@@ -72,6 +78,9 @@ class Call:
     claimed: bool = False
     #: When its usage first came: the hour it is filed under.
     claimed_at: float | None = None
+    #: When its sums were last recorded: what a later change covers starts here,
+    #: and the first change's covers the call's whole start so far.
+    recorded_at: float | None = None
     streamed: bool = False
     #: The context window after the call, where known (the backfill weighs by it).
     context: int = 0
@@ -127,6 +136,9 @@ class Meter:
         self._by_id: dict[str, Call] = {}
         #: Every call a usage claimed, in order (the backfill reads them).
         self.calls: list[Call] = []
+        #: The span (start, end) the last usage()'s change covered, for the
+        #: live figure's sample: read right after the call, same thread.
+        self.last_span: tuple[float, float] | None = None
 
     def _lane(self, lane: Any, at: float) -> _Lane:
         found = self._lanes.get(lane)
@@ -204,6 +216,12 @@ class Meter:
         now = call.totals()
         change = {k: now[k] - call.recorded[k] for k in KEYS}
         call.recorded = now
+        # The span this change's tokens and seconds cover: from the last time
+        # the call was recorded (or its start, for the first) to now. The task
+        # panel clips a sample to the trailing window with it, so a call longer
+        # than the window counts only the part of it inside.
+        self.last_span = (call.recorded_at if call.recorded_at is not None else call.start, at)
+        call.recorded_at = at
         if ends and call is state.current:
             state.current = Call(start=at)
         return change if any(change.values()) else None
