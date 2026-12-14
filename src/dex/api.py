@@ -673,9 +673,13 @@ def create_app(config: Config = CONFIG) -> FastAPI:
         """
         chosen = await resolve_project(project)
         access.check(chosen)
+        # Scoped to the skills this project has enabled, at the versions it
+        # pins: the listing should say what *this project* can open with, not
+        # every version of every widget on disk.
+        pins = skills.read_enabled(config.project_dir(chosen)).skills
         return {
             "project": chosen,
-            "widgets": [w.to_json() for w in widgets.available(config.workspace)],
+            "widgets": [w.to_json() for w in widgets.available(config.workspace, pins or None)],
             "rules": [r.to_json() for r in widgets.rules_for(config.assets_dir, chosen)],
         }
 
