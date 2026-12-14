@@ -190,6 +190,11 @@ class FakeTaskRunner(TaskRunner):
                 if waiting := await self._unfinished_dependencies():
                     self.task.state = TaskState.BLOCKED
                     self.task.activity = f"waiting on {len(waiting)} task{'s' if len(waiting) != 1 else ''}"
+                    # As the real runner: the state writes still in flight
+                    # (`set_state` writes in the background) land first, or one
+                    # of them can put the row back to running after the park
+                    # wrote blocked.
+                    await self.settled()
                     await self.graph.park(self.task, waiting)
                     self.emit("task_state", state=TaskState.BLOCKED.value, activity=self.task.activity,
                               waitingOn=list(waiting), wrote=False)

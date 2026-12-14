@@ -10,10 +10,12 @@ parallel tasks.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
 from dex.bus import EventBus
+from dex.fake_agent import FakeTaskRunner
 from dex.models import Task, TaskState
 from dex.runner import TaskRunner
 from dex.store import SettingsStore, TaskStore
@@ -74,3 +76,49 @@ async def test_a_failed_write_does_not_hold_up_the_next(runner, monkeypatch):
     await run.settled()
 
     assert (await tasks.get(run.task.id)).state is TaskState.AWAITING_INPUT
+
+
+async def test_the_fake_agents_wait_settles_before_it_parks(config, db, monkeypatch):
+    """The fake runner's `wait` step takes the real runner's route to blocked:
+    the state writes still in flight (the run's opening "running") land before
+    `graph.park` writes "blocked", or one of them puts the row back to running
+    after the park. Without the wait the row is left stale -- the task shows as
+    running while the graph holds it blocked."""
+    bus = EventBus(db)
+    await bus.start()
+    tasks = TaskStore(db)
+    task = Task(problem='Scripted.\n\n```dex-fake\n[{"wait": true}]\n```\n', title="t", slug="t")
+    await tasks.create(task)
+    run = FakeTaskRunner(task, config, bus, tasks, SettingsStore(db))
+
+    real = tasks.set_state
+    landed: list[str] = []
+
+    async def set_state(task_id, state, **fields):
+        if state is TaskState.RUNNING:
+            await asyncio.sleep(0.2)  # The first write is the slow one.
+        result = await real(task_id, state, **fields)
+        landed.append(state.value)
+        return result
+
+    monkeypatch.setattr(tasks, "set_state", set_state)
+
+    async def park(t, ids):
+        # As the real graph.park: its own direct, awaited write of blocked.
+        await tasks.set_state(t.id, TaskState.BLOCKED)
+
+    async def unfinished():
+        return ["dep-1"]
+
+    monkeypatch.setattr(run, "_unfinished_dependencies", unfinished)
+    run.graph = SimpleNamespace(park=park)
+
+    try:
+        await run.run()
+        await run.settled()  # As the queue does: the state is written in the background.
+    finally:
+        await bus.stop()
+
+    # Each write lands in the order it was made, so the last one is the park's.
+    assert landed == ["running", "blocked"]
+    assert (await tasks.get(task.id)).state is TaskState.BLOCKED
