@@ -899,9 +899,12 @@ class TaskManager:
                     if task is not None and until is not None:
                         # Its model (a skill's own, say) is out of quota while the
                         # default model is not: back in the queue, passed over until
-                        # that limit resets, so it neither fails nor spins.
+                        # that limit resets, so it neither fails nor spins. The
+                        # priority it was claimed at goes back with it, so a woken
+                        # or prioritized task keeps its ordering advantage (DEX-432).
                         self._spent[task.id] = until
                         await self.tasks.set_state(task.id, TaskState.QUEUED,
+                                                   priority=task.preclaim_priority,
                                                    activity=f"waiting: {task.model} is out of quota until "
                                                             + time.strftime("%H:%M", time.localtime(until)))
                         self.bus.publish(Event(type="task_state", task_id=task.id, project=task.project,
@@ -916,7 +919,12 @@ class TaskManager:
                         # closed by holding one — but the claim can be given
                         # back, which is free because nothing has started yet.
                         if await self._pool_full(interactive):
-                            await self.tasks.set_state(task.id, TaskState.QUEUED)
+                            # Given back with what it carried in: nothing has
+                            # started, and a woken or prioritized task must not
+                            # re-enter the queue at zero for losing the race for
+                            # a slot (DEX-432).
+                            await self.tasks.set_state(task.id, TaskState.QUEUED,
+                                                       priority=task.preclaim_priority)
                             at_capacity = True
                             task = None
                         else:
