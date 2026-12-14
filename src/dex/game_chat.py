@@ -36,6 +36,7 @@ from __future__ import annotations
 import hmac
 import json
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -251,7 +252,10 @@ def pull_command(entry: dict[str, Any], e2e: bool = True) -> str | None:
     script = Path(entry["pull"]).expanduser() if entry.get("pull") else root.parent / "tools" / "pull_dex_assets.py"
     if not script.is_file():
         return None
-    return f"{sys.executable} {script} {root}" + ("" if e2e else " --allow-untested")
+    # The agent runs this verbatim, so paths are quoted for the shell.
+    return f"{shlex.quote(sys.executable)} {shlex.quote(str(script))} {shlex.quote(str(root))}" + (
+        "" if e2e else " --allow-untested"
+    )
 
 
 #: The largest lesson snapshot a game may send with a message.
