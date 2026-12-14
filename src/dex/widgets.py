@@ -119,7 +119,7 @@ def widgets_dir(workspace: Path) -> Path:
     return workspace / "widgets"
 
 
-def available(workspace: Path) -> list[Widget]:
+def available(workspace: Path, pinned: dict[str, str] | None = None) -> list[Widget]:
     """Every widget every skill provides, built or not.
 
     Unbuilt ones are listed too rather than hidden: "I wrote it and it does not
@@ -128,11 +128,22 @@ def available(workspace: Path) -> list[Widget]:
     Walks the skills rather than a directory of its own. A widget belongs to a
     skill, ships inside it, and is built there; a second copy somewhere else is
     only an opportunity for the two to disagree.
+
+    `pinned` restricts the walk to the skill versions a project records in its
+    `skills.json` (`{name: version}`, as `skills.read_enabled` returns), so a
+    listing says what *this project* can use rather than every version on disk:
+    two versions of one skill ship the same widget name, and a project on the
+    older one should not see the newer's bundle as its own. An empty version
+    means any version of that skill; `None` walks everything.
     """
     from . import skills
 
     found: list[Widget] = []
     for skill in skills.all_skills(workspace):
+        if pinned is not None:
+            want = pinned.get(skill.name)
+            if want is None or (want and want != skill.version):
+                continue
         for name in skill.widgets():
             directory = skill.widgets_dir / name
             manifest_path = directory / MANIFEST_NAME
@@ -221,21 +232,64 @@ def rules_for(assets_dir: Path, project: str) -> list[Rule]:
     return rules
 
 
+def _built_by_name(assets_dir: Path, workspace: Path, project: str) -> dict[str, Widget]:
+    """Built widgets addressable by bare name, scoped to what `project` pins.
+
+    A project is on one version of each skill it enables, recorded in its
+    `skills.json`; its widgets come from those versions alone. Collapsing every
+    built widget on disk into one dict by name (which is what a bare
+    `{w.name: w for w in available(...)}` does) serves whichever version sorts
+    last lexicographically to every project, ignoring the pin — so a project on
+    the older version gets the newer's bundle with no signal.
+
+    A name that still collides within the pinned set — two skills each shipping
+    a widget of that name, which `skills.check_collisions` refuses at
+    materialise time but disk state can drift into — is logged and left
+    unresolvable rather than silently picked.
+
+    A project with no `skills.json` pins nothing, so every built widget on disk
+    stays a candidate, as before the pinning existed.
+    """
+    from . import skills
+
+    pins = skills.read_enabled(assets_dir / project).skills
+    built: dict[str, Widget] = {}
+    ambiguous: set[str] = set()
+    for w in available(workspace, pins or None):
+        if not w.built:
+            continue
+        first = built.get(w.name)
+        if first is not None and (first.skill, first.skill_version) != (w.skill, w.skill_version):
+            ambiguous.add(w.name)
+            continue
+        built[w.name] = w
+    for name in sorted(ambiguous):
+        log.warning(
+            "project %s: widget %r is provided by more than one skill it has "
+            "enabled; rename one so the name says which bundle to serve",
+            project, name,
+        )
+        built.pop(name, None)
+    return built
+
+
 def resolve(assets_dir: Path, workspace: Path, project: str, path: str) -> Widget | None:
     """The widget that should open `path`, or None to fall back.
 
     None is the ordinary case, not a failure: most files are markdown or code
-    and the built-in viewers handle them. A rule naming a widget that is missing
-    or unbuilt also returns None, so a half-finished widget degrades to the code
-    viewer instead of showing an empty frame.
+    and the built-in viewers handle them. A rule naming a widget that is missing,
+    unbuilt, or not provided by a skill the project has enabled also returns
+    None, so a half-finished widget degrades to the code viewer instead of
+    showing an empty frame.
     """
-    built = {w.name: w for w in available(workspace) if w.built}
+    built = _built_by_name(assets_dir, workspace, project)
     for rule in rules_for(assets_dir, project):
         if rule.matches(path):
             widget = built.get(rule.widget)
             if widget is None:
                 log.info(
-                    "project %s maps %s to widget %r, which is not built",
+                    "project %s maps %s to widget %r, which is not available "
+                    "to it (unbuilt, or not from a skill it has enabled)",
                     project, path, rule.widget,
                 )
                 return None
@@ -248,18 +302,19 @@ def resolve_many(assets_dir: Path, workspace: Path, paths: list[str]) -> dict[st
 
     For views that show every widget-backed file in a package or a task. Same
     answer per path as `resolve`, but the widget list and each project's rules
-    are read once rather than once per file.
+    and pins are read once per project rather than once per file.
     """
-    built = {w.name: w for w in available(workspace) if w.built}
     rules: dict[str, list[Rule]] = {}
+    built: dict[str, dict[str, Widget]] = {}
     found: dict[str, Widget] = {}
     for path in paths:
         project = path.strip("/").split("/")[0] if path.strip("/") else ""
         if project not in rules:
             rules[project] = rules_for(assets_dir, project)
+            built[project] = _built_by_name(assets_dir, workspace, project)
         for rule in rules[project]:
             if rule.matches(path):
-                widget = built.get(rule.widget)
+                widget = built[project].get(rule.widget)
                 if widget is not None:
                     found[path] = widget
                 break

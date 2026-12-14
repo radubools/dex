@@ -148,6 +148,14 @@ flowchart TD
   `.pose.json` is what separates a pose from every other JSON file.
 - **An unbuilt widget resolves to `null`.** A half-finished widget degrades to
   the code viewer rather than an empty frame.
+- **Resolution honours the project's skill pins.** A widget comes only from the
+  skill versions the project records in its `skills.json` — not from every
+  version on disk, which would collapse same-named widgets across versions to
+  whichever sorts last and serve a bundle the project never pinned. A name
+  still colliding inside the pinned set (two skills shipping one widget name)
+  is logged and resolves to nothing rather than being picked silently. A
+  project with no `skills.json` pins nothing, so every built widget stays a
+  candidate.
 - **A widget wins over the built-in player.** `.mp4` was once claimed by the
   image branch before the widget check ran, so a rule naming a video silently
   did nothing.
