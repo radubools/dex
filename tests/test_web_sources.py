@@ -83,15 +83,38 @@ def test_every_resolved_address_has_to_pass(monkeypatch):
 
 
 class _Response:
-    def __init__(self, status: int, location: str = "", body: bytes = b""):
+    def __init__(
+        self,
+        status: int,
+        location: str = "",
+        body: bytes = b"",
+        chunk_size: int = 64 * 1024,
+    ):
         self.status_code = status
         self.headers = {"location": location, "content-type": "text/html"}
         self.content = body
         self.is_redirect = 300 <= status < 400
+        #: How the body arrives: in chunks, as a streaming response would.
+        self.chunk_size = chunk_size
+        #: Chunks the caller actually read — the record of how much of the
+        #: body was transferred before the reader stopped.
+        self.read_chunks = 0
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
             raise AssertionError(f"unexpected {self.status_code}")
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    async def aiter_bytes(self):
+        step = max(self.chunk_size, 1)
+        for start in range(0, len(self.content), step):
+            self.read_chunks += 1
+            yield self.content[start:start + step]
 
 
 class _Client:
@@ -107,7 +130,7 @@ class _Client:
     async def __aexit__(self, *_exc):
         return False
 
-    async def get(self, url: str):
+    def stream(self, _method: str, url: str) -> _Response:
         self.asked.append(url)
         return self.script.pop(0)
 
@@ -177,6 +200,29 @@ async def test_a_body_is_capped(monkeypatch, httpx_script):
     _resolves_to(monkeypatch, "93.184.216.34")
     got = await web.fetch("https://example.com/huge")
     assert len(got.body) == web.MAX_BYTES
+
+
+async def test_the_cap_is_enforced_during_the_transfer(monkeypatch, httpx_script):
+    """A server streaming far more than the cap must be cut off mid-transfer.
+
+    Reading the whole body and trimming afterwards would buffer all 20MB —
+    and a server that never stops sends forever. The cap has to stop the
+    reading, not just the keeping.
+    """
+    script, _ = httpx_script
+    oversized = b"x" * (5 * web.MAX_BYTES)
+    response = _Response(200, body=oversized, chunk_size=64 * 1024)
+    script.append(response)
+    _resolves_to(monkeypatch, "93.184.216.34")
+
+    got = await web.fetch("https://example.com/flood")
+
+    assert len(got.body) == web.MAX_BYTES
+    total_chunks = (len(oversized) + response.chunk_size - 1) // response.chunk_size
+    # Only the chunks up to the cap were transferred; the rest never left
+    # the server. With a 64KB chunk, 4MB is 64 chunks out of 320.
+    assert response.read_chunks == web.MAX_BYTES // response.chunk_size
+    assert response.read_chunks < total_chunks
 
 
 # -------------------------------------------------------------- the outline
