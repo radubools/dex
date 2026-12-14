@@ -74,7 +74,8 @@ when its agent says to. dex's agent allows everything, so the gate stays the
 one that decides; a request that comes anyway is allowed if the gate allowed
 that call, and put to the gate otherwise. The gate, not ACP, is what decides,
 because only the gate can give the model dex's reason for a refusal and run a
-call as dex rewrote it (an ideation run's confined commands).
+call as dex rewrote it (an ideation run's confined commands, or any other
+field of the policy's `updated_input`).
 
 ## Permissions
 
@@ -88,9 +89,12 @@ operator's config is never read by a dex session), holds:
   (`DEX_OC_GATE`). The task puts it to the policy as the Claude tool it
   amounts to (`shell` Bash, `write` Write, `edit` Edit, `read` Read, `glob`,
   `grep`, `webfetch`, `websearch`, `<server>_<tool>` `mcp__<server>__<tool>`).
-  A deny's reason reaches the model as the tool's error; a confined command
-  runs confined (the hook rewrites its input); a gate that cannot reach dex
-  denies.
+  A deny's reason reaches the model as the tool's error; a call the policy
+  rewrote runs as the policy rewrote it, whatever tool it is (the hook swaps in
+  the rewritten input, translated back into the tool's own arguments — an
+  ideation run's confined command, a changed field, an added one); a rewrite
+  with no field OpenCode's tool has nowhere to put is denied rather than run
+  unchanged; a gate that cannot reach dex denies.
 
 `patch` is refused with a pointer to `edit` and `write`: it changes many files
 in one call, which the policy judges one at a time, and its permission is
