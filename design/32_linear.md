@@ -16,11 +16,12 @@ before anyone reviews it.
 | investments | investments | none |
 | interviews | interviews | none |
 
-An idea whose spec is about dex's own code (`src/dex/`, `~/dex`, `web/src/`
-outnumber game paths; `~/dex/assets` is content and does not count) goes to
-Linear's dex project and ships to `~/dex`, whatever project proposed it
-(`linear.linear_project_for`). The choice is stored per issue
-(`linear_issues.project`). `~/.dex/linear.json` can override the team key
+An idea whose spec mentions dex — the word itself ("dex's watcher"), or a
+path into its own code (`src/dex/`, `~/dex`, `web/src/`) — and that mention
+outnumbers game paths goes to Linear's dex project and ships to `~/dex`,
+whatever project proposed it (`linear.linear_project_for`). `~/dex/assets`
+and `~/dex/ideas` are the projects' content and do not count. The choice is
+stored per issue (`linear_issues.project`). `~/.dex/linear.json` can override the team key
 (`DEX`), the project map, the home project for issues made in Linear, and
 the repositories.
 
