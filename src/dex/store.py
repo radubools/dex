@@ -1904,9 +1904,10 @@ def canonical_tag(raw: str) -> str:
     group, value = group.strip(), value.strip()
     if colon and not (group and value):
         return ""  # "topic:" or ":arrays" names nothing
-    # Whitespace and underscores where the vocabulary uses hyphens: one tag
-    # spelled three ways is three pills.
-    normalise = lambda part: "-".join(part.replace("_", " ").split())  # noqa: E731
+    # Whitespace, underscores and hyphens where the vocabulary uses one
+    # hyphen: one tag spelled three ways is three pills — and "two - pointers"
+    # must fold into "two-pointers", not stack into "two---pointers".
+    normalise = lambda part: re.sub(r"[\s_-]+", "-", part).strip("-")  # noqa: E731
     group, value = normalise(group), normalise(value)
     return f"{group}:{value}" if colon else group
 
