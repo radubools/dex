@@ -96,11 +96,16 @@ DEX_PORT=4417 DEX_DATABASE_URL=postgresql://127.0.0.1/dex_test \
   DEX_FAKE_AGENT=1 .venv/bin/dex
 ```
 
-and stop only that one, by the PID you started:
+and stop only that one, by its literal PID:
 
 ```bash
-kill "$MY_PID"        # never a pattern that could match the user's process
+kill 12345                 # the number you started; find it with `pgrep -f <pattern>` or `$!`
 ```
+
+(A power task's `kill` is checked against the process table before the shell
+runs it, so it must name a process this task started — one running from its
+directory or its worktree — by a number or a pattern; a `$MY_PID` dex cannot
+expand is refused. Never a pattern that could match the user's process.)
 
 For the web UI, start a second dev server on your port, pointed at your API:
 
