@@ -47,19 +47,25 @@ tests point that at nothing (`tests/conftest.py`).
    - An answer, follow-up or stop naming a task this machine did not accept
      raises `NotHere` and is nacked: machines serving a project share its
      subscription, and Pub/Sub redelivers it to the one that has the task.
-3. For each `remote_tasks` row: read new events of the task's chain and write
-   them as one-liners (`summarize`: state changes, one line per tool step,
-   questions and answers, errors, the closing summary — no prose, thinking,
-   inputs or outputs); upload changed package files and list them as
-   available once uploaded. Nothing is written when nothing changed, so the
-   page's incremental poll costs one read.
+3. For each `remote_tasks` row that is not `settled`: read new events of the
+   task's chain and write them as one-liners (`summarize`: state changes, one
+   line per tool step, questions and answers, errors, the closing summary — no
+   prose, thinking, inputs or outputs); upload changed package files and list
+   them as available once uploaded. Nothing is written when nothing changed, so
+   the page's incremental poll costs one read. Once a task, everything under
+   it, and its graph are all done and mirrored, the row is marked `settled`
+   and the mirror pass skips it — a finished remote task costs no query per
+   tick, whatever the age of the rest. A task under it going live again (a new
+   attempt, or a resume or restart in place) clears the flag (`TaskStore`), so
+   a continued task is mirrored again.
 
 ## Table
 
 `remote_tasks(task_id, project, request_id UNIQUE, email, last_seq,
 last_state, files, done)`: `request_id` keeps a redelivered message from
 queueing twice; `last_seq` is how far the events are mirrored; `files` is what
-was uploaded (`path → [size, mtime_ns]`).
+was uploaded (`path → [size, mtime_ns]`); `settled` marks a row the mirror
+pass no longer polls (see above).
 
 ## Viewers
 

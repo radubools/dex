@@ -711,6 +711,90 @@ async def test_the_graph_shows_the_final_states_once_everything_finished(bridge,
     assert len(google.commits) == before
 
 
+async def _settle_all(made, db, ids):
+    """Finish every task in the family and mirror until the row settles."""
+    await db.pool.execute("UPDATE tasks SET state = 'succeeded' WHERE id = ANY($1::text[])", ids)
+    for _ in range(3):
+        await made.mirror_all()
+
+
+async def test_a_settled_remote_task_is_not_polled_again(bridge, db):
+    made, google, manager, _ = bridge
+    root, child, child2, grand, _ = await _family(made, google, manager, db)
+    await _settle_all(made, db, [root, child.id, child2.id, grand.id])
+    assert await db.pool.fetchval("SELECT settled FROM remote_tasks WHERE task_id = $1", root) is True
+
+    # The mirror pass does not even look at a settled row: no chain query, no
+    # events query, no subtask lookup — the row is filtered out of the query.
+    seen = []
+    real = made.mirror
+
+    async def spy(row):
+        seen.append(row["task_id"])
+        await real(row)
+
+    made.mirror = spy
+    await made.mirror_all()
+    assert seen == []
+
+
+async def test_a_new_attempt_under_a_settled_task_reopens_it(bridge, db):
+    from dex.models import Task
+
+    made, google, manager, _ = bridge
+    root, child, child2, grand, _ = await _family(made, google, manager, db)
+    await _settle_all(made, db, [root, child.id, child2.id, grand.id])
+    assert await db.pool.fetchval("SELECT settled FROM remote_tasks WHERE task_id = $1", root) is True
+
+    # A follow-up attempt under the root re-opens it (the walk up finds the
+    # root through parent_id)…
+    await manager.tasks.create(Task(problem="more", title="Build", slug="build-2", project="ml",
+                                    attempt=2, parent_id=root))
+    assert await db.pool.fetchval("SELECT settled FROM remote_tasks WHERE task_id = $1", root) is False
+    # …and one under a subtask does too, through the `started` edge that ties
+    # the subtask's chain to the root's.
+    await manager.tasks.create(Task(problem="darker", title="Texture", slug="tex-x-2", project="ml",
+                                    attempt=2, parent_id=grand.id))
+    assert await db.pool.fetchval("SELECT settled FROM remote_tasks WHERE task_id = $1", root) is False
+
+    # And the mirror follows the new attempt under the same remote task.
+    await made.mirror_all()
+    doc = google.docs[f"projects/ml/tasks/{root}"]
+    assert doc["state"] == "queued" and doc["attempts"] == 2
+
+
+async def test_a_settled_task_is_not_settled_away_while_a_follow_up_lands(bridge, db):
+    """The settle must not overwrite an un-settle that happened mid-pass.
+
+    A follow-up creating an attempt between the pass reading the chain and
+    the pass marking the row settled re-opened the row already; the settle
+    then has to see the new task under the tree and leave the row alone."""
+    made, google, manager, _ = bridge
+    root, child, child2, grand, _ = await _family(made, google, manager, db)
+    await _settle_all(made, db, [root, child.id, child2.id, grand.id])
+    assert await db.pool.fetchval("SELECT settled FROM remote_tasks WHERE task_id = $1", root) is True
+
+    # Re-open it, then mirror: mid-pass, a follow-up attempt lands under the
+    # root after the chain was read — exactly the window the settle guards.
+    await db.pool.execute("UPDATE remote_tasks SET settled = false WHERE task_id = $1", root)
+    real_chain = made.chain
+    landed = []
+
+    async def chain_with_late_attempt(task_id):
+        result = await real_chain(task_id)
+        if task_id == root and not landed:
+            landed.append(True)
+            await manager.tasks.create(Task(problem="more", title="Build", slug="build-3", project="ml",
+                                            attempt=3, parent_id=root))
+        return result
+
+    made.chain = chain_with_late_attempt
+    await made.mirror_all()
+    made.chain = real_chain
+    # The settle saw the new attempt and left the row open for the next pass.
+    assert await db.pool.fetchval("SELECT settled FROM remote_tasks WHERE task_id = $1", root) is False
+
+
 async def test_answers_follow_ups_and_stops_reach_a_subtask(bridge, db):
     made, google, manager, _ = bridge
     root, child, child2, grand, stranger = await _family(made, google, manager, db)

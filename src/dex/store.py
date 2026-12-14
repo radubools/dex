@@ -277,7 +277,34 @@ class TaskStore:
             json.dumps(task.anchor) if task.anchor else None,
             json.dumps(task.options) if task.options else None,
         )
+        if task.parent_id:
+            # An attempt under a settled remote task's tree re-opens it: the
+            # mirror pass skips settled rows, so it has to be told to look again.
+            await self.unsettle_remote(task.id)
         return task
+
+    async def unsettle_remote(self, task_id: str) -> None:
+        """Un-settle every remote task this one is under, or is itself.
+
+        A new attempt, or a task resumed or restarted in place, makes the tree
+        live again, and `mirror_all()` only polls rows that are not settled.
+        Walks up from the task over the same links the mirrored graph hangs
+        together — the attempt chain (`parent_id`), what a task started
+        (`started` deps), and what asked it for a change (`continued` deps) —
+        and clears `settled` on any `remote_tasks` row found there. A no-op
+        when the task has no remote ancestor."""
+        await self.db.pool.execute(
+            """WITH RECURSIVE links AS (
+                   SELECT parent_id AS a, id AS b FROM tasks WHERE parent_id IS NOT NULL
+                   UNION ALL
+                   SELECT task_id, depends_on FROM task_deps WHERE kind IN ('started', 'continued')),
+               up AS (
+                   SELECT $1::text AS id
+                   UNION
+                   SELECT l.a FROM links l JOIN up ON l.b = up.id)
+               UPDATE remote_tasks SET settled = false WHERE settled AND task_id IN (SELECT id FROM up)""",
+            task_id,
+        )
 
     async def get(self, task_id: str) -> Task | None:
         row = await self.db.pool.fetchrow(f"SELECT {TASK_COLUMNS} FROM tasks WHERE id = $1", task_id)
@@ -427,6 +454,13 @@ class TaskStore:
         result = await self.db.pool.execute(
             f"UPDATE tasks SET {', '.join(assignments)} WHERE id = $1{guard}", *values
         )
+        # A task moving back to a non-terminal state re-opens any settled
+        # remote tree it sits under (`mirror_all()` only polls unsettled
+        # rows); a settled tree holds nothing but terminal tasks, so this can
+        # only fire for a revive — a no-op otherwise. New attempts come
+        # through `create`, not here.
+        if not state.terminal:
+            await self.unsettle_remote(task_id)
         # Whether the write landed. A caller that has already told the UI what
         # it was about to do needs to know when the database disagreed, or the
         # screen keeps showing a state that was never stored.
