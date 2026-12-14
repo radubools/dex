@@ -555,7 +555,14 @@ def claude_calls(tool: str | None, args: Any, cwd: Path) -> list[tuple[str, dict
                     calls.append(("Bash", {"command": f"mv -- {shlex.quote(entry['path'])} "
                                                       f"{shlex.quote(entry['move_to'])}",
                                            "description": "apply_patch moves this file"}))
-        return calls or [("Edit", {"file_path": "", "old_string": "", "new_string": ""})]
+        if not calls:
+            # A patch with no readable file header in it is not a no-op: what it
+            # would touch cannot be known. It goes to the policy as the unknown
+            # tool it is, with the envelope itself as its input — never as a
+            # vacuous Edit, which reads as trivially safe and passes every
+            # check (DEX-439).
+            return [(f"codex:{name}", dict(args))]
+        return calls
     if name == "view_image":
         return [("Read", {"file_path": _path(args.get("path"), cwd)})]
     if name.startswith("mcp__"):

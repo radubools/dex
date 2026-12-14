@@ -130,6 +130,17 @@ POWER_NO_CONTENT = (
     "own tasks in their own threads; say in your report what the requester should ask them for."
 )
 
+#: An `apply_patch` whose envelope dex could not read (DEX-439). The name
+#: `codex:apply_patch` only ever reaches the policy from that failed parse: a
+#: patch with readable headers is shaped into the file calls it amounts to. A
+#: power task is approved unasked for everything else, so one dex cannot read
+#: does not run at all — the same rule as a kill that cannot be verified.
+_PATCH_UNREADABLE = (
+    "an apply_patch dex could not read the files from, so what it would change "
+    "cannot be checked and it does not run: send the patch with "
+    "*** Add/Update/Delete File: <path> headers dex can parse"
+)
+
 #: The process-stopping commands. A power task may use them against the
 #: processes it started and nothing else — a server it left running for a
 #: test — which is checked against the process table (`_kill_refusal`,
@@ -412,6 +423,10 @@ class PermissionPolicy:
             if inside and not own and target.name not in POWER_PROJECT_FILES:
                 return f"`{target}` is in dex's packages. {POWER_NO_CONTENT}"
             return None
+        if tool_name == "codex:apply_patch":
+            # The envelope held no file dex could read (DEX-439): what the
+            # patch would change is unknown, so it does not run.
+            return _PATCH_UNREADABLE
         if tool_name == "Bash":
             command = str(input_data.get("command", ""))
             if _KILL_RE.search(command):
