@@ -17,6 +17,7 @@ CODE_SUFFIXES = frozenset({
     ".css", ".scss", ".sass", ".less", ".sh", ".bash", ".zsh", ".fish", ".sql", ".swift", ".m", ".mm", ".kt",
     ".java", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".rs", ".go", ".rb", ".php", ".lua", ".r", ".jl", ".pl",
     ".glsl", ".wgsl", ".vert", ".frag", ".toml", ".ini", ".cfg", ".mk", ".cmake", ".gradle",
+    ".json", ".yaml", ".yml",
     # Documentation.
     ".md", ".mdx", ".rst", ".txt", ".tex", ".adoc",
 })

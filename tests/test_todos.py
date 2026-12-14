@@ -695,11 +695,12 @@ async def test_a_chat_todo_needs_no_severity(manager, project):
 
 def test_code_and_documentation_are_code_and_the_rest_are_assets():
     from dex.changes import is_code, tally
-    for path in ("a/x.py", "x.TS", "README.md", "notes.txt", "Makefile"):
+    for path in ("a/x.py", "x.TS", "README.md", "notes.txt", "Makefile",
+                 "story.json", "skills/a/1.0/skill.json", "a.yaml", "a.yml", ".github/workflows/ci.yml"):
         assert is_code(path)
-    for path in ("story.json", "a.yaml", "b.csv", "c.svg", "noextension"):
+    for path in ("b.csv", "c.svg", "noextension"):
         assert not is_code(path)
-    assert tally([("a.py", 5), ("a.md", 2), ("s.json", 7), (".claude/m.md", 9), ("x/node_modules/y.js", 9)]) == (7, 7)
+    assert tally([("a.py", 5), ("a.md", 2), ("s.json", 7), ("b.csv", 3), (".claude/m.md", 9), ("x/node_modules/y.js", 9)]) == (14, 3)
 
 
 def test_a_binary_file_has_no_lines(tmp_path):
