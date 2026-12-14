@@ -80,7 +80,10 @@ TOOLS = ["run_command", "command_status", "send_command_input", "view_file", "li
          "multi_replace_file_content", "read_url_content", "search_web"]
 
 #: Calls about a command already running, which the policy allowed to start.
-FOLLOW_UPS = {"command_status", "send_command_input"}
+#: `send_command_input` is not one of them: it types new input into a running
+#: REPL (`python3`, `node`), which is arbitrary new code no policy saw — the
+#: gate denies it (DEX-381).
+FOLLOW_UPS = {"command_status"}
 
 #: `agy`'s own approval, opened for the session so the hook decides.
 SESSION_SETTINGS = {"permissions": {"allow": [
@@ -668,8 +671,14 @@ class AgyClient:
         """The hook's question: may this call run? The policy answers."""
         call = payload.get("toolCall") or {}
         args = call.get("args") or {}
+        if call.get("name") == "send_command_input":
+            # Typing into a running REPL is arbitrary new code no policy saw:
+            # the bash policy's first-word allowlist cannot judge it, and
+            # dex's own Claude tool set has no such tool at all (DEX-381).
+            return {"decision": "deny",
+                    "reason": "dex does not allow typing into a running command"}
         if call.get("name") in FOLLOW_UPS:
-            # Reading, or typing into, a command the policy already let run.
+            # Reading a command the policy already let run.
             return {"decision": "allow", "reason": "dex policy: a command it allowed"}
         name, shaped = claude_shape(call.get("name"), args, self.cwd)
         tool_id = self._tool_id(payload.get("stepIdx"))
