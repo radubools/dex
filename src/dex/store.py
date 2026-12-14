@@ -673,6 +673,10 @@ class TaskStore:
         have separate ceilings, so a worker belonging to one pool must not claim
         the other's work — a chat worker that took a generation task would put
         that task past the task limit and leave the reply waiting anyway.
+
+        Claiming resets the row's `priority` to 0; the task returned carries
+        what it was in `preclaim_priority`, so a claim handed straight back to
+        the queue can restore it (queue.py).
         """
         scope_filter = ""
         if interactive is True:
@@ -697,7 +701,7 @@ class TaskStore:
                 # (the fleet held or at capacity claims nothing): waiting for
                 # `resume_paused` let queued work take every freed slot first,
                 # so a prioritized paused task never got one.
-                f"""SELECT id FROM tasks
+                f"""SELECT id, priority FROM tasks
                    WHERE (state = 'queued' OR (state = 'paused' AND started_at IS NOT NULL AND NOT held))
                      {scope_filter} {skip_filter}
                    ORDER BY priority DESC, (started_at IS NOT NULL) DESC, seq
@@ -721,6 +725,13 @@ class TaskStore:
             if claimed is None:
                 return None
             task = task_from_row(claimed)
+            # The row's claim order before the reset above: the row was locked
+            # by the SELECT and updated in this same transaction, so this is
+            # exactly what the claim zeroed. A claim handed straight back to
+            # the queue (queue.py's spent-model branch, and the capacity
+            # re-check) restores it, so a woken or prioritized task keeps its
+            # ordering advantage instead of re-entering the queue at zero.
+            task.preclaim_priority = row["priority"]
             if model_for is not None:
                 model = await model_for(task)
                 if model and model != task.model:
@@ -1893,9 +1904,10 @@ def canonical_tag(raw: str) -> str:
     group, value = group.strip(), value.strip()
     if colon and not (group and value):
         return ""  # "topic:" or ":arrays" names nothing
-    # Whitespace and underscores where the vocabulary uses hyphens: one tag
-    # spelled three ways is three pills.
-    normalise = lambda part: "-".join(part.replace("_", " ").split())  # noqa: E731
+    # Whitespace, underscores and hyphens where the vocabulary uses one
+    # hyphen: one tag spelled three ways is three pills — and "two - pointers"
+    # must fold into "two-pointers", not stack into "two---pointers".
+    normalise = lambda part: re.sub(r"[\s_-]+", "-", part).strip("-")  # noqa: E731
     group, value = normalise(group), normalise(value)
     return f"{group}:{value}" if colon else group
 
