@@ -165,6 +165,56 @@ def test_a_symlink_pointing_somewhere_denied_is_refused(tmp_path: Path):
         ls.check(str(innocent), workspace)
 
 
+def test_a_case_variant_of_a_denied_path_is_refused(tmp_path: Path, monkeypatch):
+    """APFS is case-insensitive but preserves the casing as typed.
+
+    `~/.SSH` resolves to a different string than `~/.ssh` and is the same
+    directory, so the denylist is matched by identity (device and inode),
+    not by the resolved path's spelling.
+    """
+    workspace = tmp_path / "dex"
+    workspace.mkdir()
+    home = tmp_path / "home"
+    denied = home / ".ssh"
+    denied.mkdir(parents=True)
+    variant = home / ".SSH"
+    if not variant.is_dir() or not variant.samefile(denied):
+        pytest.skip("this filesystem is case-sensitive")
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(ls, "DENIED", (".ssh",))
+    monkeypatch.setattr(ls, "DENIED_ABSOLUTE", ())
+
+    with pytest.raises(ls.Blocked, match="will not link"):
+        ls.check(str(variant), workspace)
+
+
+def test_a_case_variant_of_a_denied_absolute_path_is_refused(tmp_path: Path, monkeypatch):
+    """Both the directory itself and anything reached through it.
+
+    A subdirectory named through the variant is refused because the walk
+    over the target's parents matches each one by identity, not by string.
+    """
+    workspace = tmp_path / "dex"
+    workspace.mkdir()
+    real = tmp_path / "vol" / "sys"
+    real.mkdir(parents=True)
+    variant = tmp_path / "vol" / "SYS"
+    if not variant.is_dir() or not variant.samefile(real):
+        pytest.skip("this filesystem is case-sensitive")
+
+    monkeypatch.setattr(ls, "DENIED_ABSOLUTE", (str(real),))
+    monkeypatch.setattr(ls, "DENIED", ())
+
+    with pytest.raises(ls.Blocked, match="will not link"):
+        ls.check(str(variant), workspace)
+
+    inside = variant / "deep"
+    inside.mkdir()
+    with pytest.raises(ls.Blocked, match="will not link"):
+        ls.check(str(inside), workspace)
+
+
 def test_dex_s_own_workspace_cannot_be_linked_into_itself(tmp_path: Path):
     """A walker following that link would not stop."""
     workspace = tmp_path / "dex"
