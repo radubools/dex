@@ -221,6 +221,12 @@ class Task:
     #: woken because what it waited on is done; 2 one the operator prioritized
     #: (with everything it waits on). Claiming resets it to 0.
     priority: int = 0
+    #: What `priority` was when `claim()` took the row, before the reset to 0.
+    #: A claim handed straight back to the queue (queue.py's spent-model
+    #: branch, and the capacity re-check) restores it, so a woken or
+    #: prioritized task keeps its ordering advantage instead of re-entering
+    #: the queue at zero. 0 on a task that was not freshly claimed.
+    preclaim_priority: int = 0
     #: What this task is allowed to touch. `package` is one package directory,
     #: which is nearly everything. `project` widens it to the project as a
     #: whole, for a small uniform edit across packages that already exist —

@@ -106,6 +106,30 @@ async def test_claim_hands_each_task_to_one_worker(db):
     assert third is None  # nothing left queued
 
 
+async def test_a_claim_carries_the_priority_it_zeroes(db):
+    """The reset is right for a task that runs; one given straight back to the
+    queue needs the value the claim destroyed (DEX-432)."""
+    tasks = TaskStore(db)
+    task = Task(problem="p", title="woken", slug="woken")
+    await tasks.create(task)
+    raised = await tasks.prioritize([task.id], 2)
+    assert raised and raised[0].priority == 2
+
+    claimed = await tasks.claim("worker-1")
+    assert claimed is not None and claimed.id == task.id
+    # The row is reset for the run ...
+    assert (await tasks.get(task.id)).priority == 0
+    # ... but the claim carries what it reset, so a bounce back to the queue
+    # can restore it.
+    assert claimed.preclaim_priority == 2
+
+    # An ordinary claim carries nothing to restore.
+    plain = Task(problem="p", title="plain", slug="plain")
+    await tasks.create(plain)
+    ordinary = await tasks.claim("worker-1")
+    assert ordinary is not None and ordinary.preclaim_priority == 0
+
+
 async def test_orphans_are_released_when_the_worker_is_gone(db):
     tasks = TaskStore(db)
     await tasks.create(Task(problem="p", title="a", slug="a"))
