@@ -58,6 +58,15 @@ async def test_traversal_out_of_the_task_dir_escalates(policy):
     assert escalations
 
 
+async def test_an_unreadable_codex_patch_escalates(policy):
+    """DEX-439: an apply_patch dex could not read reaches the policy as the
+    unknown tool it is — not as a vacuous Edit that reads as trivially safe."""
+    p, _, escalations = policy
+    result = await decide(p, "codex:apply_patch", {"command": "not a real patch envelope"})
+    assert isinstance(result, PermissionResultDeny)  # the fixture's escalation denies
+    assert escalations and "codex:apply_patch" in escalations[0]
+
+
 async def test_allowlisted_commands_run(policy):
     p, task_dir, escalations = policy
     result = await decide(p, "Bash", {"command": f"python -m pytest {task_dir}/test_solutions.py -q"})
@@ -280,6 +289,17 @@ async def test_a_power_task_does_not_save_into_the_running_dex(power):
     out = await decide(p, "Edit", {"file_path": str(root / "src/dex/queue.py")})
     assert isinstance(out, PermissionResultDeny) and "worktree" in out.message
     assert isinstance(await decide(p, "Edit", {"file_path": str(root / "skills/x/SKILL.md")}), PermissionResultAllow)
+
+
+async def test_a_power_task_refuses_a_patch_dex_could_not_read(power):
+    """DEX-439: the envelope held no file dex could parse, so what the patch
+    would change is unknown. A power task is approved unasked for everything
+    else, so this fails closed — refused outright, never escalated, and never
+    waved through as the empty-path Edit it used to be shaped into."""
+    p, _, _, escalations = power
+    out = await decide(p, "codex:apply_patch", {"command": "not a real patch envelope"})
+    assert isinstance(out, PermissionResultDeny) and "could not read" in out.message
+    assert escalations == []
 
 
 @pytest.mark.parametrize("command", [
