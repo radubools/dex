@@ -85,69 +85,92 @@ async def import_json_threads(db: Database, directory: Path) -> int:
             log.warning("skipping unreadable thread file %s", path.name)
             continue
 
-        thread_id = str(payload.get("id") or "")
-        if not thread_id:
+        if not isinstance(payload, dict):
+            log.warning("skipping thread file %s: not a JSON object", path.name)
             continue
 
-        async with db.pool.acquire() as conn, conn.transaction():
-            exists = await conn.fetchval("SELECT 1 FROM threads WHERE id = $1", thread_id)
-            if exists:
+        # One malformed file must never take the server down: anything the
+        # shape of the payload trips over skips that file, like an unreadable
+        # one does above.
+        try:
+            thread_id = str(payload.get("id") or "")
+            if not thread_id:
                 continue
-            await conn.execute(
-                """INSERT INTO threads (id, title, created_at, updated_at)
-                   VALUES ($1, $2, to_timestamp($3), to_timestamp($4))""",
-                thread_id,
-                str(payload.get("title", "Imported thread")),
-                float(payload.get("createdAt", 0) or 0),
-                float(payload.get("updatedAt", 0) or 0),
-            )
-            snapshots: list[dict[str, Any]] = []
-            for message in payload.get("messages", []):
-                if message.get("kind") == "tasks":
-                    snapshots.extend(
-                        t for t in (message.get("data") or {}).get("tasks", []) if isinstance(t, dict)
-                    )
-                await conn.execute(
-                    """INSERT INTO messages (id, thread_id, role, kind, body, data, ts)
-                       VALUES ($1, $2, $3, $4, $5, $6::jsonb, to_timestamp($7))
-                       ON CONFLICT (id) DO NOTHING""",
-                    str(message.get("id")),
-                    thread_id,
-                    str(message.get("role", "dex")),
-                    str(message.get("kind", "text")),
-                    str(message.get("text", "")),
-                    Database.dump(message.get("data")),
-                    float(message.get("ts", 0) or 0),
-                )
-            # Tasks were not persisted by the old store, so rebuild what the
-            # thread remembers of them. Anything that was mid-flight is recorded
-            # as `cancelled`: it was never really running, and marking it
-            # `paused` would have the queue start work for packages that have
-            # long since been superseded.
-            for snapshot in snapshots:
-                task_id = str(snapshot.get("id") or "")
-                slug = str(snapshot.get("slug") or "")
-                if not task_id or not slug:
+
+            async with db.pool.acquire() as conn, conn.transaction():
+                exists = await conn.fetchval("SELECT 1 FROM threads WHERE id = $1", thread_id)
+                if exists:
                     continue
-                state = str(snapshot.get("state") or "cancelled")
-                if state not in {"succeeded", "failed", "cancelled"}:
-                    state = "cancelled"
                 await conn.execute(
-                    """INSERT INTO tasks (id, thread_id, title, slug, problem, state,
-                                          created_at, error, attempt)
-                       VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8, 1)
-                       ON CONFLICT (id) DO NOTHING""",
-                    task_id,
+                    """INSERT INTO threads (id, title, created_at, updated_at)
+                       VALUES ($1, $2, to_timestamp($3), to_timestamp($4))""",
                     thread_id,
-                    str(snapshot.get("title") or slug),
-                    slug,
-                    str(snapshot.get("problem") or snapshot.get("title") or slug),
-                    state,
-                    float(snapshot.get("createdAt") or 0),
-                    snapshot.get("error")
-                    or ("Imported from the previous file-backed store." if state == "cancelled" else None),
+                    str(payload.get("title", "Imported thread")),
+                    float(payload.get("createdAt", 0) or 0),
+                    float(payload.get("updatedAt", 0) or 0),
                 )
-            imported += 1
+                snapshots: list[dict[str, Any]] = []
+                for message in payload.get("messages") or []:
+                    if not isinstance(message, dict):
+                        log.warning(
+                            "skipping non-object message in thread file %s", path.name
+                        )
+                        continue
+                    data = message.get("data")
+                    if message.get("kind") == "tasks" and data and not isinstance(data, dict):
+                        log.warning(
+                            "skipping message %s of thread file %s: tasks data is not an object",
+                            message.get("id"),
+                            path.name,
+                        )
+                        continue
+                    if message.get("kind") == "tasks" and isinstance(data, dict):
+                        snapshots.extend(
+                            t for t in data.get("tasks") or [] if isinstance(t, dict)
+                        )
+                    await conn.execute(
+                        """INSERT INTO messages (id, thread_id, role, kind, body, data, ts)
+                           VALUES ($1, $2, $3, $4, $5, $6::jsonb, to_timestamp($7))
+                           ON CONFLICT (id) DO NOTHING""",
+                        str(message.get("id")),
+                        thread_id,
+                        str(message.get("role", "dex")),
+                        str(message.get("kind", "text")),
+                        str(message.get("text", "")),
+                        Database.dump(message.get("data")),
+                        float(message.get("ts", 0) or 0),
+                    )
+                # Tasks were not persisted by the old store, so rebuild what the
+                # thread remembers of them. Anything that was mid-flight is recorded
+                # as `cancelled`: it was never really running, and marking it
+                # `paused` would have the queue start work for packages that have
+                # long since been superseded.
+                for snapshot in snapshots:
+                    task_id = str(snapshot.get("id") or "")
+                    slug = str(snapshot.get("slug") or "")
+                    if not task_id or not slug:
+                        continue
+                    state = str(snapshot.get("state") or "cancelled")
+                    if state not in {"succeeded", "failed", "cancelled"}:
+                        state = "cancelled"
+                    await conn.execute(
+                        """INSERT INTO tasks (id, thread_id, title, slug, problem, state,
+                                              created_at, error, attempt)
+                           VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8, 1)
+                           ON CONFLICT (id) DO NOTHING""",
+                        task_id,
+                        thread_id,
+                        str(snapshot.get("title") or slug),
+                        slug,
+                        str(snapshot.get("problem") or snapshot.get("title") or slug),
+                        state,
+                        float(snapshot.get("createdAt") or 0),
+                        snapshot.get("error")
+                        or ("Imported from the previous file-backed store." if state == "cancelled" else None),
+                    )
+                imported += 1
+        except Exception:
+            log.warning("skipping malformed thread file %s", path.name, exc_info=True)
 
     if imported:
         log.info("imported %d thread(s) from %s", imported, directory)
