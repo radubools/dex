@@ -85,8 +85,11 @@ def lease(state_dir: Path | None = None, *, owner: str = "", pid: int | None = N
         now = time.time()
         leases = _live(_read(table), now)
         lo, hi = port_range
-        # Start past the last lease, so a port just released is not reused at once.
-        start = max([int(p) for p in leases] + [lo - 1]) + 1
+        # Start past the last *in-range* lease, so a port just released is not reused at once.
+        # Leases outside (lo, hi) — other callers' ranges, or a hand-edited table — must not
+        # push the scan past hi.
+        in_range = [int(p) for p in leases if lo <= int(p) <= hi]
+        start = max(in_range + [lo - 1]) + 1
         candidates = list(range(start, hi + 1)) + list(range(lo, start))
         for port in candidates:
             if str(port) in leases or not _bindable(port):
