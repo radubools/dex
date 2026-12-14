@@ -853,11 +853,30 @@ class DepStore:
     A task that starts or continues another from its own run depends on it.
     An edge points at the attempt it was made to; the attempt that counts is
     the latest one of that chain (attempts link by `parent_id`), so a
-    follow-up of the dependency is waited for too.
+    follow-up of the dependency is waited for too. The safety checks —
+    `count`, `depth` and `waiters`, the guards `deps._check` applies before
+    every new edge — read the chain the same way: a follow-up attempt of a
+    task starts with the edges its chain already has, not with none.
     """
 
     def __init__(self, db: Database) -> None:
         self.db = db
+
+    async def _chains(self, ids: list[str]) -> list[str]:
+        """Every attempt of the chains `ids` belong to: each id, its ancestors
+        and its follow-ups (parent links, either direction)."""
+        if not ids:
+            return []
+        rows = await self.db.pool.fetch(
+            """WITH RECURSIVE links AS (
+                    SELECT t.parent_id AS a, t.id AS b FROM tasks t WHERE t.parent_id IS NOT NULL
+                    UNION ALL SELECT t.id, t.parent_id FROM tasks t WHERE t.parent_id IS NOT NULL),
+                whole AS (SELECT unnest($1::text[]) AS id
+                          UNION SELECT l.b FROM links l JOIN whole w ON l.a = w.id)
+                SELECT id FROM whole""",
+            ids,
+        )
+        return [r["id"] for r in rows]
 
     async def add(self, task_id: str, depends_on: str, kind: str = "started") -> None:
         await self.db.pool.execute(
@@ -920,15 +939,25 @@ class DepStore:
         }
 
     async def waiters(self, task_id: str) -> list[str]:
-        """Every task that waits on `task_id`, directly or through others."""
+        """Every task that waits on `task_id`, directly or through others.
+
+        The chain counts, not the single attempt: a task whose edge names any
+        attempt of `task_id`'s chain waits on it, and the walk follows the
+        chains of what it finds too, so a waiter's follow-up attempts are
+        found in turn (a cycle guard that missed them would let a real one
+        through, design/18).
+        """
         rows = await self.db.pool.fetch(
-            """WITH RECURSIVE up AS (
-                   SELECT task_id FROM task_deps WHERE depends_on = $1
-                   UNION SELECT d.task_id FROM task_deps d JOIN up ON d.depends_on = up.task_id)
-               SELECT task_id FROM up""",
+            """WITH RECURSIVE links AS (
+                    SELECT t.parent_id AS a, t.id AS b FROM tasks t WHERE t.parent_id IS NOT NULL
+                    UNION ALL SELECT t.id, t.parent_id FROM tasks t WHERE t.parent_id IS NOT NULL
+                    UNION ALL SELECT depends_on, task_id FROM task_deps),
+                up AS (SELECT $1::text AS id
+                       UNION SELECT l.b FROM links l JOIN up s ON l.a = s.id)
+                SELECT id FROM up WHERE id <> $1""",
             task_id,
         )
-        return [r["task_id"] for r in rows]
+        return [r["id"] for r in rows]
 
     async def packages(self, ids: list[str]) -> set[str]:
         """The package keys (output directory names) of these tasks."""
@@ -939,18 +968,32 @@ class DepStore:
         return {r["pkg"] for r in rows}
 
     async def depth(self, task_id: str) -> int:
-        """How many tasks stand above this one in the graph (0 for a task nobody waits on)."""
-        depth, level = 0, [task_id]
+        """How many tasks stand above this one in the graph (0 for a task nobody waits on).
+
+        Counted over chains: a waiter's follow-up attempts stand at the same
+        level it does, and what any of them goes on to wait for still stands
+        above, so each level found is widened to its whole chain first.
+        """
+        depth = 0
+        seen = set(await self.chain(task_id))
+        level = list(seen)
         while level and depth < 50:
             rows = await self.db.pool.fetch(
                 "SELECT DISTINCT task_id FROM task_deps WHERE depends_on = ANY($1::text[])", level)
-            level = [r["task_id"] for r in rows]
-            if level:
-                depth += 1
+            nxt = sorted({r["task_id"] for r in rows} - seen)
+            if not nxt:
+                break
+            depth += 1
+            level = await self._chains(nxt)
+            seen.update(level)
         return depth
 
     async def count(self, task_id: str) -> int:
-        return await self.db.pool.fetchval("SELECT count(*) FROM task_deps WHERE task_id = $1", task_id)
+        """How many tasks this one has started or continued: every edge its
+        chain made, from any of its attempts, not just this attempt's."""
+        chain = await self._chains([task_id])
+        return await self.db.pool.fetchval(
+            "SELECT count(*) FROM task_deps WHERE task_id = ANY($1::text[])", chain)
 
     async def blocked(self) -> list[Task]:
         rows = await self.db.pool.fetch(

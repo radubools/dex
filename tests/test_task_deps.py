@@ -134,6 +134,45 @@ async def test_cycles_depth_and_fan_out_are_refused(manager, monkeypatch):
     assert ids
 
 
+async def test_the_limits_and_the_cycle_guard_hold_across_follow_up_attempts(manager, monkeypatch):
+    """A follow-up attempt gets no fresh budget (DEX-416): the checks in deps._check
+    read the whole chain's edges, depth and waiters, so an operator note cannot
+    reset them nor slip a real cycle past the guard."""
+    await threads(manager.db)
+    a = await manager.submit("a", title="A", slug="task-a")
+    b = await manager.graph.spawn(a, thread="Story", title="B", brief="b")
+    c = await manager.graph.spawn(b, thread="Story", title="C", brief="c")
+    x = await manager.submit("x", title="X")
+    await manager.graph.follow_up(x, a.slug, "thinner")  # X waits on A's chain
+    # A finishes and an operator note starts its second attempt: same chain, new id.
+    await finish(manager, a)
+    await manager.queue_message(a.id, "keep going")
+    a2 = await manager.graph.store.latest(a.id)
+    assert a2 is not None and a2.id != a.id and a2.attempt == 2
+    # Cycle: X's edge names A's attempt 1 (X waits on A, and so on through every
+    # attempt of the chain). Attempt 2 of A waiting on X would close a real
+    # cycle, and the guard sees X above the chain, not just above attempt 1's id.
+    assert x.id in await manager.graph.store.waiters(a2.id)
+    with pytest.raises(Refused, match="cycle"):
+        await manager.graph.follow_up(a2, x.slug, "change")
+    # Fan-out: the edge attempt 1 made counts for the chain, so the limit that
+    # bound attempt 1 still binds attempt 2 (attempt 1 started B: one edge).
+    monkeypatch.setattr(deps_mod, "MAX_DEPS", 1)
+    assert await manager.graph.store.count(a2.id) == 1
+    with pytest.raises(Refused, match="limit"):
+        await manager.graph.spawn(a2, thread="Story", title="D", brief="d")
+    # Depth: a task two levels down may not start more, on any of its attempts.
+    monkeypatch.setattr(deps_mod, "MAX_DEPS", 50)
+    monkeypatch.setattr(deps_mod, "MAX_DEPTH", 2)
+    assert await manager.graph.store.depth(b.id) == 2
+    await finish(manager, b)
+    await manager.queue_message(b.id, "one more thing")
+    b2 = await manager.graph.store.latest(b.id)
+    assert b2 is not None and b2.id != b.id and await manager.graph.store.depth(b2.id) == 2
+    with pytest.raises(Refused, match="levels"):
+        await manager.graph.spawn(b2, thread="Story", title="F", brief="f")
+
+
 async def test_a_blocked_task_wakes_first_once_everything_it_waits_on_is_done(manager, db):
     ids = await threads(db)
     old = await manager.submit("older queued work", title="Older")

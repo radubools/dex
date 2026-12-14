@@ -47,6 +47,10 @@ Refused, with the reason returned to the agent:
 - **too many**: one task may start or continue at most `MAX_DEPS` (50);
 - another project, an unknown thread, a skill with no thread, an empty brief.
 
+The three graph checks count over whole chains, not single attempts: the
+attempts of one package share its edges, its depth and what waits above it,
+so a follow-up neither resets the limits nor slips a cycle past the guard.
+
 ### Asset work always goes to its own task, in its own thread
 
 - **A chat never makes or edits an asset or a story.** Its brief says so, and
