@@ -108,22 +108,32 @@ async def fetch(url: str) -> Fetched:
         follow_redirects=False, timeout=TIMEOUT, headers={"user-agent": _UA}
     ) as client:
         for _ in range(MAX_HOPS):
-            response = await client.get(current)
-            if response.is_redirect:
-                location = response.headers.get("location", "")
-                if not location:
-                    raise Blocked(f"{current} redirected with no destination")
-                # Re-checked, which is the entire point of doing this by hand.
-                current = check(urljoin(current, location))
-                continue
+            async with client.stream("GET", current) as response:
+                if response.is_redirect:
+                    location = response.headers.get("location", "")
+                    if not location:
+                        raise Blocked(f"{current} redirected with no destination")
+                    # Re-checked, which is the entire point of doing this by hand.
+                    current = check(urljoin(current, location))
+                    continue
 
-            response.raise_for_status()
-            body = response.content[:MAX_BYTES]
-            return Fetched(
-                url=current,
-                body=body,
-                content_type=response.headers.get("content-type", ""),
-            )
+                response.raise_for_status()
+                # The cap is enforced during the transfer, not after: reading
+                # stops as soon as MAX_BYTES is reached and the connection is
+                # closed, so a server streaming gigabytes is cut off rather
+                # than buffered in full.
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in response.aiter_bytes():
+                    chunks.append(chunk)
+                    total += len(chunk)
+                    if total >= MAX_BYTES:
+                        break
+                return Fetched(
+                    url=current,
+                    body=b"".join(chunks)[:MAX_BYTES],
+                    content_type=response.headers.get("content-type", ""),
+                )
     raise Blocked(f"{url} redirected more than {MAX_HOPS} times")
 
 

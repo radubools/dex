@@ -139,6 +139,21 @@ def test_port_leases_never_hand_out_the_same_port_twice(tmp_path):
     assert ports.release(tmp_path, got[0]) and got[0] not in ports.leases(tmp_path)
 
 
+def test_a_lease_outside_the_range_never_pushes_the_scan_past_hi(tmp_path, monkeypatch):
+    """A lease above hi — another caller's port_range, or a hand-edited table — must not
+    make lease() hand out a port beyond hi, nor hide that the range is full (DEX-377)."""
+    import os
+    now = time.time()
+    held = {str(p): {"owner": "held", "pid": os.getpid(), "at": now, "until": now + 3600}
+            for p in range(5400, 6000)}
+    held["9999"] = {"owner": "elsewhere", "pid": os.getpid(), "at": now, "until": now + 3600}
+    (tmp_path / "ports.json").write_text(json.dumps(held))
+    # Whatever the machine's ports are doing, the scan decides on the table alone.
+    monkeypatch.setattr(ports, "_bindable", lambda port: True)
+    with pytest.raises(RuntimeError, match="no free port in 5400–5999"):
+        ports.lease(tmp_path, owner="t")
+
+
 def test_a_lease_whose_holder_died_is_free_again(tmp_path):
     import subprocess
     import sys

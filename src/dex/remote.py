@@ -1476,9 +1476,14 @@ class RemoteBridge:
     # mirror ------------------------------------------------------------------
 
     async def mirror_all(self) -> None:
+        # Only rows that are not settled yet: a settled row (everything under
+        # it done and mirrored) would cost a chain query, an events query and
+        # a subtask lookup per tick forever, for nothing. `settled` is un-set
+        # when a task under the tree is live again (TaskStore.create /
+        # TaskStore.set_state).
         rows = await self.db.pool.fetch(
-            """SELECT task_id, project, last_seq, last_state, files, done, kind, graph_hash, graph_settled
-                 FROM remote_tasks ORDER BY created_at DESC"""
+            """SELECT task_id, project, last_seq, last_state, files, done, kind, graph_hash, graph_settled, settled
+                 FROM remote_tasks WHERE NOT settled ORDER BY created_at DESC"""
         )
         for row in rows:
             try:
@@ -1502,6 +1507,9 @@ class RemoteBridge:
     async def mirror(self, row: dict[str, Any]) -> None:
         """One remote task: its own steps and files, then the tasks under it."""
         root, project = row["task_id"], row["project"]
+        # When this pass started reading: anything created under the tree
+        # after this is new activity the settle must not skip over.
+        since = time.time()
         chain = await self.chain(root)
         if not chain:
             return
@@ -1515,8 +1523,29 @@ class RemoteBridge:
             "SELECT task_id, last_seq, last_state, files, done FROM remote_subtasks WHERE root_id = $1", root)
         # Finished, and so is everything under it, and the graph says so (the
         # root's own last state often lands in the pass that finishes it):
-        # nothing more can change.
+        # nothing more can change. Marked settled so mirror_all() skips it —
+        # unless something landed under the tree while this pass was running
+        # (a follow-up that arrived mid-pass re-opened the row already; the
+        # settle must not overwrite that).
         if done and all(r["done"] for r in subtasks) and row.get("graph_settled"):
+            if not row.get("settled"):
+                fresh = await self.db.pool.fetchval(
+                    """WITH RECURSIVE down AS (
+                           SELECT $1::text AS id
+                           UNION
+                           SELECT l.b FROM (
+                               SELECT parent_id AS a, id AS b FROM tasks WHERE parent_id IS NOT NULL
+                               UNION ALL
+                               SELECT task_id, depends_on FROM task_deps
+                                WHERE kind IN ('started', 'continued')) l
+                             JOIN down ON l.a = down.id)
+                       SELECT EXISTS (SELECT 1 FROM tasks t
+                                       WHERE t.id IN (SELECT id FROM down) AND t.created_at > to_timestamp($2))""",
+                    root, since)
+                if not fresh:
+                    await self.db.pool.execute(
+                        "UPDATE remote_tasks SET settled = true WHERE task_id = $1", root)
+                    row["settled"] = True
             return
         await self.mirror_graph(row, chain)
         for sub in await self.db.pool.fetch(

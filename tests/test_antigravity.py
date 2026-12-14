@@ -74,8 +74,12 @@ def test_the_hook_gets_the_policys_answer() -> None:
     assert ask("run_command", {"CommandLine": "rm -rf x"}) == {"decision": "deny", "reason": "no deleting"}
     # A command the policy confines runs confined.
     assert ask("run_command", {"CommandLine": "make"})["overwrite"] == {"CommandLine": "sandbox-exec -p … make"}
-    # Following up on a running command is not a new decision.
+    # Reading a running command is not a new decision.
     assert ask("command_status", {"CommandId": "1"})["decision"] == "allow"
+    # Typing into a running REPL is arbitrary code no policy saw: denied
+    # outright, without consulting the policy at all (DEX-381).
+    assert ask("send_command_input", {"CommandId": "1", "Input": "import os"}) == {
+        "decision": "deny", "reason": "dex does not allow typing into a running command"}
     assert len(seen) == 3 and seen[0][2] == "agy-c1-4"
 
 
