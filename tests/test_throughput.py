@@ -153,6 +153,20 @@ def test_usage_repeated_without_change_records_nothing_more():
     assert meter.usage(2.0, out_tokens=0, message_id="m") is None
 
 
+def test_each_change_carries_the_span_it_covers():
+    """What the live figure clips a sample to the trailing window with: the
+    first change covers the call's start so far, the next the time since the
+    last recording — not the call's whole span twice."""
+    meter = Meter()
+    meter.boundary(100.0)
+    meter.token(102.0); meter.stream()
+    assert meter.usage(103.0, in_tokens=1000, out_tokens=5, message_id="m1")
+    assert meter.last_span == (100.0, 103.0)
+    meter.token(106.0)
+    meter.usage(106.0, out_tokens=395, message_id="m1", ends=True)
+    assert meter.last_span == (103.0, 106.0)
+
+
 # ------------------------------------------------------------ the runner
 
 
@@ -206,6 +220,10 @@ async def test_the_runner_times_a_streamed_claude_message(runner, db, monkeypatc
     marks = [e.data["throughput"] for e in await bus.history() if e.type == "cost" and "throughput" in e.data]
     assert sum(m["out"] for m in marks) == 400
     assert sum(m["outS"] for m in marks) == pytest.approx(4.0)
+    # Each mark carries when its tokens and seconds were spent from: the call's
+    # start for the first, the last recording for the second — what the panel's
+    # window clips a long call's span with.
+    assert [m["start"] for m in marks] == [1000.0, 1006.0]
 
 
 async def test_the_runner_times_an_opencode_step_reported_after_its_tool(runner, db, monkeypatch):
