@@ -17,6 +17,7 @@ surface, and `access.check(project)` at the point the project is actually known.
 from __future__ import annotations
 
 import logging
+import secrets
 import urllib.parse
 from dataclasses import dataclass
 from typing import Any
@@ -123,7 +124,11 @@ def build_access_dependency(config: Config, db: Database):
         # browser, and this is also the whole story when sign-in is off.
         if config.token:
             presented = request.headers.get("x-dex-token") or request.query_params.get("t")
-            if presented and presented == config.token:
+            # Constant time, as for passwords: `==` on strings short-circuits
+            # at the first mismatched byte and leaks the token's prefix.
+            if presented and secrets.compare_digest(
+                presented.encode(), config.token.encode()
+            ):
                 return Access(user=None, unrestricted=True)
 
         if not config.auth_enabled:
@@ -405,7 +410,11 @@ def build_router(config: Config, db: Database, access_dep: Any) -> APIRouter:
         }
         if config.token:
             presented = request.headers.get("x-dex-token") or request.query_params.get("t")
-            if presented and presented == config.token:
+            # Constant time, as for passwords: `==` on strings short-circuits
+            # at the first mismatched byte and leaks the token's prefix.
+            if presented and secrets.compare_digest(
+                presented.encode(), config.token.encode()
+            ):
                 return {"state": "service", "user": None, **how}
         if not config.auth_enabled:
             return {"state": "open", "user": None, **how}
