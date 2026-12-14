@@ -169,6 +169,10 @@ def test_calls_become_the_claude_tools_the_policy_knows() -> None:
     # Its own plan runs unasked; anything else unknown goes to the operator.
     assert claude_calls("update_plan", {"plan": []}, CWD) == []
     assert claude_calls("spawn_agent", {}, CWD)[0][0] == "codex:spawn_agent"
+    # A patch with no file dex can read is not a vacuous Edit that looks safe:
+    # it goes to the policy as the unknown tool it is, with the envelope as input.
+    assert claude_calls("apply_patch", {"command": "not a real patch envelope"}, CWD) == [
+        ("codex:apply_patch", {"command": "not a real patch envelope"})]
 
 
 def test_a_command_is_shown_as_the_model_wrote_it() -> None:
@@ -343,6 +347,26 @@ def test_the_gate_gets_the_policys_answer_and_shows_each_call() -> None:
     denied = [b for m in out if isinstance(m, UserMessage) for b in m.content]
     assert [(b.tool_use_id, b.is_error) for b in denied] == [("exec-2", True), ("exec-4", True), ("exec-4#2", True)]
     assert "outside the package" in denied[-1].content
+
+
+def test_an_unreadable_patch_reaches_the_policy_as_the_unknown_tool_it_is() -> None:
+    """DEX-439: a patch with no file dex can read is not a vacuous Edit that
+    looks trivially safe — it goes to the policy under its own name, with the
+    envelope as its input, and a refusal there denies the whole call."""
+    seen: list[tuple[str, dict]] = []
+
+    async def decide(name, data, _ctx):
+        seen.append((name, data))
+        return PermissionResultDeny(message="unknown tool")
+
+    client = _client(decide)
+    out = asyncio.run(client._gate({"tool_name": "apply_patch", "tool_use_id": "exec-1",
+                                    "tool_input": {"command": "not a real patch envelope"},
+                                    "session_id": THREAD}))
+    assert out == {"decision": "deny", "reason": "unknown tool"}
+    assert seen == [("codex:apply_patch", {"command": "not a real patch envelope"})]
+    shown = [b for m in _drain(client) if isinstance(m, AssistantMessage) for b in m.content]
+    assert [(b.id, b.name) for b in shown] == [("exec-1", "codex:apply_patch")]
 
 
 def _note(method: str, **params) -> tuple[str, dict]:

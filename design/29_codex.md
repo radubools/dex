@@ -91,7 +91,10 @@ hook does the deciding:
   (`claude_calls`): a shell command is `Bash`; an `apply_patch` is one call
   per file it touches (`Write` for a new file, `MultiEdit` with one edit per
   hunk for a change, `Bash` `rm`/`mv` for a delete or move), and is allowed only
-  if every one is; an MCP tool is already named `mcp__<server>__<tool>`;
+  if every one is; an envelope with no readable file header is no no-op either:
+  it reaches the policy as the unknown tool it is, `codex:apply_patch`, so a
+  power task refuses it instead of seeing a vacuous Edit that looks safe
+  (DEX-439); an MCP tool is already named `mcp__<server>__<tool>`;
   `view_image` is `Read`. Each is shown, and emits its diff, as for Claude. A
   confined command runs confined (the hook's `updatedInput`). Codex's own plan
   tool runs unasked; anything else the policy has no name for asks the
