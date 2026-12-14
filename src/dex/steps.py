@@ -19,7 +19,8 @@ made (its input), and the UI opens on it; this only decides the one line shown:
     `sed -i` edits, grep searches, ls lists, find finds, `python x.py` runs
     x.py, `python -c`/heredoc runs a snippet on the files it names, and so on;
   - in a pipeline the reading end speaks for it, unless a later stage
-    interprets the data (python, node, jq), and a closing `wc -l` counts;
+    interprets the data (python, node, jq), a closing `wc -l` counts, or a
+    closing `xargs` runs something that changes the files (rm, mv, sed -i …);
   - several commands are joined with "then", with "(+N more)" past two;
     the same action on several things is said once ("List a, b, c").
 - **The agent's own summary** (a command's `description`) wins when there
@@ -914,7 +915,9 @@ def _program(prog: str, args: list[str], s: Simple, ctx: Ctx, piped: list[str]) 
             return Said(verb.lower(), [f"{verb} ", _path_part(dest, ctx)])
         return Said(verb.lower(), [f"{verb} ", *_path_list(files, ctx, 2), " to ", _path_part(dest, ctx)])
     if prog in ("chmod", "chown"):
-        return Said("permissions", ["Change permissions of ", *_path_list(ops()[1:], ctx)])
+        # The mode is the first operand; what follows are the files it applies to.
+        operands = ops()
+        return Said("permissions", ["Change permissions of ", *_path_list(operands[1:], ctx)] if operands[1:] else ["Change permissions"])
     if prog in ("cd", "pushd"):
         return Said("go", ["Go to ", _path_part(_at(args, 0) if _at(args, 0) is not None else "~", ctx)], noise=True)
     if prog == "pwd":
@@ -1132,12 +1135,25 @@ def _describe_pipeline(p: list[Simple], ctx: Ctx) -> Said | None:
             d = _describe_simple(s, ctx)
             fed += (d.paths if d and d.paths is not None else [])
         return _describe_simple(p[interp], ctx, fed)
-    # `cmd | xargs X` runs X on what cmd found.
     first = _describe_simple(p[0], ctx)
     if not first:
         return next((d for d in (_describe_simple(s, ctx) for s in p[1:]) if d), None)
     last = progs[-1]
     last_words = [w.text for w in p[-1].words]
+    # `cmd | xargs X` runs X on what cmd found. The unwrapped program (X) says
+    # what happens to them — a `rm` there must not be hidden behind the `find`
+    # before it — and the stage before says where the files come from.
+    if _base(_at(last_words, 0) or "") == "xargs":
+        tail = _describe_simple(p[-1], ctx)
+        if tail:
+            tail.parts = [x for x in tail.parts if str(x) != ""]
+        if tail and tail.parts:
+            from_where = f" (from {progs[-2]})"
+            if type(tail.parts[-1]) is str:
+                tail.parts[-1] = tail.parts[-1].rstrip() + from_where
+            else:
+                tail.parts.append(from_where)
+            return tail
     if last == "wc" and "-l" in last_words:
         first.parts.append(" (counted)")
     gi = next((j for j, x in enumerate(progs) if j > 0 and x in ("grep", "rg") and not any(re.match(r"^-\w*[vc]", w.text, A) for w in p[j].words)), -1)

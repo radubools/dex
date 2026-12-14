@@ -25,6 +25,12 @@ CASES = [
     ("Bash", {"command": f"textutil -convert txt -output {P}/work/r.txt {P}/widget.docx"}, "Convert widget.docx to text in work/r.txt"),
     ("Bash", {"command": f'cat {P}/a.json | python3 -c "import json,sys; print(len(json.load(sys.stdin)))"'}, "Run a Python snippet on a.json"),
     ("Bash", {"command": 'grep -rn "TODO" /Users/me/dex/assets/beta/other | wc -l'}, "Search for TODO in beta/other (counted)"),
+    # A pipeline whose last stage changes the files: the mutation speaks for it, not the search before.
+    ("Bash", {"command": "find /Users/me/dex/assets/alpha/widget/work -name '*.bak' | xargs rm"}, "Delete (from find)"),
+    ("Bash", {"command": "grep -l TODO *.py | xargs sed -i '' 's/TODO/DONE/'"}, "Edit (from grep)"),
+    ("Bash", {"command": "ls /Users/me/dex/assets/alpha/widget/work/*.png | xargs -I{} cp {} /Users/me/dex/assets/alpha/widget/backup"},
+     "Copy {} to backup (from ls)"),
+    ("Bash", {"command": "find . -name x.py | grep -l foo | xargs rm"}, "Delete (from grep)"),
     ("Bash", {"command": f"for f in a b c; do wc -l {P}/$f.txt; done"}, "Count lines in a.txt, b.txt, c.txt"),
     ("Bash", {"command": "until [ -f /tmp/ready ]; do sleep 1; done"}, "Wait until tmp/ready exists"),
     ("Bash", {"command": "curl -s -X POST localhost:4417/api/tasks -d @x.json"}, "Send POST to localhost:4417/api/tasks"),
