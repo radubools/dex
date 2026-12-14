@@ -593,6 +593,56 @@ def claude_shape(name: str | None, args: Any, cwd: Path, servers: tuple[str, ...
     return f"oc:{name or 'tool'}", dict(args)
 
 
+def reverse_shape(name: str, updated: dict[str, Any], shaped: dict[str, Any],
+                  call: dict[str, Any]) -> dict[str, Any] | None:
+    """A policy's `updated_input` back in the tool's own OpenCode shape.
+
+    The inverse of `claude_shape`: each key the policy changed or added goes
+    back to the OpenCode argument it was shaped from (a path to whichever of
+    `path`/`filePath` the call itself used, so OpenCode reads the rewrite),
+    applied over the original call, which keeps every argument the shaped
+    input never saw; one the policy dropped takes its argument with it, so
+    what runs is what the policy allowed. `None` when a key has no OpenCode
+    field to go to — WebFetch's synthetic `prompt`, a field the tool does not
+    take — and the gate denies rather than runs a call the policy did not
+    allow."""
+    # MCP tools and the ones dex has no name for are shaped as they came,
+    # so their updates go back as they came, whatever the policy added.
+    if name.startswith(("mcp__", "oc:")):
+        return dict(updated)
+    path_key = next((key for key in ("path", "filePath") if key in call), "path")
+    fields: dict[str, dict[str, str]] = {
+        "Bash": {"command": "command", "cwd": "workdir", "description": "description"},
+        "Write": {"file_path": path_key, "content": "content"},
+        "Edit": {"file_path": path_key, "old_string": "oldString",
+                 "new_string": "newString", "replace_all": "replaceAll"},
+        "Read": {"file_path": path_key},
+        "Glob": {"pattern": "pattern", "path": "path"},
+        "Grep": {"pattern": "pattern", "path": "path", "glob": "include"},
+        "WebFetch": {"url": "url"},
+        "WebSearch": {"query": "query"},
+    }
+    back = fields.get(name)
+    if back is None:
+        return None
+    args = dict(call)
+    for key, value in updated.items():
+        if key in back:
+            if key not in shaped or value != shaped[key]:
+                args[back[key]] = value
+            # Unchanged: the argument the call came with stays as it was.
+        elif name == "WebFetch" and key == "prompt":
+            if value != shaped.get("prompt"):
+                return None  # dex made this key up; OpenCode has no field for it
+        else:
+            # A field the tool does not have: nothing to send it back as.
+            return None
+    for key in shaped:
+        if key not in updated and key in back:
+            args.pop(back[key], None)
+    return args
+
+
 def _claude_usage(tokens: Any) -> dict[str, Any] | None:
     """OpenCode's token counts under the names dex's pricing reads."""
     if not isinstance(tokens, dict):
@@ -1080,11 +1130,13 @@ class OpencodeClient:
             return {"decision": "deny", "reason": getattr(decision, "message", "") or "dex does not allow this"}
         updated = decision.updated_input
         if updated not in (None, shaped):
-            if name == "Bash" and updated.get("command") and updated["command"] != shaped.get("command"):
-                # Confined, rewritten: what runs is what the policy allowed.
-                return {"decision": "allow", "reason": "dex policy", "input": {**call, "command": updated["command"]}}
-            if {k: v for k, v in updated.items() if k in shaped} != shaped:
+            # Any change the policy made — added, changed, or dropped — goes
+            # back into the tool's own shape, and what runs is what it allowed.
+            forwarded = reverse_shape(name, updated, shaped, call)
+            if forwarded is None:
+                log.warning("policy rewrote %s in a way OpenCode's %s has no field for", name, tool)
                 return {"decision": "deny", "reason": "dex would only allow this changed, which it cannot do here"}
+            return {"decision": "allow", "reason": "dex policy", "input": forwarded}
         return {"decision": "allow", "reason": "dex policy"}
 
     # ------------------------------------------------------------ the stream
