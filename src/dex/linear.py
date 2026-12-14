@@ -369,9 +369,10 @@ class Idea:
     severity: str | None = None
 
 
-#: A spec that names dex's own code is about dex, whichever project proposed it
-#: (`~/dex/assets` is the projects' content, not dex).
-DEX_PATHS = re.compile(r"~/dex\b(?!/assets|/ideas)|\bsrc/dex/|/dex/src/|\bdex/web/|\bweb/src/|\bdex's (?:server|runner|queue|UI|API)\b")
+#: A spec that mentions dex is about dex, whichever project proposed it: the word
+#: itself, or a path into its own code (`~/dex/assets` and `~/dex/ideas` are the
+#: projects' content, not dex).
+DEX_PATHS = re.compile(r"\bdex\b(?!/(?:assets|ideas)\b)|\bsrc/dex/|/dex/src/|\bdex/web/|\bweb/src/")
 GAME_PATHS = re.compile(r"~/games\b|\bengine/|\bpublic/assets/|\b(?:chinese|romans|many-builders|model-workshop)/")
 
 
