@@ -399,6 +399,11 @@ ALTER TABLE remote_tasks ADD COLUMN IF NOT EXISTS graph_hash TEXT;
 -- The graph last written had every task in it finished: nothing in it can
 -- change until a task is continued (which un-finishes the root).
 ALTER TABLE remote_tasks ADD COLUMN IF NOT EXISTS graph_settled BOOLEAN NOT NULL DEFAULT false;
+-- The task, everything under it, and its graph are all done and mirrored:
+-- mirror_all() stops polling the row. Un-set when a task under the tree is
+-- live again (TaskStore.create for a new attempt, TaskStore.set_state for a
+-- task resumed or restarted in place), so a continued task is mirrored again.
+ALTER TABLE remote_tasks ADD COLUMN IF NOT EXISTS settled BOOLEAN NOT NULL DEFAULT false;
 
 -- The tasks under a remote task (what it started, at any depth), each mirrored
 -- like the root under projects/<p>/tasks/<root>/subtasks/<chain>. `task_id` is
