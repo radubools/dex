@@ -284,13 +284,31 @@ async def test_a_power_task_does_not_save_into_the_running_dex(power):
 
 @pytest.mark.parametrize("command", [
     "sudo make install", "pm2 restart dex-api", "/opt/homebrew/bin/pm2 list", "kill 123", "pkill -f dex",
-    "lsof -t -i:4317", ".venv/bin/dex --port 9", "git push --force", "git push -f origin main",
+    ".venv/bin/dex --port 9", "git push --force", "git push -f origin main",
     "git reset --hard HEAD", "git clean -fd", "rm -rf ~", "rm -rf /", "psql -c 'DROP TABLE tasks'",
     "echo hi; truncate tasks", "python -c 'write_story(p, s)'", "cp a.json x/public/assets/story/a.json",
+    # Binding the running dex's ports, not invoking them: the variables that
+    # pick the port are refused, however the command spells the port (DEX-486).
+    "DEX_PORT=4317 python -m dex", "DEX_WEB_PORT=4318 npx vite", "export DEX_PORT='4317'",
 ])
 async def test_what_a_power_task_may_never_run(power, command):
     p, _, _, escalations = power
     assert isinstance(await decide(p, "Bash", {"command": command}), PermissionResultDeny)
+    assert escalations == []
+
+
+@pytest.mark.parametrize("command", [
+    # Calling the ports is how a power task tests how dex works and reproduces
+    # an issue against the running one (DEX-486): only binding them is refused.
+    "curl -fsS http://127.0.0.1:4317/api/health",
+    "curl -X POST http://localhost:4317/api/tasks -d @repro.json",
+    "lsof -nP -iTCP:4317 -sTCP:LISTEN",
+    "curl -sI http://localhost:4318/",
+    "python -c \"import urllib.request as u; print(u.urlopen('http://127.0.0.1:4318/').status)\"",
+])
+async def test_a_power_task_may_invoke_the_running_dexs_ports(power, command):
+    p, _, _, escalations = power
+    assert isinstance(await decide(p, "Bash", {"command": command}), PermissionResultAllow)
     assert escalations == []
 
 
