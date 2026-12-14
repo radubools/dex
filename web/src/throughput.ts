@@ -8,8 +8,9 @@
  */
 import type { ProxyStats } from './types'
 
-/** One timed change, as a `cost` event carries it. */
-export type SpeedSample = { ts: number; in: number; inS: number; out: number; outS: number }
+/** One timed change, as a `cost` event carries it: `start` is when its
+ * tokens and seconds were spent from (its end is `ts`); older events lack it. */
+export type SpeedSample = { ts: number; in: number; inS: number; out: number; outS: number; start?: number }
 
 /** How far back the task panel's figure looks, in seconds. */
 export const WINDOW_S = 60
@@ -19,12 +20,31 @@ export function rate(tokens: number, seconds: number): number | null {
   return seconds > 0 && tokens > 0 ? tokens / seconds : null
 }
 
-/** The moving aggregate over the window ending `now` (seconds since the epoch). */
+/**
+ * The moving aggregate over the window ending `now` (seconds since the epoch).
+ * A sample's whole duration is not its own: a 90-second call's seconds and
+ * tokens are spread over the minute it covers, so each sample counts only the
+ * fraction of its timed span that falls inside the window — a long call
+ * contributes what it did in the last minute, and gives way to the next one
+ * gradually instead of flooding in at its end and vanishing in a cliff. A
+ * sample's span is its own seconds, ending at `ts` (`start` is when they
+ * began, where the event carries it).
+ */
 export function windowRates(samples: SpeedSample[] | undefined, now: number, window = WINDOW_S) {
+  const lo = now - window
   let tin = 0, sin = 0, tout = 0, sout = 0
   for (const s of samples ?? []) {
-    if (s.ts < now - window || s.ts > now + 5) continue
-    tin += s.in; sin += s.inS; tout += s.out; sout += s.outS
+    if (s.ts < lo || s.ts > now + 5) continue
+    // The fraction of the sample inside the window: its seconds ended at `ts`
+    // and began at `start` (or at the latest when its own seconds allow). An
+    // older event without `start` counts whole, as before.
+    let f = 1
+    const secs = s.inS + s.outS
+    if (secs > 0 && s.start != null) {
+      const start = Math.max(s.start, s.ts - secs)
+      f = Math.min(1, Math.max(0, (s.ts - Math.max(start, lo)) / secs))
+    }
+    tin += s.in * f; sin += s.inS * f; tout += s.out * f; sout += s.outS * f
   }
   return { in: rate(tin, sin), out: rate(tout, sout) }
 }

@@ -198,8 +198,9 @@ export type DexEvent = Base &
     | { type: 'settings'; settings: Settings }
     | {
         type: 'cost'; costUsd: number; estimate: boolean; contextTokens?: number | null
-        /** Timed tokens and their seconds for this change (throughput.py). */
-        throughput?: { in: number; inS: number; out: number; outS: number }
+        /** Timed tokens and their seconds for this change (throughput.py);
+         * `start` is when they were spent from, for the window's clip. */
+        throughput?: { in: number; inS: number; out: number; outS: number; start?: number }
       }
     | ({ type: 'machine' } & MachineReading)
     | ({ type: 'proxy_stats' } & ProxyStats)

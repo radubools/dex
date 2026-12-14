@@ -1649,9 +1649,13 @@ class TaskRunner:
             return
         cost = added.pop("cost")
         speed = None
+        span = None
         try:
             speed = self._meter.usage(time.time(), throughput.in_tokens(added),
                                       int(added.get("output_tokens", 0)), message_id, lane, ends=ends)
+            # The span this change's tokens and seconds cover, read with the
+            # change itself: the panel's window clips a long call with it.
+            span = self._meter.last_span
         except Exception:
             log.exception("could not time usage for task %s", self.task.id)
         if not any(added.values()) and cost <= 0 and not speed:
@@ -1680,6 +1684,10 @@ class TaskRunner:
             extra = {"throughput": {
                 "in": int(speed["in_tokens"]), "inS": round(speed["in_seconds"], 3),
                 "out": int(speed["out_tokens"]), "outS": round(speed["out_seconds"], 3),
+                # When the change's tokens and seconds were spent: the panel
+                # clips a call's span to the trailing window with it, so a call
+                # longer than the window counts only the part inside it.
+                **({"start": round(span[0], 3)} if span else {}),
             }} if speed else {}
             self.emit("cost", costUsd=self.task.cost_usd or 0.0, estimate=self.task.cost_is_estimate,
                       contextTokens=self.task.context_tokens, **extra)
