@@ -13,9 +13,10 @@ flowchart LR
 ```
 
 **What counts.** Added and modified lines, never removed ones. A file with a known
-code or documentation extension is code, so `.py` and `.md` are; anything else is
-an asset, so `.json`, `.yaml` and `.csv` are, which puts a story's `story.json` on
-the asset side. Binary files have no lines. dex's own state, `.claude`,
+code or documentation extension is code, so `.py`, `.md`, `.json` and `.yaml` are;
+JSON and YAML count as code because in dex they are almost always skill and widget
+manifests or configs, not design content. Anything else is an asset, so `.csv` and
+`.svg` are. Binary files have no lines. dex's own state, `.claude`,
 `node_modules` and the like don't count.
 
 **While a task runs.** dex builds a diff before each Write or Edit, and adds its
