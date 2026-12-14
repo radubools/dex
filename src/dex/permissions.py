@@ -109,7 +109,6 @@ POWER_PROJECT_FILES = {"AGENTS.md", "skills.json"}
 POWER_FORBIDDEN = (
     (re.compile(r"(^|[\s;&|(])sudo\b"), "`sudo` changes the machine, not code"),
     (re.compile(r"(^|[\s;&|(/])pm2\b"), "pm2 runs dex and the operator's other services"),
-    (re.compile(r"(^|[\s;&|(/])(kill|pkill|killall)\b"), "killing processes can take dex down"),
     # The running dex's ports may be *invoked* — curl its API, open its UI,
     # reproduce an issue against it — so only binding them is refused, and
     # only through the variables that pick the port: a stray listener on
@@ -131,11 +130,27 @@ POWER_NO_CONTENT = (
     "own tasks in their own threads; say in your report what the requester should ask them for."
 )
 
+#: The process-stopping commands. A power task may use them against the
+#: processes it started and nothing else — a server it left running for a
+#: test — which is checked against the process table (`_kill_refusal`,
+#: DEX-487). An ideation run may not use them at all.
+_KILL_RE = re.compile(r"(^|[\s;&|(/])(kill|pkill|killall)\b")
+_KILL_PROGS = {"kill", "pkill", "killall"}
+_KILL_BAN = (_KILL_RE, "killing processes can take dex down")
+_KILL_UNCHECKABLE = (
+    "dex checks a kill before the shell runs it, and this target cannot be checked then: "
+    "stop a process you started by its literal PID (find it with `pgrep -f <pattern>` or "
+    "`$!`), or by a `pkill -f <pattern>` that matches nothing but your own"
+)
+
 #: On top of `POWER_FORBIDDEN`, for the runs approved unasked: an ideation run
 #: tests assets and tests, never the running dex, and there is no operator to
-#: catch a bind it mistakes for a call, so its ports stay refused outright.
+#: catch a bind it mistakes for a call, so its ports stay refused outright,
+#: and a kill is refused outright too (a power task gets the check, it does
+#: not run unattended).
 UNATTENDED_FORBIDDEN = POWER_FORBIDDEN + (
     (re.compile(r"\b431[78]\b"), "ports 4317 and 4318 are the running dex's"),
+    _KILL_BAN,
 )
 
 
@@ -399,6 +414,10 @@ class PermissionPolicy:
             return None
         if tool_name == "Bash":
             command = str(input_data.get("command", ""))
+            if _KILL_RE.search(command):
+                why = self._kill_refusal(command)
+                if why is not None:
+                    return why
             for pattern, why in POWER_FORBIDDEN:
                 if pattern.search(command):
                     return f"Not this command: {why}."
@@ -406,6 +425,172 @@ class PermissionPolicy:
                 hint = next((h for h in PACKAGE_COMMAND_HINTS if h in command), None)
                 if hint is not None:
                     return f"This command touches packages (`{hint.strip('/(')}`). {POWER_NO_CONTENT}"
+        return None
+
+    # ------------------------------------------------------- stopping processes
+
+    #: Where a power task's own processes run: its task directory, and the
+    #: worktree the power skill has it build in, `~/.dex-power/<its name>`.
+    #: A process counts as its own when it runs from one of these (DEX-487).
+    def _own_dirs(self) -> tuple[Path, ...]:
+        return (self.task_dir, (Path.home() / ".dex-power" / self.task_dir.name).resolve())
+
+    def _alive(self, pid: int) -> bool:
+        """Whether a process exists. An error reading the table counts as
+        alive, so the check refuses rather than waves through on a guess."""
+        import subprocess  # noqa: PLC0415
+        try:
+            out = subprocess.run(["ps", "-o", "pid=", "-p", str(pid)],
+                                 capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return True
+        return bool(out.strip())
+
+    def _proc_cwd(self, pid: int) -> Path | None:
+        """A process's working directory, or None when it has none to give."""
+        import subprocess  # noqa: PLC0415
+        try:
+            out = subprocess.run(["lsof", "-a", "-d", "cwd", "-p", str(pid), "-F", "n"],
+                                 capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        for line in out.splitlines():
+            if line.startswith("n"):
+                try:
+                    return Path(line[1:]).resolve()
+                except OSError:
+                    return None
+        return None
+
+    def _processes(self) -> list[tuple[int, str]]:
+        """Every process on the machine: (pid, its whole command line)."""
+        import subprocess  # noqa: PLC0415
+        try:
+            out = subprocess.run(["ps", "-axo", "pid=,args="],
+                                 capture_output=True, text=True, timeout=10).stdout
+        except (OSError, subprocess.SubprocessError):
+            return []
+        procs = []
+        for line in out.splitlines():
+            pid, _, args = line.strip().partition(" ")
+            if pid.isdigit():
+                procs.append((int(pid), args.strip()))
+        return procs
+
+    def _owned(self, pid: int) -> bool:
+        """Whether a process is one this task started: it exists, and runs from
+        one of the task's own directories. A dead PID is not owned — there is
+        nothing to verify, and a `kill` that names nothing runs nowhere."""
+        if not self._alive(pid):
+            return False
+        cwd = self._proc_cwd(pid)
+        if cwd is None:
+            return False
+        return any(cwd == root or root in cwd.parents for root in self._own_dirs())
+
+    def _kill_refusal(self, command: str) -> str | None:
+        """Why this power task may not run its `kill`/`pkill`/`killall`, or None.
+
+        It may stop the processes it started — a test server it left running —
+        and nothing else: the operator's, dex's and other tasks' processes are
+        off limits whatever they are. The check is against the process table
+        now, because the shell expands `$MY_PID` only when the command runs,
+        after this check: a target that is neither a literal PID nor a pattern
+        can never be verified, so it is refused, with the way to comply named.
+        """
+        for segment in re.split(r"[;&|\n]+", command):
+            if not _KILL_RE.search(segment):
+                continue
+            starts_kill = re.match(r"^\s*\S*/?(kill|pkill|killall)\b", segment)
+            try:
+                words = shlex.split(segment)
+            except ValueError:
+                # Unparsable. If it begins with a kill, or hides one in a
+                # substitution, what it would stop cannot be checked: it
+                # does not run. A quoted `|` inside an unrelated command
+                # splits here too, and that one is no kill's business.
+                if starts_kill or re.search(r"[(`]\s*(kill|pkill|killall)\b", segment):
+                    return _KILL_UNCHECKABLE
+                continue
+            if words and Path(words[0]).name in _KILL_PROGS:
+                why = self._kill_invocation(Path(words[0]).name, words[1:])
+                if why is not None:
+                    return why
+            elif any(re.search(r"\b(kill|pkill|killall)\b", w) and ("$(" in w or "`" in w)
+                     for w in words):
+                # The word hides a kill inside a substitution (`x=$(kill …)`):
+                # what it would stop cannot be checked here.
+                return _KILL_UNCHECKABLE
+        return None
+
+    def _kill_invocation(self, prog: str, args: list[str]) -> str | None:
+        """One `kill`/`pkill`/`killall` call: None when every target is a
+        process this task started, else why the command may not run."""
+        targets: list[str] = []
+        skip_value = False
+        numeric_flag = False
+        takes_value = {"-s", "--signal", "-u", "-U", "-g", "-P", "-F"}
+        for arg in args:
+            if skip_value:
+                skip_value = False
+                continue
+            if arg.startswith("-"):
+                if arg.split("=", 1)[0] in takes_value:
+                    skip_value = "=" not in arg
+                elif prog == "kill" and re.match(r"^-\d+$", arg):
+                    # The first number is a signal; a later one is a negative
+                    # PID or process group (`kill -9 -1` stops everything).
+                    if numeric_flag:
+                        targets.append(arg)
+                    else:
+                        numeric_flag = True
+                continue
+            targets.append(arg)
+        if not targets:
+            return None  # flags only (a bare `kill -l`): nothing is stopped
+        if prog == "kill":
+            for target in targets:
+                if not target.isdigit():
+                    return _KILL_UNCHECKABLE
+                pid = int(target)
+                if pid <= 1:
+                    return f"`kill {target}` is not a process this task started."
+                if not self._owned(pid):
+                    if not self._alive(pid):
+                        return f"`kill {target}` names a process that is not running."
+                    cwd = self._proc_cwd(pid)
+                    return (f"`kill {target}` would stop a process that is not this task's "
+                            f"(it runs from {cwd or 'an unknown directory'}). Stop only what you "
+                            "started, by its literal PID: find it with `pgrep -f <pattern>` or "
+                            "`$!`, and kill that number.")
+            return None
+        # `pkill` and `killall` take patterns: every process they would match
+        # must be one this task started, or the command may not run.
+        whole = " ".join(args)
+        by_name = "-f" not in whole.split() and "--full" not in whole.split()
+        exact = "-x" in whole.split()
+        procs = self._processes()
+        try:
+            regexes = [(t, re.compile(t)) for t in targets]
+        except re.error:
+            regexes = [(t, None) for t in targets]
+        matched: list[tuple[int, str]] = []
+        for pid, line in procs:
+            words = line.split()
+            for target, rx in regexes:
+                hay = (Path(words[0]).name if words else "") if by_name else line
+                if exact:
+                    hit = hay == target
+                else:
+                    hit = bool(rx.search(hay)) if rx else target in hay
+                if hit:
+                    matched.append((pid, line))
+                    break
+        for pid, line in matched:
+            if not self._owned(pid):
+                return (f"`{prog}` would also stop a process that is not this task's "
+                        f"(pid {pid}: {line[:120]}). Stop only what you started: find its "
+                        "literal PID with `pgrep -f <pattern>` and kill that number.")
         return None
 
     def _delegation_refusal(self, tool_name: str, input_data: dict[str, Any]) -> str | None:
