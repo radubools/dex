@@ -13,25 +13,34 @@ from pathlib import Path
 from dex import widgets
 
 
-def make_widget(root: Path, name: str, *, built: bool = True, skill: str = "") -> Path:
+def make_widget(
+    root: Path, name: str, *, built: bool = True, skill: str = "", version: str = "v1"
+) -> Path:
     """A widget inside a skill, which is the only place one lives now.
 
     Returns the widget's directory, because a test that changes the bundle
-    needs it and `skills/<skill>/<version>/widgets/<name>` is not a path worth
-    spelling out at every call site.
+    needs it and `skills/<skill>/<version>` is not a path worth spelling out
+    at every call site. `version` places it at a named version, so a test can
+    put the same widget in two versions of one skill.
     """
     from dex import skills
 
     named = skill or f"{name}-skill"
-    version = root / "skills" / named / "v1"
-    directory = version / "widgets" / name
+    version_dir = root / "skills" / named / version
+    directory = version_dir / "widgets" / name
     directory.mkdir(parents=True, exist_ok=True)
-    (version / skills.MANIFEST_NAME).write_text(json.dumps({"name": named}))
+    (version_dir / skills.MANIFEST_NAME).write_text(json.dumps({"name": named}))
     (directory / "widget.json").write_text(json.dumps({"name": name, "title": name.title()}))
     if built:
         (directory / "dist").mkdir(exist_ok=True)
         (directory / "dist" / "index.js").write_text("export function mount(){}")
     return directory
+
+
+def make_pins(assets: Path, project: str, pins: dict[str, str]) -> None:
+    """A project's `skills.json`: which skill versions it is on."""
+    (assets / project).mkdir(parents=True, exist_ok=True)
+    (assets / project / "skills.json").write_text(json.dumps({"skills": pins}))
 
 
 def make_registry(assets: Path, project: str, rules: list[dict]) -> None:
@@ -161,3 +170,85 @@ def test_the_real_registries_point_at_widgets_that_exist():
             continue
         for rule in widgets.rules_for(repo / "assets", project):
             assert rule.widget in names, f"{project} maps to unknown widget {rule.widget}"
+
+
+def test_resolution_follows_the_pin_not_the_version_that_sorts_last(tmp_path: Path):
+    """Two versions of one skill ship the same widget name; each project is
+    served the version it pins, not whichever sorts last lexicographically."""
+    for version in ("aa11bb", "ff99ee"):
+        make_widget(tmp_path, "viewer", skill="demo", version=version)
+    assets = tmp_path / "assets"
+    make_registry(assets, "old", [{"widget": "viewer", "extensions": [".json"]}])
+    make_registry(assets, "new", [{"widget": "viewer", "extensions": [".json"]}])
+    make_pins(assets, "old", {"demo": "aa11bb"})
+    make_pins(assets, "new", {"demo": "ff99ee"})
+
+    hit = widgets.resolve(assets, tmp_path, "old", "old/x/a.json")
+    assert hit is not None and hit.skill_version == "aa11bb"
+    hit = widgets.resolve(assets, tmp_path, "new", "new/x/b.json")
+    assert hit is not None and hit.skill_version == "ff99ee"
+
+
+def test_resolve_many_gives_each_project_its_own_pinned_version(tmp_path: Path):
+    """The batch form resolves per project, in one call."""
+    for version in ("aa11bb", "ff99ee"):
+        make_widget(tmp_path, "viewer", skill="demo", version=version)
+    assets = tmp_path / "assets"
+    make_registry(assets, "old", [{"widget": "viewer", "extensions": [".json"]}])
+    make_registry(assets, "new", [{"widget": "viewer", "extensions": [".json"]}])
+    make_pins(assets, "old", {"demo": "aa11bb"})
+    make_pins(assets, "new", {"demo": "ff99ee"})
+
+    found = widgets.resolve_many(assets, tmp_path, ["old/x/a.json", "new/x/b.json"])
+    assert found["old/x/a.json"].skill_version == "aa11bb"
+    assert found["new/x/b.json"].skill_version == "ff99ee"
+
+
+def test_a_project_with_no_skills_json_resolves_as_before(tmp_path: Path):
+    """Nothing pinned means nothing to scope to: every built widget is a
+    candidate, as before pinning existed."""
+    make_widget(tmp_path, "viewer", skill="demo")
+    assets = tmp_path / "assets"
+    make_registry(assets, "p", [{"widget": "viewer", "extensions": [".json"]}])
+    assert widgets.resolve(assets, tmp_path, "p", "p/x/a.json") is not None
+
+
+def test_a_rule_naming_a_widget_outside_the_pins_falls_back(tmp_path: Path):
+    """A widget from a skill the project does not have enabled is not its
+    bundle, whatever else is on disk."""
+    make_widget(tmp_path, "viewer", skill="demo")
+    assets = tmp_path / "assets"
+    make_registry(assets, "p", [{"widget": "viewer", "extensions": [".json"]}])
+    make_pins(assets, "p", {"other-skill": "v1"})
+    assert widgets.resolve(assets, tmp_path, "p", "p/x/a.json") is None
+
+
+def test_two_skills_shipping_one_widget_name_is_logged_not_picked(
+    tmp_path: Path, caplog
+):
+    """A collision the pins cannot narrow is an ambiguity to fix, not a coin
+    toss: the name resolves to nothing and says why."""
+    import logging
+
+    make_widget(tmp_path, "viewer", skill="alpha")
+    make_widget(tmp_path, "viewer", skill="beta")
+    assets = tmp_path / "assets"
+    make_registry(assets, "p", [{"widget": "viewer", "extensions": [".json"]}])
+    make_pins(assets, "p", {"alpha": "v1", "beta": "v1"})
+
+    with caplog.at_level(logging.WARNING, logger="dex.widgets"):
+        assert widgets.resolve(assets, tmp_path, "p", "p/x/a.json") is None
+    assert any("viewer" in record.getMessage() for record in caplog.records)
+
+
+def test_available_scopes_to_the_versions_a_project_pins(tmp_path: Path):
+    make_widget(tmp_path, "old-widget", skill="demo", version="aa11bb")
+    make_widget(tmp_path, "new-widget", skill="demo", version="ff99ee")
+    assert {w.name for w in widgets.available(tmp_path)} == {"old-widget", "new-widget"}
+
+    pinned = widgets.available(tmp_path, {"demo": "aa11bb"})
+    assert [w.name for w in pinned] == ["old-widget"]
+    # An empty version means any version of that skill.
+    assert len(widgets.available(tmp_path, {"demo": ""})) == 2
+    # A skill the project does not pin is not walked.
+    assert widgets.available(tmp_path, {"other": "aa11bb"}) == []
