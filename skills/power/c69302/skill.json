@@ -1,0 +1,8 @@
+{
+  "name": "power",
+  "description": "Arbitrary code changes to dex itself and to any directory outside it, run as a dependency of another task (start_power_task) or from a todo list that waits for dex to be idle. Overrides the restrictions on changing code; makes no content.",
+  "version": "c69302",
+  "updated": 1797267823.563628,
+  "requires": [],
+  "thread": "Power"
+}
