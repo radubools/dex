@@ -38,6 +38,27 @@ def test_a_changed_file_is_scanned_again(tmp_path):
     assert page["total"] == 2 and page["rows"][1] == ["3", ""]
 
 
+def test_ragged_rows_keep_the_column_count_the_same_on_every_page(tmp_path):
+    """The width is the file's widest row's, scanned once, not the page's own."""
+    path = tmp_path / "ragged.csv"
+    lines = ["a,b,c"]
+    for i in range(250):
+        if i in (99, 100):
+            lines.append(f"{i},x")  # short rows
+        elif i == 150:
+            lines.append(f"{i},x,y,z,w")  # the one long row, far from the others
+        else:
+            lines.append(f"{i},x,y")
+    path.write_text("\n".join(lines) + "\n")
+
+    baseline = tables.read_page(path, offset=0, limit=500)["columns"]
+    assert baseline == ["a", "b", "c", "", ""]
+    for offset in (0, 98, 99, 100, 149, 150, 151, 249):
+        page = tables.read_page(path, offset=offset, limit=1)
+        assert page["columns"] == baseline, f"page at offset {offset} flickered"
+        assert all(len(row) == 5 for row in page["rows"]), f"short row at offset {offset} came out narrow"
+
+
 def test_a_byte_order_mark_is_not_part_of_the_first_column(tmp_path):
     path = tmp_path / "a.csv"
     path.write_bytes(b"\xef\xbb\xbfid,x\n1,2\n")
