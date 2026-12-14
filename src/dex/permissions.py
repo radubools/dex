@@ -386,7 +386,7 @@ class PermissionPolicy:
                 return "The log takes one line at a time, through `log_idea`."
         if tool_name == "Bash":
             if not sandbox.available():
-                return "An ideation run has no shell here: nothing can confine it (sandbox-exec is missing)."
+                return "An ideation run has no shell here: nothing can confine it (sandbox-exec is missing, or already inside a sandbox)."
             command = str(input_data.get("command", ""))
             for pattern, why in UNATTENDED_FORBIDDEN:
                 if pattern.search(command):
