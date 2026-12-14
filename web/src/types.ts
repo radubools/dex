@@ -273,6 +273,8 @@ export type AssetKind =
   | 'code' | 'markdown' | 'manifest' | 'animation' | 'image' | 'video'
   /** Narration and its captions, produced alongside an animation. */
   | 'audio' | 'captions'
+  /** Pages, 3D models, tabular data, music scores, and plain text. */
+  | 'page' | 'model' | 'data' | 'midi' | 'text'
   | 'file'
 
 export type AssetEntry = { name: string; dir: boolean; kind: AssetKind; bytes: number }
