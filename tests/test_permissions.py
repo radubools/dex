@@ -1,3 +1,10 @@
+import contextlib
+import os
+import signal
+import subprocess
+import sys
+import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -291,3 +298,118 @@ async def test_the_game_pull_is_not_content(power):
     p, *_ = power
     out = await decide(p, "Bash", {"command": "python tools/pull_dex_assets.py game --only story-x"})
     assert isinstance(out, PermissionResultAllow)
+
+
+# ------------------------------------------------------------------ killing processes (DEX-487)
+
+@pytest.fixture
+def spawn(tmp_path):
+    """Start a real process, and stop it whatever the test decided."""
+    started = []
+
+    def start(cwd: Path, *cmd: str) -> subprocess.Popen:
+        proc = subprocess.Popen(list(cmd), cwd=str(cwd))
+        started.append(proc)
+        time.sleep(0.2)  # let it exec, so its cwd is set
+        return proc
+
+    yield start
+    for proc in started:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+
+async def test_a_power_task_kills_a_process_it_started(power, spawn):
+    p, _, task_dir, escalations = power
+    proc = spawn(task_dir, sys.executable, "-c", "import time; time.sleep(300)")
+    assert isinstance(await decide(p, "Bash", {"command": f"kill {proc.pid}"}), PermissionResultAllow)
+    assert isinstance(await decide(p, "Bash", {"command": f"kill -9 {proc.pid}"}), PermissionResultAllow)
+    assert escalations == []
+
+
+async def test_a_power_task_kills_a_process_in_its_worktree(power, spawn, monkeypatch, tmp_path):
+    """The worktree the power skill builds in, `~/.dex-power/<task name>`, is
+    the task's own ground too — the real home is pointed at the tmp dir."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    p, _, task_dir, escalations = power
+    worktree = tmp_path / ".dex-power" / task_dir.name
+    worktree.mkdir(parents=True)
+    proc = spawn(worktree, sys.executable, "-c", "import time; time.sleep(300)")
+    assert isinstance(await decide(p, "Bash", {"command": f"kill {proc.pid}"}), PermissionResultAllow)
+    assert escalations == []
+
+
+async def test_a_power_task_does_not_kill_a_process_it_did_not_start(power, spawn, tmp_path):
+    p, _, _, escalations = power
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    proc = spawn(outside, sys.executable, "-c", "import time; time.sleep(300)")
+    out = await decide(p, "Bash", {"command": f"kill {proc.pid}"})
+    assert isinstance(out, PermissionResultDeny)
+    assert "not this task's" in out.message
+    assert escalations == []
+
+
+async def test_a_power_task_kills_by_pattern_only_what_is_its_own(power, spawn, tmp_path):
+    p, _, task_dir, _ = power
+    marker = f"dex487-{uuid.uuid4().hex[:8]}"
+    cmdline = (sys.executable, "-c", f"import time; time.sleep(300)  # {marker}")
+    mine = spawn(task_dir, *cmdline)
+    assert isinstance(await decide(p, "Bash", {"command": f"pkill -f {marker}"}), PermissionResultAllow)
+    other = tmp_path / "someone-elses"
+    other.mkdir()
+    theirs = spawn(other, *cmdline)
+    out = await decide(p, "Bash", {"command": f"pkill -f {marker}"})
+    assert isinstance(out, PermissionResultDeny)
+    assert str(theirs.pid) in out.message
+    assert isinstance(await decide(p, "Bash", {"command": f"pkill -f {marker} && true"}), PermissionResultDeny)
+    assert mine.poll() is None  # nothing was killed along the way
+
+
+@pytest.mark.parametrize("command", [
+    "kill $MY_PID", "kill %1", "kill $(lsof -t -i:4417)", "kill 0", "kill 1", "kill -9 -1",
+])
+async def test_a_power_task_cannot_kill_through_what_it_cannot_check(power, command):
+    """The check runs before the shell expands `$MY_PID`, so only a literal PID
+    or a pattern can be verified; the refusal says how to comply."""
+    p, _, _, escalations = power
+    out = await decide(p, "Bash", {"command": command})
+    assert isinstance(out, PermissionResultDeny)
+    assert escalations == []
+
+
+@pytest.mark.parametrize("command", [
+    "pkill -f dex487-no-such-pattern",  # nothing matches: there is nothing to stop
+    "kill -l",                          # lists signals, stops nothing
+    "grep kill notes.md",               # the word, not the command
+])
+async def test_a_power_task_may_run_a_kill_that_stops_nothing(power, command):
+    p, _, _, escalations = power
+    assert isinstance(await decide(p, "Bash", {"command": command}), PermissionResultAllow)
+    assert escalations == []
+
+
+async def test_an_ordinary_task_still_asks_before_killing(policy):
+    """The allowlist is untouched: only a power task's kills are checked here."""
+    p, _, escalations = policy
+    out = await decide(p, "Bash", {"command": "kill 123"})
+    assert isinstance(out, PermissionResultDeny)  # the fixture's operator declines
+    assert escalations
+
+
+async def test_an_ideation_run_still_cannot_kill_at_all(tmp_path, monkeypatch):
+    task_dir = tmp_path / "ideas" / "a-run"
+    task_dir.mkdir(parents=True)
+    monkeypatch.setattr("dex.sandbox.available", lambda: True)
+    escalations: list[str] = []
+
+    async def escalate(_id, tool, _input, title):
+        escalations.append(f"{tool}: {title}")
+        return "allow"
+
+    p = PermissionPolicy(workspace=tmp_path, task_dir=task_dir, escalate=escalate,
+                         unattended=True, ideas_dir=tmp_path / "ideas")
+    out = await decide(p, "Bash", {"command": "kill 123"})
+    assert isinstance(out, PermissionResultDeny)
+    assert "killing processes" in out.message
