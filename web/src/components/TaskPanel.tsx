@@ -21,6 +21,7 @@ import { AssetExplorer } from './AssetExplorer'
 import type { ViewerTarget } from './Viewer'
 import { hrefWith, type TaskTab } from '../navigation'
 import { FamilyGraph } from './TaskGraph'
+import { LineageToggle, useLineageShown } from '../LineageToggle'
 
 // Mermaid and marked are large; only a todo's spec needs them here.
 const Markdown = lazy(() => import('./Markdown').then((m) => ({ default: m.Markdown })))
@@ -88,6 +89,7 @@ export function TaskPanel({
   const family = loadedFamily?.for === taskId ? loadedFamily.graph : null
   // The task's lineage neighbourhood: read when the Lineage tab opens. Links
   // are added by tasks (add_lineage) and rarely move; one read per opening.
+  const showLineage = useLineageShown()
   const [loadedLineage, setLineage] = useState<{ for: string; graph: TaskGraph } | null>(null)
   const [lineageError, setLineageError] = useState<string | null>(null)
   const lineageGraph = loadedLineage?.for === taskId ? loadedLineage.graph : null
@@ -415,6 +417,7 @@ export function TaskPanel({
           </div>
         ) : tab === 'lineage' ? (
           <div className="subtask-family">
+            <div className="tab-tools"><LineageToggle /></div>
             {lineageError && <p className="error-note">{lineageError}</p>}
             {lineageGraph === null && !lineageError && <p className="muted small">Loading…</p>}
             {lineageGraph && lineageGraph.nodes.length <= 1 && (
@@ -423,7 +426,10 @@ export function TaskPanel({
                 explored before (add_lineage), and the backfill links the history.
               </p>
             )}
-            {lineageGraph && lineageGraph.nodes.length > 1 && (
+            {lineageGraph && lineageGraph.nodes.length > 1 && !showLineage && (
+              <p className="muted small">The lineage arrows are hidden — turn them on above to see the graph.</p>
+            )}
+            {lineageGraph && lineageGraph.nodes.length > 1 && showLineage && (
               <>
                 <p className="muted small">
                   The tasks that explored the same idea as this one, in either direction: dotted

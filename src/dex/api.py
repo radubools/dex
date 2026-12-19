@@ -973,6 +973,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
         project: str | None = Query(default=None),
         since: float | None = Query(default=None, description="epoch seconds: the tasks created from then"),
         until: float | None = Query(default=None, description="epoch seconds: ... until then (default now)"),
+        lineage: bool = Query(default=True, description="include the dotted lineage links"),
         access: Access = Depends(access_dep),
     ) -> dict[str, Any]:
         """A project's task graph: tasks and what waits on what (deps.py).
@@ -981,7 +982,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
         """
         name = await resolve_project(project)
         access.check(name)
-        graph = await tasks.graph.store.graph(name, since=since, until=until)
+        graph = await tasks.graph.store.graph(name, since=since, until=until, lineage=lineage)
         return {"project": name, "since": since, "until": until, **graph}
 
     @app.get("/api/feed", dependencies=guard)

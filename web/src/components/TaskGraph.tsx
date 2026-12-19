@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getTaskGraph } from '../api'
+import { LineageToggle, useLineageShown } from '../LineageToggle'
 import type { TaskGraph as Graph, TaskGraphNode } from '../types'
 import { GroupBoard, STATE_LABEL, groups, layout, useRoom, useZoom, ZoomControls } from './FamilyGraph'
 
@@ -137,6 +138,7 @@ export function TaskGraph({
   const [host, room] = useRoom()
   // The parent's handler changes on every render of the app (which re-renders
   // on every streamed event); read it at click time instead of redrawing for it.
+  const showLineage = useLineageShown()
   const openTask = useRef(onOpenTask)
   openTask.current = onOpenTask
   const openRequest = useRef(onOpenRequest)
@@ -149,7 +151,7 @@ export function TaskGraph({
     let live = true
     // The window is worked out at each fetch, so the last 24 hours move with the clock.
     load.current = () => {
-      getTaskGraph(project, windowOf(back))
+      getTaskGraph(project, windowOf(back), showLineage)
         .then((g) => live && (setGraph(g), setError(null)))
         .catch((e: Error) => live && setError(e.message))
     }
@@ -157,7 +159,7 @@ export function TaskGraph({
     load.current()
     const timer = setInterval(() => load.current(), FALLBACK_MS)
     return () => { live = false; clearInterval(timer) }
-  }, [project, back])
+  }, [project, back, showLineage])
   useEffect(() => {
     if (!changes) return
     const t = setTimeout(() => load.current(), SETTLE_MS)
@@ -195,6 +197,7 @@ export function TaskGraph({
           {graph && graph.nodes.length > 0 && (
             <StatusFilter graph={graph} chosen={states} onChange={setStates} />
           )}
+          <LineageToggle />
         </div>
         {graph && (
           <p className="muted small">

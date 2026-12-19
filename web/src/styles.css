@@ -2077,6 +2077,15 @@ td.clipped:hover { color: var(--accent); }
 .zoom-controls.sticky { position: sticky; top: 6px; margin-left: auto; margin-right: 8px; }
 .zoom-pct { font-size: 11px; color: var(--muted); min-width: 4.5ch; text-align: center; font-variant-numeric: tabular-nums; }
 
+/* The lineage toggle: a dotted swatch and the word, dimmed while hidden. */
+.lineage-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px;
+  border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--muted);
+  font-size: 12px; cursor: pointer; }
+.lineage-toggle .swatch { width: 18px; height: 0; border-top: 2px dotted currentColor; }
+.lineage-toggle.on { color: #d5d9e2; }
+.lineage-toggle:not(.on) { opacity: 0.6; }
+.tab-tools { display: flex; justify-content: flex-end; margin-bottom: 6px; }
+
 /* The card: labelled rows, left-aligned — every value says what it is. */
 .graph-node.card { text-align: left; justify-content: flex-start; gap: 2px; padding: 8px 10px; }
 .graph-node.card > b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; line-height: 1.25; margin-bottom: 3px; }

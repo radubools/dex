@@ -1048,7 +1048,8 @@ class DepStore:
         return [task_from_row(r) for r in rows]
 
     async def graph(self, project: str | None, recent_s: float = 6 * 3600,
-                    since: float | None = None, until: float | None = None) -> dict[str, Any]:
+                    since: float | None = None, until: float | None = None,
+                    lineage: bool = True) -> dict[str, Any]:
         """The active part of the task graph: nodes and the edges between them.
 
         With `since` (epoch seconds, and `until`, default now) it is a window
@@ -1096,6 +1097,10 @@ class DepStore:
             a, b = root_of.get(lr["src_task"]), root_of.get(lr["dst_task"])
             if a and b and a != b:
                 lineage_edges[(a, b)] = {"note": lr["note"], "origin": lr["origin_kind"]}
+        if not lineage:
+            # Hidden: the links, the reach they give the window, and the
+            # partners they pull into the active part all go away together.
+            lineage_edges = {}
         active = {"queued", "running", "awaiting_input", "paused", "blocked"}
         now = time.time()
         windowed = since is not None

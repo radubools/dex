@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { getLineage } from '../api'
 import type { TaskGraph as Graph, TaskGraphNode } from '../types'
 import { GroupBoard, groups, layout, useRoom, useZoom, ZoomControls } from './FamilyGraph'
+import { LineageToggle, useLineageShown } from '../LineageToggle'
 
 /**
  * The project's lineage in one view: the tasks a lineage link touches, and
@@ -16,6 +17,7 @@ export function LineageView({ project, onOpenTask }: {
 }) {
   const [graph, setGraph] = useState<Graph | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const showLineage = useLineageShown()
   const [host, room] = useRoom()
 
   useEffect(() => {
@@ -37,6 +39,7 @@ export function LineageView({ project, onOpenTask }: {
     <section className="task-graph" aria-label="Lineage">
       <div className="task-graph-body">
         <ZoomControls zoom={zoom} />
+        <div className="task-graph-filters"><LineageToggle /></div>
         {graph && (
           <p className="muted small">
             {graph.nodes.length} task{graph.nodes.length === 1 ? '' : 's'}, {graph.edges.length} lineage link
@@ -52,7 +55,10 @@ export function LineageView({ project, onOpenTask }: {
             explored before, and the backfill links the history.
           </p>
         )}
-        <div ref={host} className="task-graph-canvas" hidden={!graph?.nodes.length}>
+        {graph && graph.nodes.length > 0 && !showLineage && (
+          <p className="muted">The lineage arrows are hidden — turn them on above to see the graph.</p>
+        )}
+        <div ref={host} className="task-graph-canvas" hidden={!graph?.nodes.length || !showLineage}>
           {boards.map((board) => (
             <GroupBoard key={board.key} board={board} scale={zoom.scale} activeTaskId={null} onOpen={onOpenTask} />
           ))}

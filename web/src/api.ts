@@ -176,10 +176,11 @@ export const reviewTopic = (slug: string, rating: 'again' | 'good' | 'easy', pro
 
 /** The project's live task graph: what runs, what waits, and on what (design/18). */
 /** A project's task graph: the active part, or with `since` the tasks created in [since, until). */
-export const getTaskGraph = (project: string, window?: { since: number; until: number }) =>
+export const getTaskGraph = (project: string, window?: { since: number; until: number }, lineage = true) =>
   request<TaskGraph>(
     `/api/dag?project=${encodeURIComponent(project)}`
-      + (window ? `&since=${window.since}&until=${window.until}` : ''),
+      + (window ? `&since=${window.since}&until=${window.until}` : '')
+      + (lineage ? '' : '&lineage=0'),
   )
 
 export const getCosts = (period: string, granularity: string, group: string, projects: string[] = [], offset = 0) =>
