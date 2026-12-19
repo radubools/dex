@@ -53,8 +53,8 @@ export function groups(g: Graph): Group[] {
 /** At most this many of a task's children share a column; the rest go in further columns. */
 const GRID_ROWS = 10
 
-const NODE_WIDTH = 230
-const NODE_HEIGHT = 82
+const NODE_WIDTH = 250
+const NODE_HEIGHT = 150
 const ROW_GAP = 14
 const COLUMN_GAP = 14
 const MIN_SCALE = 0.6
@@ -100,6 +100,13 @@ export const createdOf = (createdAt: number | null | undefined) => {
  * and the machinery that ran it (ideation, a todo). */
 export const triggerOf = (createdBy?: string | null) =>
   !createdBy ? '' : createdBy.startsWith('dex:') ? `dex · ${createdBy.slice(4)}` : createdBy
+
+/** Token counts the way a box says them: 850, 175k, 1.0M. */
+export const fmtTokens = (n: number) =>
+  n >= 1_000_000 ? `${(n / 1_000_000).toFixed(1)}M` : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n)
+
+/** Spend the way a box says it. */
+export const fmtCost = (n: number) => `$${n.toFixed(2)}`
 
 export function layout(g: Graph, group: Group, family = false): Board {
   const at = (i: number) => g.nodes[i]
@@ -237,21 +244,32 @@ export const GroupBoard = memo(function GroupBoard({ board, scale, activeTaskId,
           {board.nodes.map((n) => {
             const request = n.kind === 'request'
             const by = triggerOf(n.createdBy)
-            const meta = request
-              ? `request · ${n.done ?? 0} of ${n.tasks ?? 0} done`
-              : `${STATE_LABEL[n.state] ?? n.state}${n.attempt > 1 ? ` · attempt ${n.attempt}` : ''}${by ? ` · by ${by}` : ''}`
+            const stateText = `${STATE_LABEL[n.state] ?? n.state}${n.attempt > 1 ? ` · attempt ${n.attempt}` : ''}`
+            const made = createdOf(n.createdAt)
             return (
               <button
                 key={n.id}
-                className={`graph-node ${n.state}${request ? ' request' : ''}${n.id === activeTaskId ? ' open' : ''}`}
+                className={`graph-node card ${n.state}${request ? ' request' : ''}${n.id === activeTaskId ? ' open' : ''}`}
                 style={{ left: n.x, top: n.y, width: NODE_WIDTH, height: NODE_HEIGHT }}
                 title={n.title}
                 onClick={() => onOpen(n)}
               >
                 <b>{n.title}</b>
-                <small>{meta}</small>
-                <small>{n.threadTitle ?? 'no thread'}</small>
-                {createdOf(n.createdAt) && <small className="node-created">{createdOf(n.createdAt)}</small>}
+                {request ? (
+                  <>
+                    <small className="kv"><span className="k">kind</span><span className="v">request</span></small>
+                    <small className="kv"><span className="k">done</span><span className="v">{n.done ?? 0} of {n.tasks ?? 0}</span></small>
+                  </>
+                ) : (
+                  <>
+                    <small className="kv"><span className="k">state</span><span className="v">{stateText}</span></small>
+                    {by && <small className="kv"><span className="k">by</span><span className="v">{by}</span></small>}
+                    <small className="kv"><span className="k">thread</span><span className="v">{n.threadTitle ?? 'none'}</span></small>
+                    {made && <small className="kv"><span className="k">made</span><span className="v">{made}</span></small>}
+                    {n.contextTokens ? <small className="kv"><span className="k">ctx</span><span className="v">{fmtTokens(n.contextTokens)}</span></small> : null}
+                    {n.costUsd ? <small className="kv"><span className="k">cost</span><span className="v">{fmtCost(n.costUsd)}</span></small> : null}
+                  </>
+                )}
               </button>
             )
           })}

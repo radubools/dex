@@ -2076,6 +2076,13 @@ td.clipped:hover { color: var(--accent); }
   background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px 4px; }
 .zoom-controls.sticky { position: sticky; top: 6px; margin-left: auto; margin-right: 8px; }
 .zoom-pct { font-size: 11px; color: var(--muted); min-width: 4.5ch; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* The card: labelled rows, left-aligned — every value says what it is. */
+.graph-node.card { text-align: left; justify-content: flex-start; gap: 2px; padding: 8px 10px; }
+.graph-node.card > b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; line-height: 1.25; margin-bottom: 3px; }
+.graph-node .kv { display: flex; gap: 6px; font-size: 11px; line-height: 1.35; }
+.graph-node .kv > .k { color: var(--muted); min-width: 40px; flex: none; }
+.graph-node .kv > .v { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .task-graph-block { position: absolute; box-sizing: border-box; border: 1px dashed var(--line); border-radius: 10px; }
 .graph-node {
   position: absolute; display: flex; flex-direction: column; justify-content: center; gap: 1px;
