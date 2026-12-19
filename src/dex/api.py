@@ -103,10 +103,11 @@ async def _model_choices() -> list[dict[str, Any]]:
 
 
 def _planning_model(model: str) -> str | None:
-    """Planning, routing and design turns are single Claude calls: an
-    Antigravity, OpenCode or Codex model chosen for tasks leaves them on the
-    planner model (None)."""
-    return None if antigravity.is_agy(model) or opencode.is_oc(model) or codex.is_codex(model) else model
+    """Planning and routing are one-shot calls, and once.py runs them on
+    whichever harness the model lives on — the project's default model, Claude
+    or OpenCode alike. An Antigravity or Codex model has no one-shot harness:
+    those stay on the planner model (None)."""
+    return None if antigravity.is_agy(model) or codex.is_codex(model) else model
 
 #: How hard a task thinks before it acts. More effort buys better work on a
 #: hard problem and spends both wall-clock and tokens on an easy one — a
@@ -1632,7 +1633,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
         # thirty briefs to edit packages that had never existed.
         existing = sorted(_existing_slugs(config, project_slug))
         try:
-            model = _planning_model(await SettingsStore(db).model_for(project_slug, config.planner_model))
+            model = _planning_model(await SettingsStore(db).model_for(project_slug, config.model))
 
             async def attempt() -> Plan:
                 async with tasks.chat_limiter:
@@ -1923,7 +1924,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
             skills=sorted(skills.read_enabled(config.assets_dir / project).skills),
             declared=_declared(project),
             guide=projects.read_guide(project),
-            model=_planning_model(await SettingsStore(db).model_for(project, config.planner_model)), on_task=on_task,
+            model=_planning_model(await SettingsStore(db).model_for(project, config.model)), on_task=on_task,
         )
         if route is None or route.intent == "design" and not access.can(CAP_DESIGN):
             return None
@@ -2126,7 +2127,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
         project_slug = thread.project or config.default_project
         # Directories only — see the note in `chat_plan`.
         taken = _existing_slugs(config, project_slug)
-        model = _planning_model(await SettingsStore(db).model_for(project_slug, config.planner_model))
+        model = _planning_model(await SettingsStore(db).model_for(project_slug, config.model))
         guide = projects.read_guide(project_slug)
 
         first: Plan | None = None

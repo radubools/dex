@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock, query
+from .once import one_shot
 
 from .config import Config
 from .prompts import ROUTER_SYSTEM, router_prompt
@@ -114,11 +114,6 @@ async def route_message(
     """One tool-less call, like planning. If it fails the message stays where it is."""
     if config.fake_agent:
         return None
-    options = ClaudeAgentOptions(
-        system_prompt=ROUTER_SYSTEM, model=model or config.planner_model, tools=[],
-        output_format={"type": "json_schema", "schema": ROUTE_SCHEMA}, max_turns=1, permission_mode="dontAsk", setting_sources=[],
-        cwd=str(config.workspace),
-    )
     prompt = router_prompt(
         message,
         f"the activity of task {on_task.id} “{on_task.title}”, in the thread {here.title} ({here.id})"
@@ -128,16 +123,12 @@ async def route_message(
         [f"- {name}" + (f" (its thread: {(declared or {})[name]})" if name in (declared or {}) else "") for name in skills],
         guide,
     )
-    chunks: list[str] = []
-    structured: Any = None
+    # Tool-less on whichever harness the model lives on (once.py). A failure
+    # leaves the message where it is, as it always did.
     try:
-        async for event in query(prompt=prompt, options=options):
-            if isinstance(event, AssistantMessage):
-                chunks += [b.text for b in event.content if isinstance(b, TextBlock)]
-            elif isinstance(event, ResultMessage):
-                structured = event.structured_output
+        text, structured = await one_shot(model, ROUTER_SYSTEM, prompt, ROUTE_SCHEMA, config)
     except Exception:
         log.exception("routing failed")
         return None
-    reply = structured if isinstance(structured, dict) else "".join(chunks)
+    reply = structured if isinstance(structured, dict) else text
     return parse_route(reply, here, threads, tasks, declared)

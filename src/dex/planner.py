@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from claude_agent_sdk import AssistantMessage, ClaudeAgentOptions, ResultMessage, TextBlock, query
+from .once import one_shot
 
 from .config import Config
 from .models import slugify
@@ -127,33 +127,16 @@ async def plan_from_message(
     if config.fake_agent:
         return _offline_plan(message, existing)
 
-    options = ClaudeAgentOptions(
-        system_prompt=PLANNER_SYSTEM,
-        model=model or config.planner_model,
-        # No built-in tools at all (`--tools ""`). `allowed_tools=[]` would
-        # not do it: the SDK drops an empty list and the CLI keeps its defaults.
-        tools=[],
-        output_format={"type": "json_schema", "schema": PLAN_SCHEMA},
-        max_turns=1,
-        permission_mode="dontAsk",
-        setting_sources=[],
-        cwd=str(config.workspace),
-    )
-
-    chunks: list[str] = []
-    structured: Any = None
     prompt = planner_prompt(
         message, existing, project, guide, survey, project_files=project_files, skills=skills
     )
-    async for msg in query(prompt=prompt, options=options):
-        if isinstance(msg, AssistantMessage):
-            chunks.extend(b.text for b in msg.content if isinstance(b, TextBlock))
-        elif isinstance(msg, ResultMessage):
-            structured = msg.structured_output
+    # Tool-less on whichever harness the model lives on (once.py): the Claude
+    # SDK for Claude models, `opencode run` with a deny-all agent for oc:local.
+    text, structured = await one_shot(model, PLANNER_SYSTEM, prompt, PLAN_SCHEMA, config)
 
     if isinstance(structured, dict):
         return plan_from_payload(structured, existing)
-    return parse_plan("".join(chunks), existing)
+    return parse_plan(text, existing)
 
 
 def _offline_plan(message: str, existing: list[str]) -> Plan:
