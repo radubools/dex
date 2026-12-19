@@ -448,3 +448,24 @@ ALTER TABLE linear_issues ADD COLUMN IF NOT EXISTS project TEXT;
 ALTER TABLE linear_issues ADD COLUMN IF NOT EXISTS dex_link TEXT;
 -- The ids of the issue's comments a run of the idea has been shown (linear.linear_context).
 ALTER TABLE linear_issues ADD COLUMN IF NOT EXISTS seen_comments JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+
+-- Lineage: the dotted links between tasks that explored the same idea. Not
+-- dependencies — nobody waits on them; they say "this idea was explored
+-- before, by whom", so an idea's contributions stay attributable (ideation,
+-- todo, or a regular task). Added by the add_lineage tool during a run, or
+-- inferred over the history by scripts/backfill_lineage.py.
+CREATE TABLE IF NOT EXISTS lineage (
+    id           BIGSERIAL PRIMARY KEY,
+    project      TEXT NOT NULL DEFAULT '',
+    src_task     TEXT NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+    dst_task     TEXT NOT NULL REFERENCES tasks (id) ON DELETE CASCADE,
+    kind         TEXT NOT NULL DEFAULT 'explored',
+    note         TEXT NOT NULL DEFAULT '',
+    origin_kind  TEXT NOT NULL DEFAULT '',
+    declared_by  TEXT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (src_task, dst_task, kind)
+);
+CREATE INDEX IF NOT EXISTS lineage_src_idx ON lineage (src_task);
+CREATE INDEX IF NOT EXISTS lineage_dst_idx ON lineage (dst_task);

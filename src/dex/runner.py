@@ -788,6 +788,45 @@ class TaskRunner:
                 self.task.project or self.config.default_project, str(args.get("text") or ""))})
 
         @tool(
+            "add_lineage",
+            "Record that the idea this task carries was already explored by an earlier task, or "
+            "that this task's idea extends one. The link shows in the task graph and in the "
+            "subtasks view as a dotted line — it is not a dependency and nobody waits on it. Add "
+            "it whenever you find the high-level improvement you work on was explored before, "
+            "with one line naming the shared idea. The earlier task is the attribution: its kind "
+            "(ideation, todo, or a regular task) says who contributed the idea.",
+            {"type": "object", "properties": {
+                "task": {"type": "string", "description": "The earlier task: its id, or its slug."},
+                "note": {"type": "string", "description": "One line: the idea the two tasks share."},
+            }, "required": ["task", "note"]},
+        )
+        async def add_lineage(args: dict[str, Any]) -> dict[str, Any]:
+            target = str(args.get("task") or "").strip()
+            note = " ".join(str(args.get("note") or "").split())[:200]
+            if not target or not note:
+                return reply("Refused. Name the earlier task (id or slug) and one line for the shared idea.")
+            if target == self.task.id:
+                return reply("Refused. A task does not link to itself.")
+            project = self.task.project or self.config.default_project
+            rows = await graph.store.db.pool.fetch(
+                """SELECT id, scope FROM tasks
+                    WHERE id = $1 OR (slug = $2 AND project = $3) LIMIT 2""",
+                target, target, project)
+            if not rows:
+                return reply(f"Refused. No task named {target!r} here — its id, or a slug of this project.")
+            if len(rows) > 1:
+                return reply(f"Refused. {target!r} names more than one task; give the id.")
+            src = rows[0]
+            origin = {"ideation": "ideation", "todos": "todo"}.get(str(src["scope"] or ""), "task")
+            await graph.store.db.pool.execute(
+                """INSERT INTO lineage (project, src_task, dst_task, kind, note, origin_kind, declared_by)
+                   VALUES ($1, $2, $3, 'explored', $4, $5, $6)
+                   ON CONFLICT (src_task, dst_task, kind) DO UPDATE SET note = EXCLUDED.note""",
+                project, src["id"], self.task.id, note, origin, self.task.id)
+            self.emit("text", text=f"Lineage noted: {src['id']} ({origin}) explored this before — {note}")
+            return reply({"linked": src["id"], "origin": origin, "note": note})
+
+        @tool(
             "query_database",
             "Run one read-only SQL query on dex's Postgres database, to find outliers and interesting "
             "groups in this project's `tasks` (`slug`, `title`, `state`, `scope`, `project`, `cost_usd`, "
@@ -929,12 +968,12 @@ class TaskRunner:
         if self.task.is_todos:
             return [add_todos]
         if self.task.is_ideation:
-            return [add_todos, log_idea, query_database]
+            return [add_todos, log_idea, query_database, add_lineage]
         if self.task.is_power and not self.task.todo:
             # It looks things up; it starts nothing, or it could have content made.
             return [project_threads, find_tasks, task_status]
         return [project_threads, find_tasks, start_task, start_power_task, continue_task, task_status, wait_for_tasks,
-                *([start_discovery] if conversation else [])]
+                add_lineage, *([start_discovery] if conversation else [])]
 
     async def _escalate(
         self, approval_id: str, tool_name: str, input_data: dict[str, Any], title: str | None

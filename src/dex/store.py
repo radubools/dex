@@ -1087,6 +1087,13 @@ class DepStore:
             a, b = root_of.get(e["task_id"]), root_of.get(e["depends_on"])
             if a and b and a != b:
                 edges[(a, b)] = e["kind"]
+        lineage_rows = await self.db.pool.fetch(
+            "SELECT src_task, dst_task, note, origin_kind FROM lineage")
+        lineage_edges: dict[tuple[str, str], dict[str, str]] = {}
+        for lr in lineage_rows:
+            a, b = root_of.get(lr["src_task"]), root_of.get(lr["dst_task"])
+            if a and b and a != b:
+                lineage_edges[(a, b)] = {"note": lr["note"], "origin": lr["origin_kind"]}
         active = {"queued", "running", "awaiting_input", "paused", "blocked"}
         now = time.time()
         windowed = since is not None
@@ -1095,8 +1102,8 @@ class DepStore:
             keep = {root_of[r["id"]] for r in rows if since <= (r["created_at"] or 0) < end}
         else:
             keep = {k for k, r in latest.items() if r["state"] in active}
-            linked = {k for pair in edges for k in pair}
-            for a, b in edges:
+            linked = {k for pair in list(edges) + list(lineage_edges) for k in pair}
+            for a, b in list(edges) + list(lineage_edges):
                 if a in keep or b in keep:
                     keep |= {a, b}
             keep |= {k for k in linked if (latest[k]["finished_at"] or 0) > now - recent_s}
@@ -1133,8 +1140,12 @@ class DepStore:
         nodes.sort(key=lambda n: n["createdAt"] or 0)
         return {
             "nodes": nodes,
-            "edges": planned + [{"from": ids[a], "to": ids[b], "kind": kind}
-                                for (a, b), kind in edges.items() if a in ids and b in ids],
+            "edges": planned
+                     + [{"from": ids[a], "to": ids[b], "kind": kind}
+                        for (a, b), kind in edges.items() if a in ids and b in ids]
+                     + [{"from": ids[a], "to": ids[b], "kind": "lineage",
+                         "note": meta["note"], "origin": meta["origin"]}
+                        for (a, b), meta in lineage_edges.items() if a in ids and b in ids],
         }
 
     async def family(self, task_id: str, cap: int = 400) -> dict[str, Any]:
@@ -1150,7 +1161,8 @@ class DepStore:
         rows = await self.db.pool.fetch(
             f"""WITH RECURSIVE links AS (
                     SELECT parent_id AS a, id AS b FROM tasks WHERE parent_id IS NOT NULL
-                    UNION ALL SELECT task_id, depends_on FROM task_deps WHERE kind = 'started'),
+                    UNION ALL SELECT task_id, depends_on FROM task_deps WHERE kind = 'started'
+                    UNION ALL SELECT src_task, dst_task FROM lineage),
                 both_ways AS (SELECT a, b FROM links UNION ALL SELECT b, a FROM links),
                 kin AS (SELECT $1::text AS id UNION SELECT w.b FROM both_ways w JOIN kin k ON w.a = k.id)
                 SELECT {TASK_COLUMNS},
@@ -1166,6 +1178,11 @@ class DepStore:
             "SELECT task_id, depends_on FROM task_deps WHERE kind = 'started' AND task_id = ANY($1::text[])", list(ids))
         edges = [{"from": r["parent_id"], "to": r["id"], "kind": "attempt"} for r in rows if r["parent_id"] in ids]
         edges += [{"from": d["task_id"], "to": d["depends_on"], "kind": "started"} for d in deps if d["depends_on"] in ids]
+        lin = await self.db.pool.fetch(
+            "SELECT src_task, dst_task, note FROM lineage "
+            "WHERE src_task = ANY($1::text[]) OR dst_task = ANY($1::text[])", list(ids))
+        edges += [{"from": r["src_task"], "to": r["dst_task"], "kind": "lineage", "note": r["note"]}
+                  for r in lin if r["src_task"] in ids and r["dst_task"] in ids]
         nodes = [{
             "kind": "task",
             "id": r["id"], "chain": r["id"], "slug": r["slug"], "package": r["output_slug"] or r["slug"],

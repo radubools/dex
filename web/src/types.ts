@@ -658,5 +658,5 @@ export type TaskGraphNode = {
 export type TaskGraph = {
   project: string
   nodes: TaskGraphNode[]
-  edges: { from: string; to: string; kind: 'started' | 'continued' | 'waited' | 'planned' | 'attempt' }[]
+  edges: { from: string; to: string; kind: 'started' | 'continued' | 'waited' | 'planned' | 'attempt' | 'lineage'; note?: string; origin?: string }[]
 }

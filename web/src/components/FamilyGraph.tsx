@@ -64,7 +64,7 @@ const LABEL_HEIGHT = 16
 
 type Point = { x: number; y: number }
 type Frame = Point & { key: string; width: number; height: number }
-type Arrow = { key: string; path: string; dashed: boolean; label: string | null; at: Point }
+type Arrow = { key: string; path: string; dashed: boolean; dotted?: boolean; label: string | null; at: Point }
 /** A group laid out: where each node and arrow goes, in unscaled pixels. */
 type Board = { key: string; alone: boolean; width: number; height: number; nodes: (TaskGraphNode & Point)[]; arrows: Arrow[]; frames: Frame[] }
 
@@ -151,7 +151,10 @@ export function layout(g: Graph, group: Group, family = false): Board {
       key: `${e.from}-${e.to}`,
       path: curve(points),
       dashed: e.kind === 'continued' || e.kind === 'attempt',
-      label: labelOf(e.kind, family),
+      dotted: e.kind === 'lineage',
+      label: e.kind === 'lineage'
+        ? ((e.note ? `${e.note} · ${e.origin || 'lineage'}` : `lineage${e.origin ? ` · ${e.origin}` : ''}`).slice(0, 64))
+        : labelOf(e.kind, family),
       at: { x, y },
     }
   })
@@ -183,7 +186,8 @@ export const GroupBoard = memo(function GroupBoard({ board, scale, activeTaskId,
               </marker>
             </defs>
             {board.arrows.map((a) => (
-              <path key={a.key} d={a.path} markerEnd="url(#task-graph-head)" strokeDasharray={a.dashed ? '4 3' : undefined} />
+              <path key={a.key} d={a.path} markerEnd="url(#task-graph-head)"
+                    strokeDasharray={a.dotted ? '2 3' : a.dashed ? '4 3' : undefined} />
             ))}
           </svg>
           {board.frames.map((f) => (
