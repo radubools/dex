@@ -1092,6 +1092,11 @@ def app_for(router: Router, power_every: float = 5.0):
         Route("/router/prices", prices, methods=["GET"]),
         Route("/proxy/status", proxy_status, methods=["GET"]),
         Route("/proxy/release", unload, methods=["POST"]),
+        # The runner reads a running task's own token counts from the router
+        # while it runs (DEX-485); the metrics port serves the page, the main
+        # port must serve the poll — otherwise the catch-all forwards it
+        # upstream and the runner reads a 404, and gives up.
+        Route("/api/tasks", tasks, methods=["GET"]),
         Route("/{path:path}", forward, methods=["GET", "POST", "PUT", "DELETE", "PATCH"]),
     ], lifespan=lifespan)
     ui_port = router.ui_port
