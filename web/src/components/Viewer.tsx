@@ -2,8 +2,8 @@ import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type
 import { useFileFilter } from './FileFilter'
 import hljs from 'highlight.js/lib/common'
 import 'highlight.js/styles/github-dark.css'
-import { assetPageUrl, assetTableUrl, assetUrl, decideTodo, getTask, readAsset } from '../api'
-import type { AssetResponse, SourceAnchor, Task } from '../types'
+import { assetPageUrl, assetTableUrl, assetUrl, decideTodo, getTask, getTaskLineage, readAsset } from '../api'
+import type { AssetResponse, LineageEntry, LineageResponse, SourceAnchor, Task } from '../types'
 import { resolveWidget, resolveWidgets, type WidgetInfo } from '../api'
 import { AnimationPlayer } from './AnimationPlayer'
 import { VideoPlayer } from './VideoPlayer'
@@ -73,7 +73,7 @@ export function Viewer({
   const taskId = target.kind === 'package' && activity ? target.taskId : undefined
   // Files first, every time a different package opens: the Library is browsed
   // for what things look like, and the conversation is the second question.
-  const [tab, setTab] = useState<'files' | 'activity'>('files')
+  const [tab, setTab] = useState<'files' | 'activity' | 'lineage'>('files')
   const opened = target.kind === 'package' ? target.path : null
   useEffect(() => setTab('files'), [opened])
   const showActivity = Boolean(taskId) && tab === 'activity'
@@ -91,10 +91,15 @@ export function Viewer({
           <button className={tab === 'activity' ? 'on' : ''} onClick={() => setTab('activity')}>
             Activity
           </button>
+          <button className={tab === 'lineage' ? 'on' : ''} onClick={() => setTab('lineage')}>
+            Lineage
+          </button>
         </nav>
       )}
       {showActivity ? (
         <div className="viewer-activity">{activity!(taskId!)}</div>
+      ) : tab === 'lineage' && taskId ? (
+        <LineageView taskId={taskId} />
       ) : (
       <div className="viewer-body">
         {proposedBy && <TodoDecision taskId={proposedBy} />}
@@ -138,6 +143,51 @@ const ASSET_GROUPS: { label: string; icon: string; test: (name: string) => boole
   { label: 'Documents', icon: '📘', test: (n) => /\.(md|markdown|txt|rst)$/i.test(n) },
   { label: 'Other', icon: '📄', test: () => true },
 ]
+
+/**
+ * The idea's lineage, gathered for reading: what explored this idea before
+ * (incoming — the badge says who contributed it: ideation, todo, task) and
+ * what continues it after (outgoing). The same links the task graph draws
+ * dotted; here they are read with their notes.
+ */
+function LineageView({ taskId }: { taskId: string }) {
+  const [data, setData] = useState<LineageResponse | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    let live = true
+    setData(null)
+    setError(null)
+    getTaskLineage(taskId)
+      .then((d) => live && setData(d))
+      .catch((e: Error) => live && setError(e.message))
+    return () => { live = false }
+  }, [taskId])
+  if (error) return <div className="viewer-body"><p className="error-note">{error}</p></div>
+  if (!data) return <div className="viewer-body"><p className="muted">Loading…</p></div>
+  const section = (title: string, entries: LineageEntry[]) => (
+    <div className="lineage-section">
+      <h4>{title}{entries.length ? ` · ${entries.length}` : ''}</h4>
+      {entries.map((e) => (
+        <div key={`${e.taskId}-${e.kind}`} className="lineage-entry">
+          <b>{e.title}</b>
+          <span className={`lineage-kind ${e.origin || 'task'}`}>{e.origin || 'task'}</span>
+          <span className="muted small"> · {e.state} · {e.createdAt ? new Date(e.createdAt).toLocaleDateString() : ''}</span>
+          {e.note && <div className="lineage-note">{e.note}</div>}
+        </div>
+      ))}
+    </div>
+  )
+  return (
+    <div className="viewer-body lineage-view">
+      {section('Explored before', data.incoming)}
+      {section('Continued by', data.outgoing)}
+      {!data.incoming.length && !data.outgoing.length && (
+        <p className="muted">No lineage yet — a task adds it when it finds this idea explored
+        before (add_lineage), and the backfill links the history.</p>
+      )}
+    </div>
+  )
+}
 
 /** Approve or reject a proposed todo beside its spec, where it is read. */
 function TodoDecision({ taskId }: { taskId: string }) {

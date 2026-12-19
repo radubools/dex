@@ -1371,6 +1371,41 @@ def create_app(config: Config = CONFIG) -> FastAPI:
             raise HTTPException(404, "no such task")
         return {"task": tasks.merge_live(task).to_json(config.assets_dir)}
 
+    @app.get("/api/tasks/{task_id}/lineage", dependencies=task_guard)
+    async def task_lineage(task_id: str) -> dict[str, Any]:
+        """The idea's lineage, both ways: what explored it before (incoming —
+        the attribution of the task that contributed the idea travels with it)
+        and what continues it after (outgoing). The links the task graph draws
+        dotted, gathered here for reading."""
+        if not await tasks.tasks.get(task_id):
+            raise HTTPException(404, "no such task")
+        rows = await tasks.graph.store.db.pool.fetch(
+            """SELECT l.src_task, l.dst_task, l.kind, l.note, l.origin_kind, l.declared_by,
+                      l.created_at,
+                      s.title AS src_title, s.state AS src_state,
+                      d.title AS dst_title, d.state AS dst_state
+               FROM lineage l
+               JOIN tasks s ON s.id = l.src_task
+               JOIN tasks d ON d.id = l.dst_task
+               WHERE l.src_task = $1 OR l.dst_task = $1
+               ORDER BY l.created_at DESC""",
+            task_id)
+        incoming: list[dict[str, Any]] = []
+        outgoing: list[dict[str, Any]] = []
+        for r in rows:
+            entry = {
+                "kind": r["kind"], "note": r["note"], "origin": r["origin_kind"],
+                "declaredBy": r["declared_by"],
+                "createdAt": r["created_at"].isoformat() if r["created_at"] else None,
+            }
+            if r["dst_task"] == task_id:
+                incoming.append({**entry, "taskId": r["src_task"],
+                                 "title": r["src_title"], "state": r["src_state"]})
+            else:
+                outgoing.append({**entry, "taskId": r["dst_task"],
+                                 "title": r["dst_title"], "state": r["dst_state"]})
+        return {"taskId": task_id, "incoming": incoming, "outgoing": outgoing}
+
     @app.get("/api/tasks/{task_id}/family", dependencies=task_guard)
     async def task_family(task_id: str) -> dict[str, Any]:
         """The graph of every task joined to this one: what started it, what it started, every attempt."""

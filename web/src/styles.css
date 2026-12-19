@@ -2215,3 +2215,16 @@ td.clipped:hover { color: var(--accent); }
 .file-filter-clear {
   background: none; border: none; padding: 0; color: var(--accent); font-size: inherit; cursor: pointer;
 }
+
+/* ---- The Lineage tab (Viewer): the idea's dotted links, gathered ---- */
+.lineage-view { display: flex; flex-direction: column; gap: 16px; }
+.lineage-section h4 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase;
+  letter-spacing: 0.05em; color: var(--muted); }
+.lineage-entry { padding: 8px 10px; border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 8px; margin-bottom: 6px; }
+.lineage-entry b { font-size: 13px; }
+.lineage-kind { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 8px;
+  font-size: 11px; border: 1px solid rgba(255, 255, 255, 0.16); color: var(--muted); }
+.lineage-kind.ideation { border-color: #7aa2f7; color: #7aa2f7; }
+.lineage-kind.todo { border-color: #9ece6a; color: #9ece6a; }
+.lineage-note { margin-top: 4px; font-size: 12px; color: var(--muted); font-style: italic; }

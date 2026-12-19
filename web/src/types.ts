@@ -660,3 +660,20 @@ export type TaskGraph = {
   nodes: TaskGraphNode[]
   edges: { from: string; to: string; kind: 'started' | 'continued' | 'waited' | 'planned' | 'attempt' | 'lineage'; note?: string; origin?: string }[]
 }
+
+/** Lineage: the dotted links between tasks that explored the same idea. */
+export interface LineageEntry {
+  taskId: string
+  title: string
+  state: string
+  kind: string
+  note: string
+  origin: string
+  declaredBy: string | null
+  createdAt: string | null
+}
+export interface LineageResponse {
+  taskId: string
+  incoming: LineageEntry[]
+  outgoing: LineageEntry[]
+}

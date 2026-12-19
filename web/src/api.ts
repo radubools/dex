@@ -3,7 +3,7 @@ import type {
   AnimationInfo, FeedResponse, GuideResponse, Project, ProjectsResponse, Settings,
   SettingsResponse, Task, TaskMessage, Thread, ThreadSummary, DesignReply,
   PackageEntry, TagCount, UploadBatch, SkillsResponse, SkillVersion, TaskGraph,
-  Routed,
+  Routed, LineageResponse,
 } from './types'
 
 /**
@@ -706,3 +706,7 @@ export const resolveWidget = (path: string) =>
 /** Which of `paths` a widget opens: {path: widget}, only those that have one. */
 export const resolveWidgets = (paths: string[]) =>
   post<{ widgets: Record<string, WidgetInfo> }>('/api/widgets/resolve', { paths })
+
+/** The idea's lineage: what explored it before, what continues it (dotted links). */
+export const getTaskLineage = (taskId: string) =>
+  request<LineageResponse>(`/api/tasks/${encodeURIComponent(taskId)}/lineage`)
