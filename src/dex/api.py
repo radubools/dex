@@ -1428,7 +1428,10 @@ def create_app(config: Config = CONFIG) -> FastAPI:
             return {"nodes": [], "edges": []}
         nodes = await pool.fetch(
             """SELECT t.id, t.slug, t.title, t.state, t.activity, t.attempt,
-                      t.thread_id, t.cost_usd, t.created_at, t.finished_at, t.output_slug,
+                      t.thread_id, t.cost_usd,
+                      extract(epoch from t.created_at)::float8 AS created_at,
+                      extract(epoch from t.finished_at)::float8 AS finished_at,
+                      t.output_slug,
                       (SELECT th.title FROM threads th WHERE th.id = t.thread_id) AS thread_title
                FROM tasks t WHERE t.id = ANY($1::text[])""",
             ids)
@@ -1460,7 +1463,10 @@ def create_app(config: Config = CONFIG) -> FastAPI:
         ids = sorted({task_id} | {r["src_task"] for r in rows} | {r["dst_task"] for r in rows})
         nodes = await pool.fetch(
             """SELECT t.id, t.slug, t.title, t.state, t.activity, t.attempt,
-                      t.thread_id, t.cost_usd, t.created_at, t.finished_at, t.output_slug,
+                      t.thread_id, t.cost_usd,
+                      extract(epoch from t.created_at)::float8 AS created_at,
+                      extract(epoch from t.finished_at)::float8 AS finished_at,
+                      t.output_slug,
                       (SELECT th.title FROM threads th WHERE th.id = t.thread_id) AS thread_title
                FROM tasks t WHERE t.id = ANY($1::text[])""",
             ids)

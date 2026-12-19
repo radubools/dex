@@ -2080,6 +2080,7 @@ td.clipped:hover { color: var(--accent); }
 .subtree-controls button:disabled { opacity: 0.45; cursor: default; }
 .family-graph .task-graph-group.alone > p { display: none; }
 .graph-node small { font-size: 11px; opacity: 0.8; }
+.graph-node small.node-created { font-size: 10px; opacity: 0.72; }
 .graph-node:hover { filter: brightness(1.25); }
 .graph-node.open { outline: 3px solid #fbbf24; outline-offset: -1px; }
 .graph-node.running { background: #1e3a5f; border-color: #7dd3fc; color: #e5f2ff; }

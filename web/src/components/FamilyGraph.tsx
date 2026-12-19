@@ -54,7 +54,7 @@ export function groups(g: Graph): Group[] {
 const GRID_ROWS = 10
 
 const NODE_WIDTH = 230
-const NODE_HEIGHT = 66
+const NODE_HEIGHT = 82
 const ROW_GAP = 14
 const COLUMN_GAP = 14
 const MIN_SCALE = 0.6
@@ -87,6 +87,11 @@ const labelOf = (kind: Graph['edges'][number]['kind'], family: boolean) =>
     : kind === 'attempt' ? 'next attempt'
     : family && kind === 'started' ? 'started'
     : 'waits on'
+
+/** When a box was made, its last line: the day it was created. Shared with
+ * the knowledge graph, which draws the same kind of box. */
+export const createdOf = (createdAt: number | null | undefined) =>
+  createdAt ? new Date(createdAt * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : ''
 
 export function layout(g: Graph, group: Group, family = false): Board {
   const at = (i: number) => g.nodes[i]
@@ -220,6 +225,7 @@ export const GroupBoard = memo(function GroupBoard({ board, scale, activeTaskId,
                 <b>{n.title}</b>
                 <small>{meta}</small>
                 <small>{n.threadTitle ?? 'no thread'}</small>
+                {createdOf(n.createdAt) && <small className="node-created">{createdOf(n.createdAt)}</small>}
               </button>
             )
           })}
