@@ -59,8 +59,9 @@ const ROW_GAP = 14
 const COLUMN_GAP = 14
 const MIN_SCALE = 0.6
 const BLOCK_PADDING = 10
-const LABEL_WIDTH = 78
-const LABEL_HEIGHT = 16
+const LABEL_HEIGHT = 30
+/** The label pill's width estimate, per its CSS: two lines of at most thirty characters. */
+const labelWidth = (label: string) => Math.min(label.length, 30) * 6.5 + 16
 
 type Point = { x: number; y: number }
 type Frame = Point & { key: string; width: number; height: number }
@@ -97,7 +98,6 @@ export function layout(g: Graph, group: Group, family = false): Board {
   }
   // Left to right: an edge runs from the task that waits (left) to the ones it waits on (right).
   const d = new dagre.graphlib.Graph()
-  d.setGraph({ rankdir: 'LR', nodesep: ROW_GAP, ranksep: 44, edgesep: 8, marginx: 2, marginy: 2 })
   d.setDefaultEdgeLabel(() => ({}))
   const index = new Map(g.nodes.map((n, i) => [n.id, i]))
   // Newest first, so dagre lays the latest asks out first (at the top of their column).
@@ -127,7 +127,17 @@ export function layout(g: Graph, group: Group, family = false): Board {
     d.setEdge(from, `block:${from}`, {})
   }
   const free = edges.filter((e) => !inBlock.has(e.to))
-  for (const e of free) d.setEdge(e.from, e.to, { width: LABEL_WIDTH, height: LABEL_HEIGHT, labelpos: 'c' })
+  // The layout rule: the gap between two columns fits the widest label that
+  // crosses it — the arrow text lives in that gap, and boxes close enough to
+  // touch it bury it. The estimate is the pill's own: two lines of thirty
+  // characters, per its CSS.
+  const labelFor = (e: Graph['edges'][number]) =>
+    e.kind === 'lineage'
+      ? ((e.note ? `${e.note} · ${e.origin || 'lineage'}` : `lineage${e.origin ? ` · ${e.origin}` : ''}`).slice(0, 64))
+      : labelOf(e.kind, family)
+  const ranksep = Math.max(44, ...free.map((e) => labelWidth(labelFor(e))))
+  d.setGraph({ rankdir: 'LR', nodesep: ROW_GAP, ranksep, edgesep: 8, marginx: 2, marginy: 2 })
+  for (const e of free) d.setEdge(e.from, e.to, { width: labelWidth(labelFor(e)), height: LABEL_HEIGHT, labelpos: 'c' })
   dagre.layout(d)
   const spots = new Map<string, Point>()
   const frames = [...blocks].map(([from, leaves]) => {
@@ -152,9 +162,7 @@ export function layout(g: Graph, group: Group, family = false): Board {
       path: curve(points),
       dashed: e.kind === 'continued' || e.kind === 'attempt',
       dotted: e.kind === 'lineage',
-      label: e.kind === 'lineage'
-        ? ((e.note ? `${e.note} · ${e.origin || 'lineage'}` : `lineage${e.origin ? ` · ${e.origin}` : ''}`).slice(0, 64))
-        : labelOf(e.kind, family),
+      label: labelFor(e),
       at: { x, y },
     }
   })
