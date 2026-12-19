@@ -1432,7 +1432,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
                       t.thread_id, t.cost_usd,
                       extract(epoch from t.created_at)::float8 AS created_at,
                       extract(epoch from t.finished_at)::float8 AS finished_at,
-                      t.output_slug, t.created_by,
+                      t.output_slug, t.created_by, t.context_tokens,
                       (SELECT th.title FROM threads th WHERE th.id = t.thread_id) AS thread_title
                FROM tasks t WHERE t.id = ANY($1::text[])""",
             ids)
@@ -1445,7 +1445,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
                 "attempt": r["attempt"], "threadId": r["thread_id"],
                 "threadTitle": r["thread_title"], "costUsd": r["cost_usd"],
                 "createdAt": r["created_at"], "finishedAt": r["finished_at"],
-                "createdBy": r["created_by"],
+                "createdBy": r["created_by"], "contextTokens": r["context_tokens"],
             } for r in nodes],
             "edges": [{"from": r["src_task"], "to": r["dst_task"], "kind": "lineage",
                        "note": r["note"], "origin": r["origin_kind"]} for r in rows],
@@ -1468,7 +1468,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
                       t.thread_id, t.cost_usd,
                       extract(epoch from t.created_at)::float8 AS created_at,
                       extract(epoch from t.finished_at)::float8 AS finished_at,
-                      t.output_slug, t.created_by,
+                      t.output_slug, t.created_by, t.context_tokens,
                       (SELECT th.title FROM threads th WHERE th.id = t.thread_id) AS thread_title
                FROM tasks t WHERE t.id = ANY($1::text[])""",
             ids)
@@ -1482,7 +1482,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
                 "attempt": r["attempt"], "threadId": r["thread_id"],
                 "threadTitle": r["thread_title"], "costUsd": r["cost_usd"],
                 "createdAt": r["created_at"], "finishedAt": r["finished_at"],
-                "createdBy": r["created_by"],
+                "createdBy": r["created_by"], "contextTokens": r["context_tokens"],
             } for r in nodes],
             "edges": [{"from": r["src_task"], "to": r["dst_task"], "kind": "lineage",
                        "note": r["note"], "origin": r["origin_kind"]} for r in rows],

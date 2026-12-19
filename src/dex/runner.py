@@ -1637,9 +1637,34 @@ class TaskRunner:
                     "prefillMs": round(float(stats.get("prefill_ms") or 0), 1),
                     "decodeMs": round(float(stats.get("decode_ms") or 0), 1),
                 }
+                cost = float(stats.get("cost_total") or 0)
                 if data != self._proxy_last:
                     self._proxy_last = data
                     self.emit("proxy_stats", **data)
+                    self._persist_proxy_stats(data, cost)
+
+    def _persist_proxy_stats(self, data: dict[str, int], cost: float) -> None:
+        """The router's counts are the truth for local models: the task's row
+        says what its own requests cost and read, and the boxes read it."""
+        ctx = int(data.get("contextTokens") or 0)
+        if ctx > 0 and ctx != self.task.context_tokens:
+            self.task.context_tokens = ctx
+            asyncio.create_task(self._store_context(ctx))
+        counts = {
+            "input_tokens": max(0, int(data.get("inTokens") or 0) - int(data.get("cachedTokens") or 0)),
+            "cache_read_tokens": int(data.get("cachedTokens") or 0),
+            "cache_write_tokens": 0,
+            "output_tokens": int(data.get("outTokens") or 0),
+            "thinking_tokens": int(data.get("reasoningTokens") or 0),
+        }
+        if any(counts.values()):
+            self.task.tokens = counts
+            asyncio.create_task(self._store_tokens(counts))
+        if cost > 0 and cost != self.task.cost_usd:
+            self.task.cost_usd = cost
+            self.task.cost_is_estimate = False
+            asyncio.create_task(self._store_cost(cost, estimate=False))
+            self.emit("cost", costUsd=cost, estimate=False)
 
     def _stop_proxy_stats(self) -> None:
         poll = self._proxy_stats
@@ -1662,6 +1687,12 @@ class TaskRunner:
         estimate, not the tool and text events in the same message.
         """
         if not usage:
+            return
+        if opencode.is_local(self.task.model):
+            # The router counts local models' requests itself, per request and
+            # per task; the agent's reports of them add up wrong (a task showed
+            # a fifteen-million-token context). The router's counts land through
+            # _persist_proxy_stats instead.
             return
         try:
             as_dict = usage if isinstance(usage, dict) else getattr(usage, "__dict__", None)
@@ -2705,8 +2736,10 @@ class TaskRunner:
             return
 
         if isinstance(message, ResultMessage):
-            # The agent's own total supersedes the running estimate.
-            if message.total_cost_usd is not None:
+            # The agent's own total supersedes the running estimate — except
+            # for local models, whose cost and tokens the router counts from
+            # the requests themselves.
+            if message.total_cost_usd is not None and not opencode.is_local(self.task.model):
                 self._settle_usage(message.total_cost_usd)
                 self.task.cost_usd = message.total_cost_usd
                 self.task.cost_is_estimate = False
@@ -2717,7 +2750,8 @@ class TaskRunner:
             # Tokens come from the result rather than the streamed messages:
             # only this payload carries `output_tokens_details`, which is the
             # one place thinking is reported apart from the output it is part of.
-            counts = pricing.tokens(getattr(message, "usage", None))
+            counts = ({} if opencode.is_local(self.task.model)
+                      else pricing.tokens(getattr(message, "usage", None)))
             if any(counts.values()):
                 self.task.tokens = counts
                 asyncio.create_task(self._store_tokens(counts))

@@ -1139,7 +1139,7 @@ class DepStore:
                 "title": r["title"], "state": r["state"], "activity": r["activity"],
                 "attempt": r["attempt"], "threadId": r["thread_id"], "threadTitle": r["thread_title"],
                 "costUsd": r["cost_usd"], "createdAt": r["created_at"], "finishedAt": r["finished_at"],
-                "createdBy": r["created_by"],
+                "createdBy": r["created_by"], "contextTokens": r["context_tokens"],
             })
         ids = {n["chain"]: n["id"] for n in nodes}
         planned = [{"from": req["id"], "to": ids[k], "kind": "planned"}
@@ -1191,7 +1191,7 @@ class DepStore:
             "title": r["title"], "state": r["state"], "activity": r["activity"],
             "attempt": r["attempt"], "threadId": r["thread_id"], "threadTitle": r["thread_title"],
             "costUsd": r["cost_usd"], "createdAt": r["created_at"], "finishedAt": r["finished_at"],
-                "createdBy": r["created_by"],
+                "createdBy": r["created_by"], "contextTokens": r["context_tokens"],
         } for r in sorted(rows, key=lambda r: r["created_at"] or 0)]
         return {"nodes": nodes, "edges": edges}
 
