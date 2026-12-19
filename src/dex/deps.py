@@ -37,6 +37,8 @@ MAX_DEPS = 50
 #: The project thread power tasks run in, made the first time one is asked for.
 POWER_THREAD = "Power"
 POWER_SKILL = "power"
+#: The skill an ideation run works under: the project's data, not its code.
+IDEATION_SKILL = "ideation"
 #: Where game chats live: a conversation with players, never tied to a skill.
 CHATS_THREAD = "Chats"
 #: How deep the graph may go: a task this many levels below a waiter may not start more.
@@ -226,6 +228,9 @@ class Dependencies:
         """Start a new task in its skill's thread, or one named; the waiter depends on it."""
         if not (brief or "").strip():
             raise Refused("the brief is empty")
+        if skill == POWER_SKILL and waiter.is_ideation:
+            raise Refused("power work from an ideation run waits for the operator: "
+                          "propose it with start_power_task — it becomes a power todo")
         project = waiter.project or self.m.config.default_project
         await self._check(waiter)
         named = await self.resolve_thread(project, thread) if thread else None
@@ -251,12 +256,23 @@ class Dependencies:
         return child
 
     async def spawn_power(self, waiter: Task, *, title: str, brief: str) -> Task:
-        """Start a power task in the project's Power thread; the waiter depends on it."""
+        """Start a power task in the project's Power thread; the waiter depends on it.
+
+        An ideation run does not get one that runs: a code change it proposes is
+        a power todo, waiting for the operator — there is a lag until the
+        approval, and the run carries on instead of standing over it.
+        """
         if not (brief or "").strip():
             raise Refused("the brief is empty")
         if waiter.is_power and not waiter.todo:
             raise Refused("a power task does its own code changes: it starts no tasks")
         project = waiter.project or self.m.config.default_project
+        if waiter.is_ideation:
+            item = {"title": title, "spec": brief,
+                    "tldr": " ".join(brief.strip().splitlines()[0].split())[:200],
+                    "code_lines": 0, "asset_lines": 0, "severity": "incremental"}
+            made = await self.m.todos.add(waiter, [item])
+            return made[0]
         await self._check(waiter)
         th = await self.skill_thread(project, POWER_SKILL)
         child = await self.m.submit(brief, title=title, slug=f"power-{title}"[:60], thread_id=th["id"],

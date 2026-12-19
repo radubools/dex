@@ -1,0 +1,8 @@
+{
+  "name": "ideation",
+  "description": "The project's data, explored: ideation runs scout and manipulate the data stores and local services directly, run the data skills as subtasks, and propose source-code changes to the operator's todo list — they change no code themselves.",
+  "version": "1dea01",
+  "updated": 1797720294.872949,
+  "requires": [],
+  "thread": "Ideation"
+}

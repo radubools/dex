@@ -875,7 +875,8 @@ class TaskRunner:
             "no content: no packages, stories, models or sounds. Use it only when the work needs "
             "such a change, and say exactly what must change, where if you know, why, and how to "
             "tell it works. Every task spends the operator's usage. This task then depends on it, "
-            "as with start_task.",
+            "as with start_task. An ideation run gets a power todo instead: it waits for the "
+            "operator's approval — carry on, and never wait for it.",
             {"type": "object", "properties": {
                 "title": {"type": "string", "description": "A short title for the change."},
                 "brief": {"type": "string", "description": "The full brief, as the task will read it."},
@@ -887,6 +888,11 @@ class TaskRunner:
                                                 brief=str(args.get("brief") or ""))
             except Refused as exc:
                 return reply(f"Refused. {exc}")
+            if child.state == TaskState.TODO:
+                self.emit("text", text=f"Proposed the power task “{child.title}” ({child.slug}); it waits "
+                                       "for the operator's approval. Carry on — do not wait for it.")
+                return reply({"proposed": child.title,
+                              "note": "A power todo: it waits for approval. Carry on; do not wait for it."})
             self.emit("text", text=f"Started the power task “{child.title}” ({child.slug}); this task now depends on it.")
             return reply({"started": graph.describe(await graph.store.status(child.id))})
 
@@ -968,7 +974,8 @@ class TaskRunner:
         if self.task.is_todos:
             return [add_todos]
         if self.task.is_ideation:
-            return [add_todos, log_idea, query_database, add_lineage]
+            return [add_todos, log_idea, query_database, add_lineage,
+                    start_task, wait_for_tasks, start_power_task]
         if self.task.is_power and not self.task.todo:
             # It looks things up; it starts nothing, or it could have content made.
             return [project_threads, find_tasks, task_status]

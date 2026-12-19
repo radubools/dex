@@ -93,9 +93,17 @@ def _quoted(text: str) -> str:
     return text.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def profile(directory: Path, scratch: Path) -> str:
+def profile(directory: Path, scratch: Path, local_network: bool = False) -> str:
     own = re.escape(str(directory.resolve()))
-    ports = "\n".join(f'(allow network-outbound (remote ip "localhost:{p}"))' for p in TEST_PORTS)
+    if local_network:
+        # An ideation run works on the machine's data: every database and
+        # local service it may touch listens on a localhost port. Seatbelt has
+        # no port ranges, and a `localhost:*` allow cannot be narrowed
+        # afterwards by a deny — so this is the one place that spends it, for
+        # the run whose whole work is the data.
+        ports = '(allow network-outbound (remote ip "localhost:*"))'
+    else:
+        ports = "\n".join(f'(allow network-outbound (remote ip "localhost:{p}"))' for p in TEST_PORTS)
     programs = " ".join(f'(literal "{p}")' for p in NO_EXEC)
     return f"""(version 1)
 (allow default)
@@ -111,12 +119,12 @@ def profile(directory: Path, scratch: Path) -> str:
 """
 
 
-def confine(command: str, directory: Path) -> str:
+def confine(command: str, directory: Path, local_network: bool = False) -> str:
     """`command`, as a run in `directory` is allowed to run it."""
     scratch = scratch_for(directory)
     (scratch / "npm").mkdir(parents=True, exist_ok=True)
     return shlex.join([
-        "sandbox-exec", "-p", profile(directory, scratch),
+        "sandbox-exec", "-p", profile(directory, scratch, local_network),
         "/usr/bin/env", f"TMPDIR={scratch}", f"npm_config_cache={scratch / 'npm'}",
         # Writes that fail here would only be noise in a test's output.
         "PYTHONDONTWRITEBYTECODE=1", "PYTEST_ADDOPTS=-p no:cacheprovider",

@@ -370,10 +370,13 @@ class PermissionPolicy:
         )
 
     def _confined(self, tool_name: str, input_data: dict[str, Any]) -> dict[str, Any]:
-        """An ideation run's shell command, in the sandbox that makes it read-only."""
+        """An ideation run's shell command, in the sandbox that keeps its writes
+        to its own notes but lets it reach the machine's data: every database
+        and local service it scouts listens on localhost."""
         if not self.unattended or tool_name != "Bash":
             return input_data
-        return {**input_data, "command": sandbox.confine(str(input_data.get("command", "")), self.task_dir)}
+        return {**input_data, "command": sandbox.confine(
+            str(input_data.get("command", "")), self.task_dir, local_network=True)}
 
     def _unattended_refusal(self, tool_name: str, input_data: dict[str, Any]) -> str | None:
         if tool_name in WRITE_TOOLS:

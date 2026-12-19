@@ -37,7 +37,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import skills
 from .changes import size_tags
-from .deps import POWER_SKILL, PRIORITIZED, Refused, inherited
+from .deps import IDEATION_SKILL, POWER_SKILL, PRIORITIZED, Refused, inherited
 from .models import Event, Task, TaskState
 from .threads import ThreadMessage
 
@@ -282,7 +282,7 @@ class Todos:
                 await self.m.graph.skill_thread(directory.name, POWER_SKILL)
 
     async def _ideate(self, project: str, *, force: bool = False) -> Task:
-        thread = await self.m.graph.skill_thread(project, POWER_SKILL)
+        thread = await self.m.graph.skill_thread(project, IDEATION_SKILL)
         directory = self.m.config.ideas_dir / project
         directory.mkdir(parents=True, exist_ok=True)
         ideas = directory / IDEAS_FILE
