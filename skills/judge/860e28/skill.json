@@ -1,0 +1,8 @@
+{
+  "name": "judge",
+  "description": "Evalueaz\u0103 calitatea prelu\u0103rii \u0219i a r\u0103spunsurilor din arhiva MailRAG: relevan\u021ba fragmentelor, acoperirea \u00eentreb\u0103rii, ancorarea r\u0103spunsului pe dovezi, halucina\u021bii; metrici pentru reformul\u0103ri. Evalveaz\u0103 cu modelul propriu al task-ului, f\u0103r\u0103 apeluri externe.",
+  "version": "860e28",
+  "updated": 1797706384.1284852,
+  "requires": [],
+  "thread": "Judge"
+}

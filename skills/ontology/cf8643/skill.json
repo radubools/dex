@@ -1,0 +1,8 @@
+{
+  "name": "ontology",
+  "description": "Extrage din fragmentele de mail facts, cronologii \u0219i entit\u0103\u021bi (clien\u021bi, furnizori, persoane, subiecte) \u0219i le salveaz\u0103 \u00eentr-un graf de cuno\u0219tin\u021be persistent \u00een PostgreSQL local (baza mail_kg, schema kg). Fiecare scriere poart\u0103 dovad\u0103 (message_id + fragment).",
+  "version": "cf8643",
+  "updated": 1797716167.351538,
+  "requires": [],
+  "thread": "Ontology"
+}

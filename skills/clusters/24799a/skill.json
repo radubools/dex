@@ -1,0 +1,12 @@
+{
+  "name": "clusters",
+  "description": "Identific\u0103 grupurile (topurile) principale din spa\u021biul vectorial al arhivei locale: clusterizare KMeans pe vectorii din mail_rag-ul local, f\u0103r\u0103 s\u0103 ating\u0103 Qdrant-ul sau serverul. Eticheteaz\u0103 clusterii \u00een rom\u00e2n\u0103 \u0219i \u00eei public\u0103 pentru ideation.",
+  "version": "24799a",
+  "updated": 1797711827.3617978,
+  "requires": [
+    "numpy",
+    "psycopg",
+    "sklearn"
+  ],
+  "thread": "Clusters"
+}

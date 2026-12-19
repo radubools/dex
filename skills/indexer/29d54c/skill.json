@@ -1,0 +1,10 @@
+{
+  "name": "indexer",
+  "description": "Preluare din arhiva local\u0103 de mailuri (copia c\u0103su\u021bei Adrian, PostgreSQL pe aceast\u0103 ma\u0219in\u0103): c\u0103utare semantic\u0103 prin daemon local, statistici de topuri pentru ideation, acces direct la tabelele rag. Nu atinge serverul sau Qdrant.",
+  "version": "29d54c",
+  "updated": 1797708932.88473,
+  "requires": [
+    "psycopg"
+  ],
+  "thread": "Indexer"
+}
