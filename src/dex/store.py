@@ -1100,6 +1100,11 @@ class DepStore:
         if windowed:
             end = until if until is not None else now
             keep = {root_of[r["id"]] for r in rows if since <= (r["created_at"] or 0) < end}
+            # Lineage reaches outside the window: a task inside it that a lineage
+            # link touches pulls its partner in, dotted, however old the partner is.
+            for a, b in lineage_edges:
+                if a in keep or b in keep:
+                    keep |= {a, b}
         else:
             keep = {k for k, r in latest.items() if r["state"] in active}
             linked = {k for pair in list(edges) + list(lineage_edges) for k in pair}
@@ -1161,8 +1166,7 @@ class DepStore:
         rows = await self.db.pool.fetch(
             f"""WITH RECURSIVE links AS (
                     SELECT parent_id AS a, id AS b FROM tasks WHERE parent_id IS NOT NULL
-                    UNION ALL SELECT task_id, depends_on FROM task_deps WHERE kind = 'started'
-                    UNION ALL SELECT src_task, dst_task FROM lineage),
+                    UNION ALL SELECT task_id, depends_on FROM task_deps WHERE kind = 'started'),
                 both_ways AS (SELECT a, b FROM links UNION ALL SELECT b, a FROM links),
                 kin AS (SELECT $1::text AS id UNION SELECT w.b FROM both_ways w JOIN kin k ON w.a = k.id)
                 SELECT {TASK_COLUMNS},
@@ -1178,11 +1182,6 @@ class DepStore:
             "SELECT task_id, depends_on FROM task_deps WHERE kind = 'started' AND task_id = ANY($1::text[])", list(ids))
         edges = [{"from": r["parent_id"], "to": r["id"], "kind": "attempt"} for r in rows if r["parent_id"] in ids]
         edges += [{"from": d["task_id"], "to": d["depends_on"], "kind": "started"} for d in deps if d["depends_on"] in ids]
-        lin = await self.db.pool.fetch(
-            "SELECT src_task, dst_task, note FROM lineage "
-            "WHERE src_task = ANY($1::text[]) OR dst_task = ANY($1::text[])", list(ids))
-        edges += [{"from": r["src_task"], "to": r["dst_task"], "kind": "lineage", "note": r["note"]}
-                  for r in lin if r["src_task"] in ids and r["dst_task"] in ids]
         nodes = [{
             "kind": "task",
             "id": r["id"], "chain": r["id"], "slug": r["slug"], "package": r["output_slug"] or r["slug"],

@@ -33,6 +33,7 @@ import { useSplit, useViewport } from './split'
 
 // highlight.js (and, for markdown, mermaid) only load when something is opened.
 const Viewer = lazy(() => import('./components/Viewer').then((m) => ({ default: m.Viewer })))
+const LineageView = lazy(() => import('./components/LineageView').then((m) => ({ default: m.LineageView })))
 const CostDashboard = lazy(() =>
   import('./components/CostDashboard').then((m) => ({ default: m.CostDashboard })),
 )
@@ -55,6 +56,8 @@ const VIEWS = [
   { key: 'ideas' as const, icon: '💡', label: 'Ideas' },
   // The live task graph: what runs, what waits, and on what (design/18).
   { key: 'graph' as const, icon: '🕸', label: 'Task graph' },
+  // The lineage graph: the same idea explored by different tasks, dotted.
+  { key: 'lineage' as const, icon: '🧬', label: 'Lineage' },
 ]
 
 const CHAT_OPEN_KEY = 'dex.menu.chat'
@@ -80,7 +83,7 @@ function urlState(): {
     thread: params.get('thread'),
     // The bare address is the prompt screen; a thread in it is that thread.
     view:
-      view === 'feed' || view === 'library' || view === 'ideas' || view === 'graph' ? view : params.get('thread') ? 'chat' : 'home',
+      view === 'feed' || view === 'library' || view === 'ideas' || view === 'graph' || view === 'lineage' ? view : params.get('thread') ? 'chat' : 'home',
   }
 }
 
@@ -742,6 +745,7 @@ export default function App() {
           {hasPackages && menuItem('📚', 'Library', view === 'library', () => showView('library'))}
           {enabledSkills.includes('power') && menuItem('💡', 'Ideas', view === 'ideas', () => showView('ideas'))}
           {menuItem('🕸', 'Task graph', view === 'graph', () => showView('graph'))}
+          {menuItem('🧬', 'Lineage', view === 'lineage', () => showView('lineage'))}
           {menuItem('📖', 'Guide', showGuide, () => showPane('guide'))}
           <button
             className={`menu-item ${view === 'chat' ? 'on' : ''}`}
@@ -906,6 +910,16 @@ export default function App() {
                 setActiveTaskId(null)
                 if (node.threadId) setThreadId(node.threadId)
                 setView('chat')
+              }}
+            />
+        ) : view === 'lineage' && project ? (
+            <LineageView
+              project={project}
+              onOpenTask={(node) => {
+                go()
+                setViewing(null)
+                if (node.threadId) setThreadId(node.threadId)
+                setActiveTaskId(node.id)
               }}
             />
         ) : view === 'home' ? (

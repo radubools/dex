@@ -14,7 +14,7 @@ import type { ViewerTarget } from './components/Viewer'
  * instead, so back never stops on a place the reader did not choose.
  */
 
-export type View = 'home' | 'chat' | 'feed' | 'library' | 'ideas' | 'graph'
+export type View = 'home' | 'chat' | 'feed' | 'library' | 'ideas' | 'graph' | 'lineage'
 export type Overlay = 'costs' | 'guide' | 'users' | 'skills' | null
 /** The task panel's tabs, last to first: Subtasks is last. */
 export type TaskTab = 'activity' | 'files' | 'subtasks'

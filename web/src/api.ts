@@ -710,3 +710,7 @@ export const resolveWidgets = (paths: string[]) =>
 /** The idea's lineage: what explored it before, what continues it (dotted links). */
 export const getTaskLineage = (taskId: string) =>
   request<LineageResponse>(`/api/tasks/${encodeURIComponent(taskId)}/lineage`)
+
+/** The project's lineage graph (the Lineage view): tasks + dotted links. */
+export const getLineage = (project: string) =>
+  request<TaskGraph>(`/api/lineage?project=${encodeURIComponent(project)}`)
