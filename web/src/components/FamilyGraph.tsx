@@ -138,7 +138,7 @@ export function layout(g: Graph, group: Group, family = false): Board {
   // characters, per its CSS.
   const labelFor = (e: Graph['edges'][number]) =>
     e.kind === 'lineage'
-      ? ((e.note ? `${e.note} · ${e.origin || 'lineage'}` : `lineage${e.origin ? ` · ${e.origin}` : ''}`).slice(0, 64))
+      ? (e.note ? `${e.note} · ${e.origin || 'lineage'}` : `lineage${e.origin ? ` · ${e.origin}` : ''}`)
       : labelOf(e.kind, family)
   const ranksep = Math.max(44, ...free.map((e) => labelWidth(labelFor(e))))
   d.setGraph({ rankdir: 'LR', nodesep: ROW_GAP, ranksep, edgesep: 8, marginx: 2, marginy: 2 })
@@ -187,6 +187,8 @@ export const GroupBoard = memo(function GroupBoard({ board, scale, activeTaskId,
   onOpen: (node: TaskGraphNode) => void
 }) {
   const { width, height } = board
+  // Labels the reader opened with a click; hover opens them without one.
+  const [openLabels, setOpenLabels] = useState<Set<string>>(new Set())
   return (
     <div className={`task-graph-group${board.alone ? ' alone' : ''}`}>
       {board.alone && <p className="muted small">On their own</p>}
@@ -207,7 +209,17 @@ export const GroupBoard = memo(function GroupBoard({ board, scale, activeTaskId,
             <div key={f.key} className="task-graph-block" style={{ left: f.x, top: f.y, width: f.width, height: f.height }} />
           ))}
           {board.arrows.map((a) => a.label && (
-            <span key={a.key} className="task-graph-label" style={{ left: a.at.x, top: a.at.y }}>{a.label}</span>
+            <span key={a.key}
+                  className={`task-graph-label${openLabels.has(a.key) ? ' expanded' : ''}`}
+                  style={{ left: a.at.x, top: a.at.y }}
+                  onClick={() => setOpenLabels((s) => {
+                    const next = new Set(s)
+                    if (next.has(a.key)) next.delete(a.key)
+                    else next.add(a.key)
+                    return next
+                  })}>
+              {a.label}
+            </span>
           ))}
           {board.nodes.map((n) => {
             const request = n.kind === 'request'
