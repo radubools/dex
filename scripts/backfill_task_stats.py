@@ -85,15 +85,25 @@ async def main() -> None:
             unknown += 1
             continue
         first = row.get("first_at")
+        partial_row = False
         if first and r["created_at"] is not None:
             try:
                 began = datetime.fromisoformat(first)
                 if (began - r["created_at"]).total_seconds() > LATE_START_S:
-                    partial += 1
-                    continue
+                    partial_row = True
             except ValueError:
                 pass
         ctx = int(row.get("context_tokens") or 0)
+        if partial_row:
+            # The router's memory begins mid-task: its sums cover only part
+            # of the task, but the latest request's prompt is the window's
+            # size now — fix the context, leave the sums alone.
+            if ctx > 0 and not args.dry_run:
+                async with pool.acquire() as conn:
+                    await conn.execute(
+                        "UPDATE tasks SET context_tokens = $2 WHERE id = $1", r["id"], ctx)
+            partial += 1
+            continue
         tin = int(row.get("tokens_in") or 0)
         cached = int(row.get("tokens_cached") or 0)
         counts = {
