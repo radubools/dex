@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import dagre from '@dagrejs/dagre'
 import type { TaskGraph as Graph, TaskGraphNode } from '../types'
 
@@ -189,6 +189,16 @@ export const GroupBoard = memo(function GroupBoard({ board, scale, activeTaskId,
   const { width, height } = board
   // Labels the reader opened with a click; hover opens them without one.
   const [openLabels, setOpenLabels] = useState<Set<string>>(new Set())
+  // A pinned label contracts when the reader clicks anywhere but a label.
+  useEffect(() => {
+    if (!openLabels.size) return
+    const close = (e: Event) => {
+      if ((e.target as HTMLElement | null)?.closest?.('.task-graph-label')) return
+      setOpenLabels(new Set())
+    }
+    document.addEventListener('pointerdown', close)
+    return () => document.removeEventListener('pointerdown', close)
+  }, [openLabels.size])
   return (
     <div className={`task-graph-group${board.alone ? ' alone' : ''}`}>
       {board.alone && <p className="muted small">On their own</p>}
@@ -212,12 +222,7 @@ export const GroupBoard = memo(function GroupBoard({ board, scale, activeTaskId,
             <span key={a.key}
                   className={`task-graph-label${openLabels.has(a.key) ? ' expanded' : ''}`}
                   style={{ left: a.at.x, top: a.at.y }}
-                  onClick={() => setOpenLabels((s) => {
-                    const next = new Set(s)
-                    if (next.has(a.key)) next.delete(a.key)
-                    else next.add(a.key)
-                    return next
-                  })}>
+                  onClick={() => setOpenLabels((s) => (s.has(a.key) ? new Set() : new Set([a.key])))}>
               {a.label}
             </span>
           ))}
@@ -264,8 +269,52 @@ export function useRoom() {
 }
 
 /** One scale for every diagram: the one that fits the widest; past what can be read, the widest scrolls sideways. */
-export const fit = (boards: Board[], room: number) =>
+export const fit = (boards: { width: number }[], room: number) =>
   room > 4 ? Math.max(MIN_SCALE, Math.min(1, (room - 4) / Math.max(1, ...boards.map((b) => b.width)))) : 1
+
+const ZOOM_STEP = 1.25
+const ZOOM_MIN = 0.25
+const ZOOM_MAX = 3
+
+export type Zoom = {
+  scale: number
+  /** The reader has zoomed by hand; fit is offered again. */
+  manual: boolean
+  zoomIn: () => void
+  zoomOut: () => void
+  fitTo: () => void
+}
+
+/** The reader's own scale on top of the fit: each step multiplies from
+ * wherever the graph is, and fit returns to the automatic scale. A manual
+ * scale survives a resize; the automatic one follows the room, as always. */
+export function useZoom(boards: { width: number }[], room: number): Zoom {
+  const auto = fit(boards, room)
+  const [manual, setManual] = useState<number | null>(null)
+  const step = useCallback((dir: 1 | -1) => setManual((m) => {
+    const base = m ?? fit(boards, room)
+    return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, base * (dir > 0 ? ZOOM_STEP : 1 / ZOOM_STEP)))
+  }), [boards, room])
+  return {
+    scale: manual ?? auto,
+    manual: manual !== null,
+    zoomIn: () => step(1),
+    zoomOut: () => step(-1),
+    fitTo: () => setManual(null),
+  }
+}
+
+/** Top-right of the graph: out, the scale it's at, in, and back to fit. */
+export function ZoomControls({ zoom }: { zoom: Zoom }) {
+  return (
+    <div className="zoom-controls sticky">
+      <button type="button" className="ghost-btn small" onClick={zoom.zoomOut} title="Zoom out" aria-label="Zoom out">−</button>
+      <span className="zoom-pct" title="The graph's scale">{Math.round(zoom.scale * 100)}%</span>
+      <button type="button" className="ghost-btn small" onClick={zoom.zoomIn} title="Zoom in" aria-label="Zoom in">+</button>
+      <button type="button" className="ghost-btn small" onClick={zoom.fitTo} title="Fit to the pane" aria-label="Fit to the pane" disabled={!zoom.manual}>⤢</button>
+    </div>
+  )
+}
 
 /**
  * A task's family (the task panel's Subtasks tab): every task joined to it at
@@ -281,7 +330,7 @@ export function FamilyGraph({ graph, activeTaskId, onOpen }: {
 }) {
   const [host, room] = useRoom()
   const boards = useMemo(() => groups(graph).map((group) => layout(graph, group, true)), [graph])
-  const scale = fit(boards, room)
+  const zoom = useZoom(boards, room)
   const openRef = useRef(onOpen)
   openRef.current = onOpen
   const open = useCallback((node: TaskGraphNode) => {
@@ -305,12 +354,13 @@ export function FamilyGraph({ graph, activeTaskId, onOpen }: {
       const p = pane.getBoundingClientRect()
       if (box.top < p.top || box.bottom > p.bottom) pane.scrollTop += box.top - p.top - (pane.clientHeight - box.height) / 2
     }
-  }, [boards, scale, activeTaskId, host])
+  }, [boards, zoom.scale, activeTaskId, host])
 
   return (
     <div ref={host} className="task-graph-canvas family-graph">
+      <ZoomControls zoom={zoom} />
       {boards.map((board) => (
-        <GroupBoard key={board.key} board={board} scale={scale} activeTaskId={activeTaskId} onOpen={open} />
+        <GroupBoard key={board.key} board={board} scale={zoom.scale} activeTaskId={activeTaskId} onOpen={open} />
       ))}
     </div>
   )

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { getLineage } from '../api'
 import type { TaskGraph as Graph, TaskGraphNode } from '../types'
-import { GroupBoard, fit, groups, layout, useRoom } from './FamilyGraph'
+import { GroupBoard, groups, layout, useRoom, useZoom, ZoomControls } from './FamilyGraph'
 
 /**
  * The project's lineage in one view: the tasks a lineage link touches, and
@@ -31,11 +31,12 @@ export function LineageView({ project, onOpenTask }: {
     () => (graph && graph.nodes.length ? groups(graph).map((group) => layout(graph, group)) : []),
     [graph],
   )
-  const scale = fit(boards, room)
+  const zoom = useZoom(boards, room)
 
   return (
     <section className="task-graph" aria-label="Lineage">
       <div className="task-graph-body">
+        <ZoomControls zoom={zoom} />
         {graph && (
           <p className="muted small">
             {graph.nodes.length} task{graph.nodes.length === 1 ? '' : 's'}, {graph.edges.length} lineage link
@@ -53,7 +54,7 @@ export function LineageView({ project, onOpenTask }: {
         )}
         <div ref={host} className="task-graph-canvas" hidden={!graph?.nodes.length}>
           {boards.map((board) => (
-            <GroupBoard key={board.key} board={board} scale={scale} activeTaskId={null} onOpen={onOpenTask} />
+            <GroupBoard key={board.key} board={board} scale={zoom.scale} activeTaskId={null} onOpen={onOpenTask} />
           ))}
         </div>
       </div>

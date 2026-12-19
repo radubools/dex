@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getTaskGraph } from '../api'
 import type { TaskGraph as Graph, TaskGraphNode } from '../types'
-import { GroupBoard, STATE_LABEL, fit, groups, layout, useRoom } from './FamilyGraph'
+import { GroupBoard, STATE_LABEL, groups, layout, useRoom, useZoom, ZoomControls } from './FamilyGraph'
 
 // A task's family (the task panel's Subtasks tab) lives beside the layout it
 // shares with this graph, in a module that needs no server.
@@ -178,8 +178,9 @@ export function TaskGraph({
   }, [])
 
   // One scale for every diagram (the one that fits the widest in the column),
-  // so a small group is not blown up to the full width.
-  const scale = fit(boards, room)
+  // so a small group is not blown up to the full width — and the reader's
+  // own zoom on top of it.
+  const zoom = useZoom(boards, room)
 
   const ids = new Set(shown?.nodes.map((n) => n.id))
   const requests = shown?.nodes.filter((n) => n.kind === 'request').length ?? 0
@@ -188,6 +189,7 @@ export function TaskGraph({
   return (
     <section className="task-graph" aria-label="Task graph">
       <div className="task-graph-body">
+        <ZoomControls zoom={zoom} />
         <div className="task-graph-filters">
           <DayStepper back={back} onChange={setBack} />
           {graph && graph.nodes.length > 0 && (
@@ -209,7 +211,7 @@ export function TaskGraph({
         {!graph && !error && <p className="muted">Loading…</p>}
         <div ref={host} className="task-graph-canvas" hidden={!shown?.nodes.length}>
           {boards.map((board) => (
-            <GroupBoard key={board.key} board={board} scale={scale} activeTaskId={activeTaskId} onOpen={open} />
+            <GroupBoard key={board.key} board={board} scale={zoom.scale} activeTaskId={activeTaskId} onOpen={open} />
           ))}
         </div>
         <p className="muted small">

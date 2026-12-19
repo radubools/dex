@@ -2069,6 +2069,13 @@ td.clipped:hover { color: var(--accent); }
 /* The label opens on hover and stays open on a click: the full text,
    wrapped over as many lines as it needs. */
 .task-graph-label:hover, .task-graph-label.expanded { -webkit-line-clamp: none; max-width: 46ch; }
+
+/* The graph's zoom, top-right of whatever scrolls the graph: out, the
+   scale it's at, in, and back to fit. */
+.zoom-controls { display: flex; align-items: center; gap: 2px; z-index: 20; width: fit-content;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 2px 4px; }
+.zoom-controls.sticky { position: sticky; top: 6px; margin-left: auto; margin-right: 8px; }
+.zoom-pct { font-size: 11px; color: var(--muted); min-width: 4.5ch; text-align: center; font-variant-numeric: tabular-nums; }
 .task-graph-block { position: absolute; box-sizing: border-box; border: 1px dashed var(--line); border-radius: 10px; }
 .graph-node {
   position: absolute; display: flex; flex-direction: column; justify-content: center; gap: 1px;
