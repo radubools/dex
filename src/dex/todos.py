@@ -120,7 +120,7 @@ class Todos:
             task = await self.m.submit(
                 f"{title}\n\nCarry out `{SPEC_FILE}` in your directory: it says what to change and why.",
                 title=title[:80], slug=f"todo-{title}"[:60], thread_id=thread["id"],
-                project=project, scope="power", state=TaskState.TODO,
+                project=project, scope="power", state=TaskState.TODO, created_by="dex:todo",
                 options={**inherited(root), "todo": root.id, **proposed},
             )
             write_idea_files(self._dir(task), task.title, item, proposed=root.is_ideation)
@@ -290,7 +290,7 @@ class Todos:
             ideas.write_text(LOG_HEADER, encoding="utf-8")
         task = await self.m.submit(
             f"Look for improvements in {project}.", title=f"Ideation: {project}", slug=f"ideation-{project}",
-            thread_id=thread["id"], project=project, scope="ideation",
+            thread_id=thread["id"], project=project, scope="ideation", created_by="dex:ideation",
             state=TaskState.QUEUED if force else TaskState.TODO,
             options={} if force else {"todo": True},
         )

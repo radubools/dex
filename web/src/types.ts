@@ -646,6 +646,7 @@ export type TaskGraphNode = {
   threadTitle: string | null
   costUsd: number | null
   createdAt: number | null
+  createdBy?: string | null
   finishedAt: number | null
   tasks?: number
   done?: number

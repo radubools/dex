@@ -88,10 +88,18 @@ const labelOf = (kind: Graph['edges'][number]['kind'], family: boolean) =>
     : family && kind === 'started' ? 'started'
     : 'waits on'
 
-/** When a box was made, its last line: the day it was created. Shared with
+/** When a box was made, its last line: the day and the hour. Shared with
  * the knowledge graph, which draws the same kind of box. */
-export const createdOf = (createdAt: number | null | undefined) =>
-  createdAt ? new Date(createdAt * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : ''
+export const createdOf = (createdAt: number | null | undefined) => {
+  if (!createdAt) return ''
+  const d = new Date(createdAt * 1000)
+  return `${d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })} · ${d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hour12: false })}`
+}
+
+/** Who set a task in motion, as the box says it: a person's name, or dex
+ * and the machinery that ran it (ideation, a todo). */
+export const triggerOf = (createdBy?: string | null) =>
+  !createdBy ? '' : createdBy.startsWith('dex:') ? `dex · ${createdBy.slice(4)}` : createdBy
 
 export function layout(g: Graph, group: Group, family = false): Board {
   const at = (i: number) => g.nodes[i]
@@ -228,9 +236,10 @@ export const GroupBoard = memo(function GroupBoard({ board, scale, activeTaskId,
           ))}
           {board.nodes.map((n) => {
             const request = n.kind === 'request'
+            const by = triggerOf(n.createdBy)
             const meta = request
               ? `request · ${n.done ?? 0} of ${n.tasks ?? 0} done`
-              : `${STATE_LABEL[n.state] ?? n.state}${n.attempt > 1 ? ` · attempt ${n.attempt}` : ''}`
+              : `${STATE_LABEL[n.state] ?? n.state}${n.attempt > 1 ? ` · attempt ${n.attempt}` : ''}${by ? ` · by ${by}` : ''}`
             return (
               <button
                 key={n.id}

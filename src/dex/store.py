@@ -33,7 +33,7 @@ TASK_COLUMNS = """
     extract(epoch from finished_at)::float8 AS finished_at,
     error, cost_usd, turns, session_id, attempt, parent_id, resumed_from, output_slug,
     model, cost_is_estimate, project, scope, held, anchor, waiting_on, wake_note, options, priority,
-    context_tokens
+    context_tokens, created_by
 """
 
 
@@ -58,6 +58,7 @@ def task_from_row(row: asyncpg.Record) -> Task:
     task.attempt = row["attempt"]
     task.parent_id = row["parent_id"]
     task.resumed_from = row["resumed_from"]
+    task.created_by = row["created_by"]
     task.output_slug = row["output_slug"]
     task.model = row["model"]
     task.cost_is_estimate = row["cost_is_estimate"]
@@ -267,15 +268,16 @@ class TaskStore:
         await self.db.pool.execute(
             """INSERT INTO tasks (id, thread_id, title, slug, problem, state, created_at,
                                   attempt, parent_id, session_id, output_slug, resumed_from,
-                                  model, project, scope, held, anchor, options)
+                                  model, project, scope, held, anchor, options, created_by)
                VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7), $8, $9, $10, $11, $12, $13, $14,
-                       $15, $16, $17, $18)""",
+                       $15, $16, $17, $18, $19)""",
             task.id, task.thread_id, task.title, task.slug, task.problem,
             task.state.value, task.created_at, task.attempt, task.parent_id, task.session_id,
             task.output_slug, task.resumed_from, task.model, task.project, task.scope,
             task.held,
             json.dumps(task.anchor) if task.anchor else None,
             json.dumps(task.options) if task.options else None,
+            task.created_by,
         )
         if task.parent_id:
             # An attempt under a settled remote task's tree re-opens it: the
@@ -1137,6 +1139,7 @@ class DepStore:
                 "title": r["title"], "state": r["state"], "activity": r["activity"],
                 "attempt": r["attempt"], "threadId": r["thread_id"], "threadTitle": r["thread_title"],
                 "costUsd": r["cost_usd"], "createdAt": r["created_at"], "finishedAt": r["finished_at"],
+                "createdBy": r["created_by"],
             })
         ids = {n["chain"]: n["id"] for n in nodes}
         planned = [{"from": req["id"], "to": ids[k], "kind": "planned"}
@@ -1188,6 +1191,7 @@ class DepStore:
             "title": r["title"], "state": r["state"], "activity": r["activity"],
             "attempt": r["attempt"], "threadId": r["thread_id"], "threadTitle": r["thread_title"],
             "costUsd": r["cost_usd"], "createdAt": r["created_at"], "finishedAt": r["finished_at"],
+                "createdBy": r["created_by"],
         } for r in sorted(rows, key=lambda r: r["created_at"] or 0)]
         return {"nodes": nodes, "edges": edges}
 

@@ -1360,6 +1360,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
             output_slug=body.updates or body.package or None,
             scope=body.scope,
             anchor=body.anchor,
+            created_by=access.user.username if access.user else None,
         )
         if body.thread_id:
             await threads.touch(body.thread_id)
@@ -1431,7 +1432,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
                       t.thread_id, t.cost_usd,
                       extract(epoch from t.created_at)::float8 AS created_at,
                       extract(epoch from t.finished_at)::float8 AS finished_at,
-                      t.output_slug,
+                      t.output_slug, t.created_by,
                       (SELECT th.title FROM threads th WHERE th.id = t.thread_id) AS thread_title
                FROM tasks t WHERE t.id = ANY($1::text[])""",
             ids)
@@ -1444,6 +1445,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
                 "attempt": r["attempt"], "threadId": r["thread_id"],
                 "threadTitle": r["thread_title"], "costUsd": r["cost_usd"],
                 "createdAt": r["created_at"], "finishedAt": r["finished_at"],
+                "createdBy": r["created_by"],
             } for r in nodes],
             "edges": [{"from": r["src_task"], "to": r["dst_task"], "kind": "lineage",
                        "note": r["note"], "origin": r["origin_kind"]} for r in rows],
@@ -1466,7 +1468,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
                       t.thread_id, t.cost_usd,
                       extract(epoch from t.created_at)::float8 AS created_at,
                       extract(epoch from t.finished_at)::float8 AS finished_at,
-                      t.output_slug,
+                      t.output_slug, t.created_by,
                       (SELECT th.title FROM threads th WHERE th.id = t.thread_id) AS thread_title
                FROM tasks t WHERE t.id = ANY($1::text[])""",
             ids)
@@ -1480,6 +1482,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
                 "attempt": r["attempt"], "threadId": r["thread_id"],
                 "threadTitle": r["thread_title"], "costUsd": r["cost_usd"],
                 "createdAt": r["created_at"], "finishedAt": r["finished_at"],
+                "createdBy": r["created_by"],
             } for r in nodes],
             "edges": [{"from": r["src_task"], "to": r["dst_task"], "kind": "lineage",
                        "note": r["note"], "origin": r["origin_kind"]} for r in rows],
@@ -1748,7 +1751,8 @@ def create_app(config: Config = CONFIG) -> FastAPI:
         attached = uploads.resolve(
             sources, body.uploads + [u for t in body.tasks for u in t.uploads]
         )
-        return {"tasks": await _start_planned(body.thread_id, project, body.tasks, attached)}
+        return {"tasks": await _start_planned(body.thread_id, project, body.tasks, attached,
+                                              created_by=access.user.username if access.user else None)}
 
     # --------------------------------------------------------------- threads
 
@@ -1770,7 +1774,8 @@ def create_app(config: Config = CONFIG) -> FastAPI:
         except Refused:
             return origin.id if origin else None
 
-    async def _start_planned(thread_id: str | None, project: str, planned: list[Any], attached: list[Any]) -> list[dict[str, Any]]:
+    async def _start_planned(thread_id: str | None, project: str, planned: list[Any], attached: list[Any],
+                             created_by: str | None = None) -> list[dict[str, Any]]:
         """Queue a plan's rows, each in its skill's thread, and say so in each thread."""
         sources = config.project_datasets(project)
         origin = await threads.get(thread_id) if thread_id else None
@@ -1789,6 +1794,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
                 # It came from the survey, through the plan, and is kept on the
                 # task so the Files tab can show the input beside the output.
                 anchor=t.anchor,
+                created_by=created_by,
             )
             for t, target in zip(planned, targets, strict=True)
         ]

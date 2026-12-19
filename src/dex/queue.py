@@ -242,6 +242,7 @@ class TaskManager:
         anchor: dict[str, Any] | None = None,
         options: dict[str, Any] | None = None,
         state: TaskState = TaskState.QUEUED,
+        created_by: str | None = None,
     ) -> Task:
         display_title = (title or problem.strip().splitlines()[0])[:80]
         directory = self.config.project_dir(project or self.config.default_project)
@@ -264,6 +265,7 @@ class TaskManager:
         task.resumed_from = resumed_from
         task.scope = scope
         task.options = dict(options or {})
+        task.created_by = created_by
         task.model = await self.model_for(task, note=False)
         await self.tasks.create(task)
 
@@ -437,6 +439,7 @@ class TaskManager:
             )
         started = await self.submit(
             continued_problem(task, note),
+            created_by=task.created_by,
             title=task.title,
             slug=task.slug,
             thread_id=task.thread_id,
@@ -517,6 +520,7 @@ class TaskManager:
 
         return await self.submit(
             continuation,
+            created_by=original.created_by,
             title=original.title,
             slug=original.slug,
             thread_id=original.thread_id,
@@ -703,6 +707,7 @@ class TaskManager:
             return None
         return await self.submit(
             original.problem,
+            created_by=original.created_by,
             title=original.title,
             slug=original.slug,  # slugify appends a suffix so nothing is clobbered
             thread_id=original.thread_id,

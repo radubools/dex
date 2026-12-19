@@ -156,6 +156,9 @@ class Task:
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     state: TaskState = TaskState.QUEUED
     created_at: float = field(default_factory=time.time)
+    #: Who set the task in motion: a logged-in user's name, or `dex:<kind>`
+    #: when dex's own machinery (the ideation cycle, a todo) did.
+    created_by: str | None = None
     started_at: float | None = None
     finished_at: float | None = None
     error: str | None = None

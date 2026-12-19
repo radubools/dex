@@ -144,6 +144,9 @@ CREATE INDEX IF NOT EXISTS tasks_queue_order ON tasks (state, seq);
 -- Which model ran this attempt, resolved at submit time so the cost breakdown
 -- stays accurate after the global or per-project default changes.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS model TEXT;
+-- Who set the task in motion: a logged-in user's name, or `dex:<kind>`
+-- (ideation, a todo) when dex's own machinery did.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS created_by TEXT;
 -- Running cost estimate while a task is in flight; replaced by the
 -- authoritative figure when the agent reports its result.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS cost_is_estimate BOOLEAN NOT NULL DEFAULT false;

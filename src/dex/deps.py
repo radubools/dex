@@ -239,7 +239,7 @@ class Dependencies:
             await self._check_thread(project, slug, th)
         # It runs as the task that asked for it does (end-to-end tests on or off).
         child = await self.m.submit(brief, title=title, slug=slug, thread_id=th["id"], project=project,
-                                    options=inherited(waiter))
+                                    options=inherited(waiter), created_by=waiter.created_by)
         await self.store.add(waiter.id, child.id, "started")
         self._edge_event(waiter, child, "started")
         await self._post(th["id"], f"Requested by the task “{waiter.title}” ({waiter.slug}), which waits for it.")
@@ -260,7 +260,8 @@ class Dependencies:
         await self._check(waiter)
         th = await self.skill_thread(project, POWER_SKILL)
         child = await self.m.submit(brief, title=title, slug=f"power-{title}"[:60], thread_id=th["id"],
-                                    project=project, scope="power", options=inherited(waiter))
+                                    project=project, scope="power", options=inherited(waiter),
+                                    created_by=waiter.created_by)
         await self.store.add(waiter.id, child.id, "started")
         self._edge_event(waiter, child, "started")
         await self._post(th["id"], f"Requested by the task “{waiter.title}” ({waiter.slug}), which waits for it.")
