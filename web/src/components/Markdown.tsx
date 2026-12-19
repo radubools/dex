@@ -10,8 +10,10 @@ mermaid.initialize({
   themeVariables: { fontFamily: 'ui-sans-serif, system-ui, sans-serif', fontSize: '13px' },
 })
 
-/** Markdown with ```mermaid fences rendered as diagrams. */
-export function Markdown({ source }: { source: string }) {
+/** Markdown with ```mermaid fences rendered as diagrams. `breaks` keeps
+ * single newlines as line breaks — for plain-text material like email chunks,
+ * where one header per line is the shape the text was written in. */
+export function Markdown({ source, breaks = false }: { source: string; breaks?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
   const diagrams = useRef<string[]>([])
   /** Diagram index -> the source last rendered into it. */
@@ -29,11 +31,11 @@ export function Markdown({ source }: { source: string }) {
       }
       return `<pre class="md-code"><code>${escapeHtml(text)}</code></pre>`
     }
-    const parsed = marked.parse(source, { renderer, async: false }) as string
+    const parsed = marked.parse(source, { renderer, async: false, breaks }) as string
     diagrams.current = blocks
     done.current.clear()
     setHtml(DOMPurify.sanitize(parsed, { ADD_ATTR: ['data-index'] }))
-  }, [source])
+  }, [source, breaks])
 
   // 2. Once that HTML is mounted, render each diagram into its slot.
   useEffect(() => {
