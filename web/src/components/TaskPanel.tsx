@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  actOnSubtree, answerQuestion, cancelTask, decideTodo, getFamily, getTask, getTaskMessages, prioritizeTask, readAsset,
+  actOnSubtree, answerQuestion, cancelTask, decideTodo, getFamily, getTask, getTaskLineageGraph, getTaskMessages, prioritizeTask, readAsset,
   rerunTask, resolveApproval, resumeTask, sendTaskMessage,
 } from '../api'
 import type { SubtreeCounts } from '../api'
@@ -40,6 +40,7 @@ export function TaskPanel({
   tab: shownTab,
   onTab,
   onOpenSubtask,
+  onOpenLineage,
   embedded = false,
 }: {
   /** The tab to show, when the app keeps it (it is part of the navigation history). */
@@ -47,6 +48,8 @@ export function TaskPanel({
   onTab?: (tab: Tab) => void
   /** A box of the Subtasks tab's graph: open that task, on its own Subtasks tab. */
   onOpenSubtask?: (taskId: string) => void
+  /** A box of the Lineage tab's graph: open that task, on its own Lineage tab. */
+  onOpenLineage?: (taskId: string) => void
   /** The message was other work, and dex took it to a thread or task. */
   onRouted?: (routed: Routed) => void
   view: TaskView
@@ -83,6 +86,11 @@ export function TaskPanel({
   const [loadedFamily, setFamily] = useState<{ for: string; graph: TaskGraph; subtree: SubtreeCounts | null } | null>(null)
   const [subtasksError, setSubtasksError] = useState<string | null>(null)
   const family = loadedFamily?.for === taskId ? loadedFamily.graph : null
+  // The task's lineage neighbourhood: read when the Lineage tab opens. Links
+  // are added by tasks (add_lineage) and rarely move; one read per opening.
+  const [loadedLineage, setLineage] = useState<{ for: string; graph: TaskGraph } | null>(null)
+  const [lineageError, setLineageError] = useState<string | null>(null)
+  const lineageGraph = loadedLineage?.for === taskId ? loadedLineage.graph : null
   // The task and everything under it: whether pausing or resuming all of it applies.
   const subtree = loadedFamily?.for === taskId ? loadedFamily.subtree : null
   const [subtreeBusy, setSubtreeBusy] = useState(false)
@@ -102,6 +110,14 @@ export function TaskPanel({
     return () => { live = false; if (timer) clearInterval(timer) }
     // The task's own state is in the counts too: read them again when it moves.
   }, [taskId, tab, embedded, view.task.state])
+  useEffect(() => {
+    if (embedded || tab !== 'lineage' || loadedLineage?.for === taskId) return
+    let live = true
+    getTaskLineageGraph(taskId)
+      .then((g) => live && (setLineage({ for: taskId, graph: g }), setLineageError(null)))
+      .catch((e: Error) => live && setLineageError(e.message))
+    return () => { live = false }
+  }, [taskId, tab, embedded, loadedLineage])
   const onSubtree = async (action: 'pause' | 'resume') => {
     setSubtreeBusy(true)
     try {
@@ -350,6 +366,9 @@ export function TaskPanel({
         <button className={tab === 'subtasks' ? 'on' : ''} onClick={() => setTab('subtasks')}>
           Subtasks{started ? ` (${started})` : ''}
         </button>
+        <button className={tab === 'lineage' ? 'on' : ''} onClick={() => setTab('lineage')}>
+          Lineage{lineageGraph ? ` (${lineageGraph.edges.length})` : ''}
+        </button>
       </nav>
       )}
 
@@ -391,6 +410,31 @@ export function TaskPanel({
                   attempt with an arrow from the one before. This task is outlined; click another to open it.
                 </p>
                 <FamilyGraph graph={family} activeTaskId={taskId} onOpen={(id) => onOpenSubtask?.(id)} />
+              </>
+            )}
+          </div>
+        ) : tab === 'lineage' ? (
+          <div className="subtask-family">
+            {lineageError && <p className="error-note">{lineageError}</p>}
+            {lineageGraph === null && !lineageError && <p className="muted small">Loading…</p>}
+            {lineageGraph && lineageGraph.nodes.length <= 1 && (
+              <p className="muted small">
+                No lineage yet — a task adds one when it finds the idea it works on was
+                explored before (add_lineage), and the backfill links the history.
+              </p>
+            )}
+            {lineageGraph && lineageGraph.nodes.length > 1 && (
+              <>
+                <p className="muted small">
+                  The tasks that explored the same idea as this one, in either direction: dotted
+                  arrows, labelled with the idea and who contributed it. Not dependencies —
+                  nobody waits on them. This task is outlined; click another to open it.
+                </p>
+                <FamilyGraph
+                  graph={lineageGraph}
+                  activeTaskId={taskId}
+                  onOpen={(id) => (onOpenLineage ?? onOpenSubtask)?.(id)}
+                />
               </>
             )}
           </div>

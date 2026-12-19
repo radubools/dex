@@ -714,3 +714,7 @@ export const getTaskLineage = (taskId: string) =>
 /** The project's lineage graph (the Lineage view): tasks + dotted links. */
 export const getLineage = (project: string) =>
   request<TaskGraph>(`/api/lineage?project=${encodeURIComponent(project)}`)
+
+/** The task's lineage neighbourhood: the task and its lineage partners, drawn dotted. */
+export const getTaskLineageGraph = (taskId: string) =>
+  request<TaskGraph>(`/api/tasks/${encodeURIComponent(taskId)}/lineage-graph`)

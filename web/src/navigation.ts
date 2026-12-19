@@ -16,8 +16,8 @@ import type { ViewerTarget } from './components/Viewer'
 
 export type View = 'home' | 'chat' | 'feed' | 'library' | 'ideas' | 'graph' | 'lineage'
 export type Overlay = 'costs' | 'guide' | 'users' | 'skills' | null
-/** The task panel's tabs, last to first: Subtasks is last. */
-export type TaskTab = 'activity' | 'files' | 'subtasks'
+/** The task panel's tabs, last to first: Lineage is last. */
+export type TaskTab = 'activity' | 'files' | 'subtasks' | 'lineage'
 
 export interface Place {
   project: string | null
@@ -77,7 +77,7 @@ export function hrefWith(changes: Record<string, string | null>): string {
   return `${window.location.pathname}?${params.toString().replace(/%2F/gi, '/')}${window.location.hash}`
 }
 
-const TABS: TaskTab[] = ['activity', 'files', 'subtasks']
+const TABS: TaskTab[] = ['activity', 'files', 'subtasks', 'lineage']
 
 /** The task, its tab and what the viewer shows, as the URL gives them (a pasted link, a fresh tab). */
 export function placeFromUrl(): { task: string | null; taskTab: TaskTab; viewing: ViewerTarget | null } {

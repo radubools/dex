@@ -1042,6 +1042,13 @@ export default function App() {
             setActiveTaskId(id)
             setViewing(null)
           }}
+          onOpenLineage={(id) => {
+            // A step back returns from: that task, on its own Lineage tab.
+            go()
+            setChosenTab({ task: id, tab: 'lineage' })
+            setActiveTaskId(id)
+            setViewing(null)
+          }}
           onQueued={(taskId, messages) => dispatch({ type: 'queued', taskId, messages })}
           onRouted={followRouted}
           onTasks={(tasks) => dispatch({ type: 'tasks', tasks })}

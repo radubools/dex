@@ -1446,6 +1446,39 @@ def create_app(config: Config = CONFIG) -> FastAPI:
                        "note": r["note"], "origin": r["origin_kind"]} for r in rows],
         }
 
+    @app.get("/api/tasks/{task_id}/lineage-graph", dependencies=task_guard)
+    async def task_lineage_graph(task_id: str) -> dict[str, Any]:
+        """The task's lineage neighbourhood as a graph: the task itself and its
+        lineage partners, one link away in either direction. The task panel's
+        Lineage tab draws it — arrows dotted, because lineage is not a wait."""
+        if not await tasks.tasks.get(task_id):
+            raise HTTPException(404, "no such task")
+        pool = tasks.graph.store.db.pool
+        rows = await pool.fetch(
+            "SELECT src_task, dst_task, kind, note, origin_kind FROM lineage "
+            "WHERE src_task = $1 OR dst_task = $1", task_id)
+        ids = sorted({task_id} | {r["src_task"] for r in rows} | {r["dst_task"] for r in rows})
+        nodes = await pool.fetch(
+            """SELECT t.id, t.slug, t.title, t.state, t.activity, t.attempt,
+                      t.thread_id, t.cost_usd, t.created_at, t.finished_at, t.output_slug,
+                      (SELECT th.title FROM threads th WHERE th.id = t.thread_id) AS thread_title
+               FROM tasks t WHERE t.id = ANY($1::text[])""",
+            ids)
+        return {
+            "project": "",
+            "nodes": [{
+                "kind": "task",
+                "id": r["id"], "chain": r["id"], "slug": r["slug"],
+                "package": r["output_slug"] or r["slug"],
+                "title": r["title"], "state": r["state"], "activity": r["activity"],
+                "attempt": r["attempt"], "threadId": r["thread_id"],
+                "threadTitle": r["thread_title"], "costUsd": r["cost_usd"],
+                "createdAt": r["created_at"], "finishedAt": r["finished_at"],
+            } for r in nodes],
+            "edges": [{"from": r["src_task"], "to": r["dst_task"], "kind": "lineage",
+                       "note": r["note"], "origin": r["origin_kind"]} for r in rows],
+        }
+
     @app.get("/api/tasks/{task_id}/family", dependencies=task_guard)
     async def task_family(task_id: str) -> dict[str, Any]:
         """The graph of every task joined to this one: what started it, what it started, every attempt."""
