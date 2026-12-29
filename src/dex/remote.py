@@ -1176,7 +1176,12 @@ class RemoteBridge:
                 return
         else:
             thread_id = await self.thread_for(project, email)
-            task = await self.tasks.submit(problem, title, None, thread_id, project=project)
+            # The sender's email is who this task is attributed to, as a
+            # local sign-in's username is: the runner passes it on as
+            # `DEX_CREATED_BY`, and the skills' utilities sign their writes
+            # with it (the ontology skill's `kg.py`).
+            task = await self.tasks.submit(problem, title, None, thread_id, project=project,
+                                           created_by=email)
         await self.db.pool.execute(
             """INSERT INTO remote_tasks (task_id, project, request_id, email, kind)
                VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING""",
@@ -1460,7 +1465,8 @@ class RemoteBridge:
         async def publish(thread: str, msg: Any) -> None:
             await self.threads.append(thread, msg)
 
-        task = await game_chat.start_chat(self.config, self.tasks, self.threads, publish, entry, thread_id, message)
+        task = await game_chat.start_chat(self.config, self.tasks, self.threads, publish, entry,
+                                          thread_id, message, created_by=email)
         return task, thread_id
 
     async def thread_for(self, project: str, email: str) -> str:

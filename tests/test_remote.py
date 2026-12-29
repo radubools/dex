@@ -261,6 +261,9 @@ async def test_a_request_becomes_one_local_task_and_is_acked(bridge, db):
     row = await db.pool.fetchrow("SELECT task_id, email FROM remote_tasks")
     task = await manager.tasks.get(row["task_id"])
     assert task.project == "ml" and task.title == "Plot it" and task.state is TaskState.QUEUED
+    # The sender's email is who the task is attributed to, as a local
+    # sign-in's username is — the runner passes it on to the run.
+    assert task.created_by == "op@x.com"
     assert google.docs["projects/ml/requests/req-0001"]["status"] == "accepted"
     assert google.docs[f"projects/ml/tasks/{task.id}"]["email"] == "op@x.com"
 
@@ -833,6 +836,7 @@ async def test_a_game_chat_message_becomes_a_chat_task(bridge, db, tmp_path, mon
     assert google.docs["projects/ml/requests/chat-0001"]["status"] == "accepted"
     task = await manager.tasks.get(google.docs["projects/ml/requests/chat-0001"]["taskId"])
     assert task.is_chat and "Make the guide wave" in task.problem
+    assert task.created_by == "op@x.com"
     thread = await ThreadStore(db).get(task.thread_id)
     assert thread.title == "Chats" and thread.project == "ml"
     doc = google.docs[f"projects/ml/tasks/{task.id}"]

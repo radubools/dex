@@ -109,6 +109,14 @@ def _planning_model(model: str) -> str | None:
     those stay on the planner model (None)."""
     return None if antigravity.is_agy(model) or codex.is_codex(model) else model
 
+
+def _person(user: Any) -> str | None:
+    """The name the work of this sign-in is attributed to: the local username,
+    else the email a Google account is known by. What `created_by` carries,
+    and what a task's writes are signed with (the runner passes it on as
+    `DEX_CREATED_BY`)."""
+    return (user.username or user.email) if user else None
+
 #: How hard a task thinks before it acts. More effort buys better work on a
 #: hard problem and spends both wall-clock and tokens on an easy one — a
 #: high-effort run put 122 seconds of thinking in front of its first token.
@@ -1361,7 +1369,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
             output_slug=body.updates or body.package or None,
             scope=body.scope,
             anchor=body.anchor,
-            created_by=access.user.username if access.user else None,
+            created_by=_person(access.user),
         )
         if body.thread_id:
             await threads.touch(body.thread_id)
@@ -1753,7 +1761,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
             sources, body.uploads + [u for t in body.tasks for u in t.uploads]
         )
         return {"tasks": await _start_planned(body.thread_id, project, body.tasks, attached,
-                                              created_by=access.user.username if access.user else None)}
+                                              created_by=_person(access.user))}
 
     # --------------------------------------------------------------- threads
 
@@ -1946,7 +1954,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
             sources = config.project_datasets(thread.project)
             text = uploads.with_sources(body.text, uploads.resolve(sources, body.uploads), sources)
             task = await start_chat(config, tasks, threads, publish_message, entry, thread_id,
-                                    ChatMessage(text=text))
+                                    ChatMessage(text=text), created_by=_person(access.user))
             return {"chat": task.to_json(config.assets_dir)}
 
         # The transcript keeps what was typed; the model is given the paths as

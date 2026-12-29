@@ -103,11 +103,14 @@ def chats_entry(config: Config, thread: Any) -> dict[str, Any] | None:
 async def start_chat(
     config: Config, tasks: Any, threads: Any, publish_message: Any,
     entry: dict[str, Any], thread_id: str, body: ChatMessage,
+    created_by: str | None = None,
 ) -> Task:
     """A new chat (or a todos run) in a game's Chats thread, from the game or from dex.
 
     The chat is a `chat` task: it answers, and starts and waits on the tasks
     that make what is asked for (design/18), with no plan to confirm.
+    `created_by` is who the chat is attributed to — the sign-in it came
+    through, when it came through one.
     """
     text = body.text.strip()
     story = body.context.story
@@ -118,11 +121,11 @@ async def start_chat(
     if body.todo:
         task = await tasks.submit(chat_brief(entry, body, rel), title=title, slug=f"todos-{title}"[:60],
                                   thread_id=thread_id, project=entry["project"], scope="todos",
-                                  options={**options, "todo": True})
+                                  options={**options, "todo": True}, created_by=created_by)
     else:
         task = await tasks.submit(chat_brief(entry, body, rel), title=title, slug=f"chat-{title}"[:60],
                                   thread_id=thread_id, project=entry["project"], scope="chat",
-                                  options=options)
+                                  options=options, created_by=created_by)
     if story:
         save_context(task.output_dir(config.assets_dir, config.default_project), rel, story)
     # The thread records what was typed; the snapshot is for the agent.

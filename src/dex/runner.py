@@ -1254,6 +1254,19 @@ class TaskRunner:
         if resume_session:
             self.emit("text", text=f"Resuming the previous agent session ({resume_session[:8]}…).")
 
+        # What the run's writes are attributed to. The skills' utilities read
+        # it from the environment (the ontology skill's `kg.py` signs every
+        # graph row with it), so a row names who added it: `dex` for the runs
+        # dex's own machinery set in motion, the person's username or email
+        # otherwise. Unset when nobody is recorded — the tool keeps its own
+        # fallback then.
+        env: dict[str, str] = {}
+        if not self.task.e2e:
+            # Read by the skills' test helpers (game-story's `story.e2e`).
+            env["DEX_SKIP_E2E"] = "1"
+        if (who := self.task.attribution):
+            env["DEX_CREATED_BY"] = who
+
         options = ClaudeAgentOptions(
             # The task's own directory, so a relative path lands in the package
             # rather than in the repository. The agent used to start at the repo
@@ -1347,8 +1360,9 @@ class TaskRunner:
             # agent keeps what it already worked out instead of starting over.
             resume=resume_session,
             stderr=lambda line: self.emit("error", message=line[:500], fatal=False),
-            # Read by the skills' test helpers (game-story's `story.e2e`).
-            **({"env": {"DEX_SKIP_E2E": "1"}} if not self.task.e2e else {}),
+            # The run's environment: what it skips and who its writes are
+            # attributed to (see above).
+            **({"env": env} if env else {}),
         )
 
         self._native_hooks = self._on_claude(options.model)

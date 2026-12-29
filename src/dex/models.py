@@ -257,6 +257,21 @@ class Task:
         return (self.options or {}).get("e2e") is not False
 
     @property
+    def attribution(self) -> str | None:
+        """Who the work of this task is attributed to.
+
+        `dex` for the runs dex's own machinery set in motion — the ideation
+        cycle, a todo, and everything they start (`dex:` is the prefix only
+        dex's machinery writes, the same one the task boxes read). Otherwise
+        the person `created_by` recorded: a signed-in user's username, or a
+        remote sender's email. `None` when nobody is recorded, and the
+        attribution is left to whatever fallback the writing tool has.
+        """
+        if self.is_ideation or (self.created_by or "").startswith("dex:"):
+            return "dex"
+        return self.created_by
+
+    @property
     def project_wide(self) -> bool:
         return self.scope == "project"
 

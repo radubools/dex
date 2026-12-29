@@ -72,6 +72,7 @@ sequenceDiagram
 | `setting_sources` | `[]` | Ignore any local `.claude` config; the brief is the spec |
 | `mcp_servers` | `dex` → `ask_user`, `utility_proposals_enabled` | The only way the agent reaches the operator |
 | `can_use_tool` | policy, wrapped to emit diffs | See below |
+| `env` | `DEX_CREATED_BY` = `task.attribution`, plus `DEX_SKIP_E2E` when the chat turned e2e off | What the run's writes are signed with: `dex` for the runs dex's own machinery set in motion (the ideation cycle, a todo, and everything they start), the maker's username or email otherwise. The skills' utilities read it — the ontology skill's `kg.py` records `created_by` on every graph row |
 
 The whole run is bounded by `task_timeout_s`.
 
