@@ -147,6 +147,12 @@ class FakeLinear:
 
 @pytest.fixture
 async def setup(config, db, monkeypatch):
+    # The operator's key, and nothing else: a machine's own environment may
+    # carry the app credentials (its .zshrc exports them), and credentials()
+    # puts the app over the key — which would sign dex in as its app and make
+    # the "with the operator's key" tests below run as the app instead.
+    monkeypatch.delenv("LINEAR_CLIENT_ID", raising=False)
+    monkeypatch.delenv("LINEAR_CLIENT_SECRET", raising=False)
     monkeypatch.setenv("LINEAR_API_KEY", "lin_test")
     monkeypatch.setattr(TaskManager, "starting_up", property(lambda self: False))
     bus = EventBus(db)
