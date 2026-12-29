@@ -201,3 +201,110 @@ async def test_the_reviews_turn_emits_no_result_of_its_own(config, db):
 
     runner._observe(result())
     assert "result" in emitted
+
+
+class RunClient:
+    """A stand-in agent for `run()`: the brief's turn ends clean; the review
+    turn (the next query) does `review_fails` — `True` puts an erroring
+    result, `"hang"` never answers and the run's timeout catches it."""
+
+    prompts: list[str] = []
+    review_fails: bool | str = False
+
+    def __init__(self, options):
+        self.options = options
+        self.results: asyncio.Queue = asyncio.Queue()
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def query(self, prompt):
+        RunClient.prompts.append(prompt)
+        if len(RunClient.prompts) == 1:
+            self.results.put_nowait(result())
+        elif RunClient.review_fails == "hang":
+            await asyncio.sleep(30)  # the run's own timeout catches it here
+        elif RunClient.review_fails:
+            self.results.put_nowait(ResultMessage(
+                subtype="result", duration_ms=1, duration_api_ms=1, is_error=True,
+                num_turns=1, session_id="s", result="the provider rejected the call"))
+
+    async def receive_messages(self):
+        while True:
+            yield await self.results.get()
+
+
+async def settled_task(manager, task_id):
+    """The runner persists its final state in the background; wait for it."""
+    for _ in range(100):
+        stored = await manager.tasks.get(task_id)
+        if stored is not None and stored.state.terminal:
+            return stored
+        await asyncio.sleep(0.02)
+    return await manager.tasks.get(task_id)
+
+
+async def test_an_errored_review_turn_does_not_fail_the_run(manager, db, config, monkeypatch):
+    """The review is a safety net bolted on after the work: when its own call
+    errors, the task closes on the outcome the work before it earned — not
+    FAILED for the safety net's sake."""
+    monkeypatch.setattr("dex.runner.ClaudeSDKClient", RunClient, raising=False)
+    RunClient.prompts, RunClient.review_fails = [], True
+    task = await manager.submit("tell a story", title="Story", slug="story-x")
+    runner = TaskRunner(task, config, manager.bus, manager.tasks, SettingsStore(db))
+    runner.graph = manager.graph
+
+    await asyncio.wait_for(runner.run(), timeout=30)
+
+    stored = await settled_task(manager, task.id)
+    assert stored.state is TaskState.SUCCEEDED, stored.error
+    assert len(RunClient.prompts) == 2
+    assert RunClient.prompts[1].startswith("# Pre-finish check")
+
+
+async def test_a_timeout_during_the_review_turn_closes_on_the_work_before_it(
+        manager, db, config, monkeypatch):
+    """The same for the run's time limit catching the review's turn: the work
+    before it succeeded and its result is recorded — the run closes on that,
+    not failed for the optional turn's sake."""
+    monkeypatch.setattr("dex.runner.ClaudeSDKClient", RunClient, raising=False)
+    RunClient.prompts, RunClient.review_fails = [], "hang"
+    import dataclasses
+    cfg = dataclasses.replace(config, task_timeout_s=1.0)  # the config is frozen
+    task = await manager.submit("tell a story", title="Story", slug="story-x")
+    runner = TaskRunner(task, cfg, manager.bus, manager.tasks, SettingsStore(db))
+    runner.graph = manager.graph
+
+    await asyncio.wait_for(runner.run(), timeout=30)
+
+    stored = await settled_task(manager, task.id)
+    assert stored.state is TaskState.SUCCEEDED, stored.error
+
+
+async def test_an_errored_review_turn_announces_itself_and_fails_nothing(config, db):
+    bus = EventBus(db)
+    task = Task(problem="x", title="x", slug="x")
+    runner = TaskRunner(task, config, bus, TaskManager(config, bus, db).tasks, None)
+    emitted: list[tuple[str, dict]] = []
+    runner.emit = lambda type_, **data: emitted.append((type_, data))
+
+    def failed():
+        return ResultMessage(subtype="result", duration_ms=1, duration_api_ms=1, is_error=True,
+                             num_turns=1, session_id="s", result="the provider rejected the call")
+
+    runner._review_result = True
+    task.state = TaskState.RUNNING
+    runner._observe(failed())
+    # Not failed, and no error the panel would read as the run's ending...
+    assert task.state is TaskState.RUNNING
+    assert not any(t == "error" for t, _ in emitted)
+    # ...but said in the activity: the check is inconclusive, not silent.
+    assert any(t == "text" and "could not run" in d.get("text", "") for t, d in emitted)
+
+    # The same error on an ordinary turn still fails the run.
+    runner._observe(failed())
+    await runner.settled()
+    assert task.state is TaskState.FAILED

@@ -365,7 +365,11 @@ power todo); a survey, a split, an ideation run and a power task without a todo
 start nothing, so there is nothing for them to have missed starting. A parked
 or failed run gets none. The review's own turn emits no `result` of its own —
 the run's result is the turn before it — and it is harness-level, a turn in
-`_converse`, so it holds for every agent dex runs.
+`_converse`, so it holds for every agent dex runs. The turn can also do no
+harm: an error in the review's own call (a refusal, a limit) or the run's time
+limit catching it does not fail the run — the check is inconclusive, said in
+the activity, and the run closes on the outcome the work before it earned
+(`run._verdict`).
 
 ## Outcomes
 
