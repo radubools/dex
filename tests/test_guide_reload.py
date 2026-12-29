@@ -68,6 +68,12 @@ async def run_one(manager, task) -> str:
     before = len(CapturingClient.prompts)
     runner = TaskRunner(task, manager.config, manager.bus, manager.tasks, manager.settings)
     await runner.run()
+    # The runner persists its state changes in the background; the queue's
+    # worker waits for them before reading the row back (queue.py), and so
+    # must this: without the wait, the run's `running` write can land after
+    # the test's own `succeeded` one and undo it — the follow-up below then
+    # found the task still running and started nothing, at random.
+    await runner.settled()
     assert len(CapturingClient.prompts) > before, "the runner never sent a brief"
     return CapturingClient.prompts[-1]
 
