@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 #: The guide every project shares, at the workspace root. Not `AGENTS.md`
 #: there — that one is instructions for whoever is working on dex itself.
@@ -873,6 +874,116 @@ If the project instructions ask for rendered animations, still write the scene
 files exactly as specified, but do not attempt to render them, and record in
 your summary (and in any manifest the project asks for) that animations were not
 rendered because manim is unavailable in this environment.
+"""
+
+
+def finish_review_prompt(
+    *,
+    problem: str,
+    follow_ups: list[str],
+    skills: list[tuple[str, str, str]],
+    deps: list[dict[str, Any]],
+) -> str:
+    """The pre-finish review: the turn dex gives a task whose run is about to
+    close, before its final summary (runner._finish_review).
+
+    The facts for checking the request all the way through: what was asked
+    (the brief, and the follow-ups the run took), the skills the project has
+    on — each with the thread its work belongs in — and the tasks this one
+    started, continued or waits on. The agent does what the check shows
+    missed, itself or by starting or continuing the task that owns it, and
+    then ends its turn; a run that started work ends blocked and is resumed
+    to finish (deps.py). What it catches is the step skipped at the end: a
+    skill's mandatory final step (a TestFlight deploy) undone, a piece of the
+    request with no task in the thread that owns it.
+    """
+
+    def one_line(text: str | None, limit: int) -> str:
+        text = " ".join((text or "").split())
+        return text if len(text) <= limit else text[: limit - 1] + "…"
+
+    problem_block = one_line(problem, 2500) or "(the brief above — read it back)"
+    follow_block = (
+        "\n".join(f"- {one_line(f, 500)}" for f in follow_ups)
+        if follow_ups else "(none — the run took no follow-ups)"
+    )
+    skill_block = (
+        "\n".join(f"- `{name}` — {one_line(desc, 300)} — thread: {thread}"
+                  for name, desc, thread in skills)
+        if skills else "(none — the project has no skills on)"
+    )
+    if deps:
+        dep_lines = []
+        for d in deps:
+            line = (f"- “{d.get('title')}” ({d.get('package')}, "
+                    f"thread “{d.get('thread')}”): {d.get('state')} — "
+                    f"{'done' if d.get('done') else 'not done yet'}")
+            if d.get("error"):
+                line += f" — error: {one_line(str(d['error']), 200)}"
+            elif d.get("summary"):
+                line += f" — {one_line(str(d['summary']), 200)}"
+            dep_lines.append(line)
+        dep_block = "\n".join(dep_lines)
+    else:
+        dep_block = "(none — this task has started, continued or waits on nothing)"
+
+    return f"""\
+# Pre-finish check
+
+Your turn ended, and dex is about to close this task. Before it does, check
+the request all the way through: every part of it either done by this task or
+carried by the task that owns it, and every step the loaded skills make
+mandatory for the work you did, done. What the check shows missed is not
+optional — do it now, before the task closes.
+
+## The request
+
+{problem_block}
+
+## Follow-ups this run took
+
+{follow_block}
+
+## The skills this project has on
+
+Each is a capability with its own instructions; its `SKILL.md` (the path in
+your brief's skills list) is the whole of it, and says when its work is
+mandatory.
+
+{skill_block}
+
+## The tasks this task has started, continued or waits on
+
+{dep_block}
+
+## Check, in order
+
+1. **The request, part by part** (the follow-ups included): is every part
+   done by this task, or does a task in the thread that owns it carry it?
+   Work of another kind belongs in its skill's thread, not in your package:
+   look for it with `find_tasks` first; `continue_task` what already exists;
+   `start_task` what does not, giving it the `skill` — dex puts it in that
+   skill's thread.
+2. **The skills' own rules**: for each skill above whose work you touched,
+   read its `SKILL.md` and check what it makes mandatory for your kind of
+   work — a deploy, a report, a follow-up task. A mandatory step you skipped
+   is part of the request: do it now, the way its instructions say.
+3. **The tasks above**: does any of them owe this task something it still
+   needs — a failure to work around with `continue_task`, a result to fold in?
+
+## Then
+
+- **Something was missed**: do it — start or continue the missing tasks, or
+  do the step yourself when the skill says the task does it itself — then end
+  your turn saying what you did. A task that started or continued work ends
+  this turn blocked: dex holds it until they are done and resumes it to
+  review the results and finish. That is the point — the work gets done, and
+  you come back to it. Do not end your turn while missed work is still
+  unstarted.
+- **Nothing was missed**: start nothing new, re-run no check that passed. End
+  your turn — and if your last turn did not end with your final summary, write
+  it now: what you produced, how you verified it, what you delegated and to
+  which thread.
 """
 
 
