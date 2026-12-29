@@ -1,0 +1,8 @@
+{
+  "name": "ontology",
+  "description": "Extract the entities and relations a project's guide defines its constructs as \u2014 from what a task finds or is asked \u2014 and keep them in the project's persistent knowledge graph. Every add, modify and remove is attributed: dex for its own runs, the maker's username or email otherwise.",
+  "version": "fbf76f",
+  "updated": 1798583785.012707,
+  "requires": [],
+  "thread": "Ontology"
+}
