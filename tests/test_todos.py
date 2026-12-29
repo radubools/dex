@@ -190,17 +190,21 @@ def test_the_todo_state_is_not_terminal():
     assert Task(problem="p", title="t", slug="t", scope="todos").interactive
 
 
-def enable_power(config, project):
+def enable_skills(config, project):
+    """The skills a project with the ideation cycle has on, as real ones do:
+    `power` for the code changes its runs propose, `ideation` for the runs
+    themselves — todos._ideate starts each in the ideation skill's thread."""
     from dex import skills
     directory = config.project_dir(project)
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "skills.json").write_text(json.dumps({"skills": {"power": "abc"}}))
+    (directory / "skills.json").write_text(
+        json.dumps({"skills": {"power": "abc", "ideation": "abc"}}))
     assert "power" in skills.read_enabled(directory).skills
 
 
 @pytest.fixture
 async def project(manager, config):
-    enable_power(config, config.default_project)
+    enable_skills(config, config.default_project)
     return config.default_project
 
 
@@ -356,15 +360,17 @@ async def test_ideas_live_beside_the_assets_and_only_their_proposals_inside(mana
     assert (config.project_dir(project) / a.slug / "SPEC.md").is_file()
 
 
-async def test_ideation_always_runs_in_the_power_thread(manager, project, db):
+async def test_ideation_always_runs_in_the_ideation_thread(manager, project, db):
+    # Its own skill's thread (design 24 / the ideation skill): the project's
+    # data explored, not code changed in the Power thread.
     first = await manager.todos.discovery(project)
-    assert (await ThreadStore(db).get(first.thread_id)).title == "Power"
+    assert (await ThreadStore(db).get(first.thread_id)).title == "Ideation"
 
 
-async def test_a_thread_merely_starting_with_power_is_not_the_power_thread(manager, project, db):
-    await ThreadStore(db).create("Power · design", project)
+async def test_a_thread_merely_starting_with_the_name_is_not_the_ideation_thread(manager, project, db):
+    await ThreadStore(db).create("Ideation · notes", project)
     first = await manager.todos.discovery(project)
-    assert (await ThreadStore(db).get(first.thread_id)).title == "Power"
+    assert (await ThreadStore(db).get(first.thread_id)).title == "Ideation"
 
 
 async def test_adding_power_makes_its_thread_and_leaves_ideation_off(manager, project, db):

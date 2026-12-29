@@ -124,14 +124,18 @@ def free_port(ports) -> int:
 
 
 @needs_sandbox
-async def test_it_reaches_test_ports_and_no_other(run):
-    allowed, other = serve(free_port(sandbox.TEST_PORTS)), serve(free_port(range(4600, 4700)))
+async def test_it_reaches_the_machines_localhost_services(run):
+    """An ideation run scouts the machine's data: every database and local
+    service it may touch listens on a localhost port, so its sandbox spends
+    the one broad network allow there is — any port on localhost answers,
+    where a task's sandbox allows only the test ports."""
+    data, other = serve(free_port(sandbox.TEST_PORTS)), serve(free_port(range(4600, 4700)))
     try:
         curl = "curl -s -m 3 -o /dev/null -w %{{http_code}} http://localhost:{}/"
-        assert (await run.bash(curl.format(allowed.server_port))).stdout == "200"
-        assert (await run.bash(curl.format(other.server_port))).stdout != "200"
+        assert (await run.bash(curl.format(data.server_port))).stdout == "200"
+        assert (await run.bash(curl.format(other.server_port))).stdout == "200"
     finally:
-        allowed.shutdown()
+        data.shutdown()
         other.shutdown()
 
 

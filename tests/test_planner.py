@@ -91,50 +91,40 @@ def test_a_run_that_claims_to_be_tool_less_has_no_tools():
 
 
 def test_the_planner_asks_for_structured_output_and_uses_it(monkeypatch):
-    """The plan comes back as `structured_output`, parsed by the CLI against
-    PLAN_SCHEMA; the reply's prose is not scraped when it is there."""
+    """The plan comes back as the schema's structured output — `one_shot` asks
+    the harness for it against PLAN_SCHEMA — and is used as it stands; the
+    reply's prose is not scraped when it is there."""
     import asyncio
     from types import SimpleNamespace
-
-    from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
     from dex import planner
 
     seen = {}
 
-    async def fake_query(prompt, options):
-        seen["options"] = options
-        yield AssistantMessage(content=[TextBlock(text="not json at all")], model="m")
-        yield ResultMessage(
-            subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
-            session_id="s", structured_output={
-                "tasks": [{"title": "Sword", "problem": "Make a sword.", "slug": "sword"}],
-                "notes": "one task"},
-        )
+    async def fake_one_shot(model, system, prompt, schema=None, config=None):
+        seen["schema"] = schema
+        seen["system"] = system
+        return "not json at all", {
+            "tasks": [{"title": "Sword", "problem": "Make a sword.", "slug": "sword"}],
+            "notes": "one task"}
 
-    monkeypatch.setattr(planner, "query", fake_query)
+    monkeypatch.setattr(planner, "one_shot", fake_one_shot)
     config = SimpleNamespace(fake_agent=False, planner_model="m", workspace="/tmp")
     plan = asyncio.run(planner.plan_from_message("make a sword", config, existing=[]))
     assert [t.slug for t in plan.tasks] == ["sword"] and plan.notes == "one task"
-    assert seen["options"].output_format == {"type": "json_schema", "schema": planner.PLAN_SCHEMA}
-    assert seen["options"].tools == []
+    assert seen["schema"] is planner.PLAN_SCHEMA
 
 
 def test_a_reply_without_structured_output_is_still_parsed(monkeypatch):
     import asyncio
     from types import SimpleNamespace
 
-    from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
-
     from dex import planner
 
-    async def fake_query(prompt, options):
-        yield AssistantMessage(content=[TextBlock(
-            text='```json\n{"tasks": [{"title": "Shield", "problem": "Make a shield."}]}\n```')], model="m")
-        yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False,
-                            num_turns=1, session_id="s")
+    async def fake_one_shot(model, system, prompt, schema=None, config=None):
+        return '```json\n{"tasks": [{"title": "Shield", "problem": "Make a shield."}]}\n```', None
 
-    monkeypatch.setattr(planner, "query", fake_query)
+    monkeypatch.setattr(planner, "one_shot", fake_one_shot)
     config = SimpleNamespace(fake_agent=False, planner_model="m", workspace="/tmp")
     plan = asyncio.run(planner.plan_from_message("make a shield", config, existing=[]))
     assert [t.title for t in plan.tasks] == ["Shield"]

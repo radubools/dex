@@ -515,7 +515,10 @@ def test_the_ideation_switch_reaches_the_project(client):
     assert client.post("/api/projects/algorithms/ideation", json={}).status_code == 409
 
     directory = client.config.project_dir("algorithms")
-    (directory / "skills.json").write_text('{"skills": {"power": "abc"}}', encoding="utf-8")
+    # Both skills a real project has: the switch arms an ideation run, which
+    # starts in the ideation skill's thread.
+    (directory / "skills.json").write_text(
+        '{"skills": {"power": "abc", "ideation": "abc"}}', encoding="utf-8")
 
     assert client.put("/api/projects/algorithms/ideation", json={"enabled": True}).json()["enabled"] is True
     assert client.get("/api/projects/algorithms/ideation/status").json()["enabled"] is True

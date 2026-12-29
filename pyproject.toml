@@ -65,6 +65,9 @@ tasks = [
     # directly (they also arrive with laya-mlx, but only on a machine with that extra).
     "huggingface_hub>=0.24",
     "tokenizers>=0.20",
+    # The MailRAG skills' stores: `clusters` and `indexer` connect with psycopg 3.
+    # The binary wheel bundles libpq, so no compiler is needed to add it.
+    "psycopg[binary]>=3.1",
 ]
 # Typed decisions from a local model, for the `laya-decisions` skill. An extra
 # for the same reason manim is: it pulls mlx, which ships arm64 macOS wheels

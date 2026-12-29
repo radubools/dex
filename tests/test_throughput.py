@@ -228,7 +228,11 @@ async def test_the_runner_times_a_streamed_claude_message(runner, db, monkeypatc
 
 async def test_the_runner_times_an_opencode_step_reported_after_its_tool(runner, db, monkeypatch):
     run, _ = runner
-    run.task.model = "oc:local/qwen"
+    # A non-local `oc:` model: a local one's stats come from the model router's
+    # own counts, not the agent's messages (the runner ignores usage for them —
+    # `runner._accrue`), so the step the timing here is of is an agent-reported
+    # one, which is what this test has always been about.
+    run.task.model = "oc:glm-4.6"
     clock = [0.0]
     monkeypatch.setattr(time, "time", lambda: clock[0])
 
@@ -238,17 +242,32 @@ async def test_the_runner_times_an_opencode_step_reported_after_its_tool(runner,
     run._translate(stream("content_block_delta", index=1, delta={"type": "thinking_delta", "thinking": "hm"}))
     clock[0] = 3.0
     run._translate(stream("content_block_stop", index=1))
-    run._translate(AssistantMessage(content=[ToolUseBlock(id="t1", name="Read", input={})], model="oc:local/qwen"))
+    run._translate(AssistantMessage(content=[ToolUseBlock(id="t1", name="Read", input={})], model="oc:glm-4.6"))
     clock[0] = 30.0
     run._translate(UserMessage(content=[ToolResultBlock(tool_use_id="t1", content="ok", is_error=False)]))
     clock[0] = 30.1
-    run._translate(AssistantMessage(content=[], model="oc:local/qwen", message_id="oc-1",
+    run._translate(AssistantMessage(content=[], model="oc:glm-4.6", message_id="oc-1",
                                     usage={"input_tokens": 100, "output_tokens": 50}))
     await asyncio.sleep(0.3)
 
     row = await db.pool.fetchrow("SELECT * FROM task_throughput WHERE task_id = $1", run.task.id)
     assert row["in_seconds"] == pytest.approx(1.0) and row["in_tokens"] == 100
     assert row["out_seconds"] == pytest.approx(2.0) and row["out_tokens"] == 50
+
+
+async def test_a_local_models_step_is_not_timed_from_the_agents_messages(runner, db):
+    """The router counts a local model's requests itself, per task; the
+    agent's reports of them add up wrong (a task showed a fifteen-million-
+    token context), so they are ignored here entirely."""
+    run, _ = runner
+    run.task.model = "oc:local/qwen"
+
+    run._translate(AssistantMessage(content=[], model="oc:local/qwen", message_id="oc-1",
+                                    usage={"input_tokens": 100, "output_tokens": 50}))
+    await asyncio.sleep(0.1)
+
+    row = await db.pool.fetchrow("SELECT * FROM task_throughput WHERE task_id = $1", run.task.id)
+    assert row is None
 
 
 # ------------------------------------------------------------ the rollup

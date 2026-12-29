@@ -280,25 +280,23 @@ def test_with_routing_off_a_message_stays_where_it_was_typed(client, monkeypatch
 
 
 def test_the_router_takes_its_structured_output(monkeypatch):
-    """The route arrives as `structured_output` (ROUTE_SCHEMA) and is checked like a parsed reply."""
-    from claude_agent_sdk import ResultMessage
-
+    """The route arrives as the schema's structured output (`one_shot` asks the
+    harness for it against ROUTE_SCHEMA) and is checked like a parsed reply."""
     from dex import router
 
     seen = {}
 
-    async def fake_query(prompt, options):
-        seen["options"] = options
-        yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1, is_error=False, num_turns=1,
-                            session_id="s", structured_output={"intent": "skill", "skill": "game-music", "reason": "music"})
+    async def fake_one_shot(model, system, prompt, schema=None, config=None):
+        seen["schema"] = schema
+        return "", {"intent": "skill", "skill": "game-music", "reason": "music"}
 
-    monkeypatch.setattr(router, "query", fake_query)
+    monkeypatch.setattr(router, "one_shot", fake_one_shot)
     config = Row(fake_agent=False, planner_model="m", workspace="/tmp")
     full = [{"id": "t1", "state": "done", "title": "t", "thread": "Main"}]
     got = asyncio.run(router.route_message("a battle theme", config, here=main, threads=threads, tasks=full,
                                            skills=["game-music"], guide="", declared=declared))
     assert got is not None and got.thread_id == "s"
-    assert seen["options"].output_format["schema"] is router.ROUTE_SCHEMA and seen["options"].tools == []
+    assert seen["schema"] is router.ROUTE_SCHEMA
 
 
 def test_a_structured_route_is_checked_like_any_other():

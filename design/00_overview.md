@@ -180,6 +180,7 @@ flowchart TB
 | `prompts` | System prompts and briefs |
 | `planner` | Message → plan of tasks |
 | `router` | Which task or thread a message belongs in |
+| `once` | One tool-less completion for the planner and the router, on the harness the model lives on |
 | `sources` | A document's shape — outline, search, bounded peek |
 | `web_sources` | Fetching a URL, and the guard that refuses most of them |
 | `surveyor` | The survey's tool surface, and when a message gets one |

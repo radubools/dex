@@ -127,6 +127,7 @@ erDiagram
         text wake_note "told on waking"
         int priority "woken tasks claimed first"
         jsonb options "run options, inherited: e2e"
+        text created_by "who set it in motion: a user, or dex:<kind>"
     }
     task_messages {
         text id PK
