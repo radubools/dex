@@ -1072,6 +1072,55 @@ class TaskRunner:
 
     # ------------------------------------------------------------------- run
 
+    async def _verdict(self) -> None:
+        """How a run that ended without an exception closes: the outcome its
+        work earned. A timeout that catches the pre-finish review's turn closes
+        the run with this too — that turn is the optional one, given after the
+        work was done and its result recorded, so the run closes on the work
+        before it rather than failing for the safety net's sake."""
+        # Failed or paused mid-run (a limit the CLI refused to spend
+        # against): the run said so already and its state is what shows.
+        # Neither ends the task, so neither gets a finished time.
+        if self.task.state not in (TaskState.FAILED, TaskState.PAUSED):
+            self.task.finished_at = time.time()
+            self.task.activity = None
+        if self.task.state in (TaskState.FAILED, TaskState.PAUSED):
+            pass
+        # Work it started or continued is not done yet (or it asked to wait):
+        # blocked, holding nothing, until dex wakes it to review and finish
+        # (deps.py). Not judged yet -- its own work is not done either. The
+        # same for a chat: it is not done before what it asked for is.
+        elif waiting := await self._unfinished_dependencies():
+            self.task.state = TaskState.BLOCKED
+            self.task.activity = f"waiting on {len(waiting)} task{'s' if len(waiting) != 1 else ''}"
+            # The state writes still in flight (`set_state` writes in the
+            # background) land first, or one of them can put the row back
+            # to running after the park wrote blocked.
+            await self.settled()
+            await self.graph.park(self.task, waiting)
+            # Whether this half of the work wrote anything, recorded on
+            # the event so the record shows what each half did.
+            self.emit("task_state", state=TaskState.BLOCKED.value, activity=self.task.activity,
+                      waitingOn=list(waiting),
+                      wrote=bool(self.task.builds_package
+                                 and self._wrote_anything(self._artifacts_before)))
+        # A clean exit is not always a result: a split that added no todos
+        # never happened, however calmly the run said so.
+        elif self.task.is_todos and not self._added_todos:
+            self._fail("The request was not split: no todos were added.")
+        else:
+            # Writing nothing is not failing: a task may be asked only a
+            # question, and answering it is a result in itself.
+            self.set_state(TaskState.SUCCEEDED)
+        # After the verdict, so a run that failed its own checks does not
+        # publish a helper it wrote on the way. Only a task that finished
+        # clean gets its promotion materialised for everybody.
+        if self.task.state is TaskState.SUCCEEDED:
+            if self.task.is_design:
+                self._adopt_drafts()
+            else:
+                self._resync_skills()
+
     async def run(self) -> None:
         self.task.started_at = time.time()
         self.task_dir.mkdir(parents=True, exist_ok=True)
@@ -1397,7 +1446,17 @@ class TaskRunner:
                 )
             raise
         except TimeoutError:
-            self._fail(f"timed out after {self.config.task_timeout_s:.0f}s")
+            if self._review_result:
+                # The timeout caught the pre-finish review's turn — the
+                # optional one, given after the work was done and its result
+                # recorded. A safety net does not fail the run it was
+                # checking: close on the outcome the work before it earned,
+                # the same way a clean end does.
+                self.emit("text", text="The pre-finish check was cut short by the task's time "
+                                       "limit; the task closes on the work before it.")
+                await self._verdict()
+            else:
+                self._fail(f"timed out after {self.config.task_timeout_s:.0f}s")
         except Exception as exc:  # surfaced to the operator, never swallowed
             text = f"{type(exc).__name__}: {exc}"
             # A refusal from the CLI's raw path arrives raised rather than
@@ -1407,47 +1466,7 @@ class TaskRunner:
             else:
                 self._fail(text)
         else:
-            # Failed or paused mid-run (a limit the CLI refused to spend
-            # against): the run said so already and its state is what shows.
-            # Neither ends the task, so neither gets a finished time.
-            if self.task.state not in (TaskState.FAILED, TaskState.PAUSED):
-                self.task.finished_at = time.time()
-                self.task.activity = None
-            if self.task.state in (TaskState.FAILED, TaskState.PAUSED):
-                pass
-            # Work it started or continued is not done yet (or it asked to wait):
-            # blocked, holding nothing, until dex wakes it to review and finish
-            # (deps.py). Not judged yet -- its own work is not done either. The
-            # same for a chat: it is not done before what it asked for is.
-            elif waiting := await self._unfinished_dependencies():
-                self.task.state = TaskState.BLOCKED
-                self.task.activity = f"waiting on {len(waiting)} task{'s' if len(waiting) != 1 else ''}"
-                # The state writes still in flight (`set_state` writes in the
-                # background) land first, or one of them can put the row back
-                # to running after the park wrote blocked.
-                await self.settled()
-                await self.graph.park(self.task, waiting)
-                # Whether this half of the work wrote anything, recorded on
-                # the event so the record shows what each half did.
-                self.emit("task_state", state=TaskState.BLOCKED.value, activity=self.task.activity,
-                          waitingOn=list(waiting),
-                          wrote=bool(self.task.builds_package and self._wrote_anything(before)))
-            # A clean exit is not always a result: a split that added no todos
-            # never happened, however calmly the run said so.
-            elif self.task.is_todos and not self._added_todos:
-                self._fail("The request was not split: no todos were added.")
-            else:
-                # Writing nothing is not failing: a task may be asked only a
-                # question, and answering it is a result in itself.
-                self.set_state(TaskState.SUCCEEDED)
-            # After the verdict, so a run that failed its own checks does not
-            # publish a helper it wrote on the way. Only a task that finished
-            # clean gets its promotion materialised for everybody.
-            if self.task.state is TaskState.SUCCEEDED:
-                if self.task.is_design:
-                    self._adopt_drafts()
-                else:
-                    self._resync_skills()
+            await self._verdict()
         finally:
             self._stop_proxy_stats()
             try:
@@ -2792,12 +2811,23 @@ class TaskRunner:
                 self.task.tokens = counts
                 asyncio.create_task(self._store_tokens(counts))
             self.task.turns = message.num_turns
-            if review and not message.is_error:
+            if review:
                 # The pre-finish review's turn closes no result of its own:
                 # the run's result is the turn before it — its summary — or,
                 # when the review started work, the resumed run's. What the
-                # review says is activity, not a second ending, so it emits no
-                # result the panel shows or a thread posts.
+                # review says is activity, not a second ending. An error in
+                # the review's own turn is no exception: the check is a safety
+                # net bolted on after the work is done, and a safety net that
+                # cannot run must not fail the run it was checking — the check
+                # is inconclusive, and the run closes on the outcome the work
+                # before it earned (`run._verdict`). Said in the activity, so
+                # the skipped check is not silent.
+                if message.is_error:
+                    self.emit("text", text=(
+                        "The pre-finish check could not run "
+                        f"({(message.result or 'no reason given').strip()[:200]}): "
+                        "a safety net does not fail the run — the task closes "
+                        "on the outcome the work before it earned."))
                 return
             if self.task.is_survey and isinstance(message.structured_output, dict):
                 message.result = json.dumps(message.structured_output)
