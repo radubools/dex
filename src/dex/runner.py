@@ -57,7 +57,7 @@ from .permissions import PermissionPolicy
 from .prompts import (
     DESIGN_SYSTEM, GENERATION_SYSTEM, IDEATION_SYSTEM, SURVEY_SYSTEM, TODOS_SYSTEM, ideation_prompt,
     power_prompt, power_system, todos_prompt,
-    design_prompt, generation_prompt, survey_prompt,
+    design_prompt, finish_review_prompt, generation_prompt, survey_prompt,
 )
 from .usage import is_usage_limit_error, limit_pause_note, provider_window, resets_in
 
@@ -331,6 +331,18 @@ class TaskRunner:
         #: Rollup writes keep their order: naming a skill must follow what it moves.
         self._usage_lock = asyncio.Lock()
         self._added_todos = 0
+        #: The follow-ups this run took while it worked (notes and live chat
+        #: messages), in order: the pre-finish review checks them against the
+        #: request (`_finish_review`).
+        self._run_notes: list[str] = []
+        #: Whether the pre-finish review has been given this run already: once
+        #: per run, so a task that ends after it is not held open by it again.
+        self._finish_checked = False
+        #: Set while the pre-finish review's turn is the one running: its
+        #: ResultMessage closes no result the panel or a thread shows (the run
+        #: closes on the turn before it, or on the resumed run's when the
+        #: review started work). Cleared when an interjection cuts the turn.
+        self._review_result = False
         #: A write's lines, until its tool says it happened (changes.py).
         self._pending_changes: dict[str, FileChange] = {}
         self._changed_paths: set[str] = set()
@@ -1986,10 +1998,92 @@ class TaskRunner:
             if options:
                 self.task.options = {**(self.task.options or {}), **options}
                 await self.store.set_options(self.task.id, self.task.options)
+            self._run_notes.extend(held)
             self.emit("task_message_delivered", count=len(held), startedTaskId=self.task.id)
             self.emit("text", text=f"A follow-up note arrived: taking it into account now "
                                    f"({len(held)} note{'s' if len(held) != 1 else ''}).")
         return held
+
+    # ------------------------------------------------------------- finish check
+
+    def _finish_review_applies(self) -> bool:
+        """Whether a run gets the pre-finish review: the scopes that carry the
+        tools to start or continue tasks, since the review's remedy is to
+        delegate the missed work. A survey only answers, a split only adds
+        todos, an ideation run proposes and logs, and a power task without a
+        todo starts none either: nothing for them to have missed starting."""
+        if self.task.is_survey or self.task.is_todos or self.task.is_ideation:
+            return False
+        return not (self.task.is_power and not self.task.todo)
+
+    def _finish_problem(self) -> str:
+        """The request the review checks against: the brief — for a design turn
+        the message it carries, since its problem is the packed conversation."""
+        if self.task.is_design:
+            return self.task.design_payload()["message"]
+        return self.task.problem or ""
+
+    def _finish_skill_list(self) -> list[tuple[str, str, str]]:
+        """(name, description, thread) of every skill the project has on.
+
+        A skill that declares no thread still gets one named for it the first
+        time its work is started (deps.skill_thread), so every skill here names
+        the thread its work belongs in.
+        """
+        from .deps import skill_thread_title  # noqa: PLC0415
+
+        project_dir = self.task.project_dir(self.config.assets_dir, self.config.default_project)
+        threaded = skills.thread_skills(self.config.workspace, project_dir)
+        found = []
+        for name, version in skills.read_enabled(project_dir).skills.items():
+            skill = skills.find(self.config.workspace, name, version)
+            if skill is None:
+                continue
+            thread = threaded[name].thread if name in threaded else skill_thread_title(name)
+            found.append((name, skill.description, thread))
+        return found
+
+    async def _finish_dep_list(self) -> list[dict[str, Any]]:
+        """The tasks this one started, continued or waits on, and where they stand."""
+        if self.graph is None:
+            return []
+        try:
+            ids = await self.graph.store.of(self.task.id)
+            return await self.graph.statuses(ids[-20:]) if ids else []
+        except Exception:
+            log.exception("could not read the dependencies of %s for its finish review", self.task.id)
+            return []
+
+    async def _finish_review(self) -> str | None:
+        """The pre-finish stage's review turn, or None when the run may end.
+
+        Once per run, at the point the run would otherwise close: the request
+        and the follow-ups it took, the skills the project has on — each with
+        the thread its work belongs in — and the tasks this one started,
+        continued or waits on, for the agent to check that nothing the request
+        asks for was left undone or unstarted, and to do what was missed
+        before the summary (`_converse` gives it as the turn before the end).
+        A run that starts work there ends blocked and is resumed to finish;
+        one that finds nothing missed ends with its summary, as before.
+        """
+        if (self._finish_checked or not self._finish_review_applies() or self.graph is None
+                or self.task.state in (TaskState.FAILED, TaskState.PAUSED)):
+            return None
+        self._finish_checked = True
+        try:
+            self.emit("text", text="Pre-finish check: verifying the request was carried through "
+                                   "before the summary.")
+            return finish_review_prompt(
+                problem=self._finish_problem(),
+                follow_ups=self._run_notes[-5:],
+                skills=self._finish_skill_list(),
+                deps=await self._finish_dep_list(),
+            )
+        except Exception:
+            # The check is a safety net, not a gate: a failure to build it lets
+            # the run close as it would have, rather than failing the task.
+            log.exception("could not build the finish review for %s", self.task.id)
+            return None
 
     async def _converse(self, client: ClaudeSDKClient) -> None:
         """Run a task: its turns, plus whatever a person types meanwhile.
@@ -2027,6 +2121,11 @@ class TaskRunner:
             nonlocal due, interrupted, idle
             while True:
                 text = await inbox.get()
+                # The pre-finish review checks the follow-ups against the
+                # request: a live message is one of the follow-ups. It also
+                # cuts the review turn short, whose result then never comes.
+                self._run_notes.append(text)
+                self._review_result = False
                 # Stop the turn under way and wait for it to wind down, so its
                 # result is not taken for the new turn's.
                 interrupted = asyncio.Event()
@@ -2129,6 +2228,14 @@ class TaskRunner:
                                               + "; ".join(jobs.values()))[:200]
                         if self.task.state is TaskState.RUNNING:
                             self.set_state(TaskState.RUNNING)
+                        continue
+                    # The pre-finish stage: once per run, before the run closes,
+                    # the agent checks the request against the skills and the
+                    # tasks it started, and does anything they show missed.
+                    if not self._park_on and (review := await self._finish_review()) is not None:
+                        due += 1
+                        self._review_result = True
+                        await self._query(client, review)
                         continue
                     break
         finally:
@@ -2743,6 +2850,8 @@ class TaskRunner:
             return
 
         if isinstance(message, ResultMessage):
+            review = self._review_result
+            self._review_result = False
             # The agent's own total supersedes the running estimate — except
             # for local models, whose cost and tokens the router counts from
             # the requests themselves.
@@ -2763,6 +2872,13 @@ class TaskRunner:
                 self.task.tokens = counts
                 asyncio.create_task(self._store_tokens(counts))
             self.task.turns = message.num_turns
+            if review and not message.is_error:
+                # The pre-finish review's turn closes no result of its own:
+                # the run's result is the turn before it — its summary — or,
+                # when the review started work, the resumed run's. What the
+                # review says is activity, not a second ending, so it emits no
+                # result the panel shows or a thread posts.
+                return
             if self.task.is_survey and isinstance(message.structured_output, dict):
                 message.result = json.dumps(message.structured_output)
             if self.task.is_survey and self.task.thread_id and message.result:

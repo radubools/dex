@@ -338,6 +338,35 @@ a slow write never blocks the agent loop.
 
 ---
 
+## The pre-finish check
+
+A run does not close on its last turn alone. When the turn ends with nothing
+holding it open — no note to take, no background work left, no park — the agent
+is given one more turn, the **review** (`runner._finish_review`,
+`prompts.finish_review_prompt`), once per run. It carries:
+
+- the request (the brief, or a design turn's message) and the follow-ups the
+  run took while it worked;
+- the skills the project has on, each with the thread its work belongs in;
+- the tasks this one started, continued or waits on, and where they stand.
+
+The agent checks the request all the way through: every part of it done by this
+task or carried by the task that owns it, and every step the loaded skills make
+mandatory for the work done. What it catches is the step skipped at the end — a
+skill's mandatory final step (a game's TestFlight deploy) undone, a piece of
+the request with no task in the thread that owns it. What was missed is done
+before the summary: by the task itself, or by starting or continuing the task
+that owns it — a run that starts work ends blocked and is resumed to finish
+(doc 18). Nothing missed: the run closes on the summary of the turn before, as
+it always did.
+
+The scopes that carry the task tools get one (package, project, chat, design, a
+power todo); a survey, a split, an ideation run and a power task without a todo
+start nothing, so there is nothing for them to have missed starting. A parked
+or failed run gets none. The review's own turn emits no `result` of its own —
+the run's result is the turn before it — and it is harness-level, a turn in
+`_converse`, so it holds for every agent dex runs.
+
 ## Outcomes
 
 ```mermaid

@@ -4,6 +4,11 @@ Changes to dex itself, newest first: one line per feature or change, then the
 files it touched. No line numbers or code. This is the list for porting the same
 changes to destiny, the other dex instance.
 
+## 2026-12-29
+
+- Every task now has a pre-finish stage before its final summary: when a run's turn ends with nothing else holding it open (no note to take, no background work, no park), the agent gets one more turn — the review — carrying the request, the follow-ups the run took, the skills the project has on (each with the thread its work belongs in) and the tasks it started, continued or waits on, and asked to check that everything the request asks for was done or delegated, and to do anything missed before the summary: itself, or by starting or continuing the task that owns it, which ends the run blocked and resumes it to finish. What it catches is the step skipped at the end — a skill's mandatory final step (a game's TestFlight deploy) undone, a piece of the request with no task in the thread that owns it. Once per run, for every scope that carries the task tools (package, project, chat, design, a power todo); surveys, splits, ideation runs and power tasks without a todo skip it, and so do parked and failed runs. The review's own turn emits no `result` event of its own (the run's result is the turn before it), and it is harness-level — a turn in `_converse` — so it holds for every agent.
+  Files: `src/dex/runner.py`, `src/dex/prompts.py`, `tests/test_finish_check.py`, `design/03_agent_runner.md`
+
 ## 2026-12-13
 
 - The power brief for a run that ships as a pull request now says outright that any file the change needs is its to edit (dex's source, skills, tests, scripts, the web UI, `design/`), with `CHANGELOG.md` the one exception; AGENTS.md says the same.
