@@ -70,19 +70,36 @@ pass no longer polls (see above).
 ## Viewers
 
 The page shows files with dex's own viewers. `remote/web/vite.app.config.ts`
-imports `web/src/components/Viewer.tsx` (and what it imports) into the app
-bundle, redirecting their `../api` and `../assetChanges` to
-`remote/web/src/app/viewers/` and building their CSS from `web/src/styles.css`
-(rules naming a class those files use, scoped under `.dex-viewer`). Files sit
-under a made-up root `pkg/`. `sync_files` supplies what dex's server answers
-on request: a Firebase download token per object (the URL is in the task's
-`files` list, readable only by people granted the project), the widget per
-file (`widgets.resolve_many` on the real asset path; the bundle uploaded once
-per build, remembered in the `remote_widgets` setting), a table sidecar
-(`tables.read_page`, up to 5,000 rows a sheet, 8 MB) and animation info
-(`animation.describe`; a GIF gets no sections and one speed, as re-timing is
-server-side). Mermaid loads from jsDelivr at dex's version, because the bundle
-is one module imported from a blob URL and cannot load chunks of its own.
+imports `web/src/components/Viewer.tsx`, `FamilyGraph.tsx` and
+`KnowledgeGraph.tsx` (and what they import) into the app bundle, redirecting
+their `../api` and `../assetChanges` to `remote/web/src/app/viewers/` and
+building their CSS from `web/src/styles.css` (rules naming a class those files
+use, scoped under `.dex-viewer`). Files sit under a made-up root `pkg/`.
+`sync_files` supplies what dex's server answers on request: a Firebase download
+token per object (the URL is in the task's `files` list, readable only by
+people granted the project), the widget per file (`widgets.resolve_many` on the
+real asset path; the bundle uploaded once per build, remembered in the
+`remote_widgets` setting), a table sidecar (`tables.read_page`, up to 5,000
+rows a sheet, 8 MB) and animation info (`animation.describe`; a GIF gets no
+sections and one speed, as re-timing is server-side). Mermaid loads from
+jsDelivr at dex's version, because the bundle is one module imported from a
+blob URL and cannot load chunks of its own.
+
+## Knowledge graph
+
+A project's ontology — its constructs as entities, their relations as edges —
+lives in the project's own Postgres database (the ontology skill's `kg`
+schema; `src/dex/kg.py` reads it). The page draws it with the same
+`KnowledgeGraph` component the local UI uses, from a mirror: each tick, for
+each served project, `mirror_ontology` reads the graph and writes it to
+`projects/<slug>/ontology/graph` (nodes, edges, `updatedAt`) only when its
+digest changed — the digest of the last write stays in the
+`ontology_hash:<slug>` setting — so an idle project costs the page one read.
+A project with no graph database is skipped; if its database goes away the
+last copy stands rather than being blanked. The rules let anyone granted the
+project read it. The page's graph view carries the two controls the local one
+has: a time period (only the nodes and edges added in the window) and a
+multi-select of the usernames that added edges.
 
 ## Improvement opportunities
 

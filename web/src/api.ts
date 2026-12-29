@@ -3,7 +3,7 @@ import type {
   AnimationInfo, FeedResponse, GuideResponse, Project, ProjectsResponse, Settings,
   SettingsResponse, Task, TaskMessage, Thread, ThreadSummary, DesignReply,
   PackageEntry, TagCount, UploadBatch, SkillsResponse, SkillVersion, TaskGraph,
-  Routed, LineageResponse,
+  Routed, LineageResponse, KgGraph,
 } from './types'
 
 /**
@@ -715,6 +715,11 @@ export const getTaskLineage = (taskId: string) =>
 /** The project's lineage graph (the Lineage view): tasks + dotted links. */
 export const getLineage = (project: string) =>
   request<TaskGraph>(`/api/lineage?project=${encodeURIComponent(project)}`)
+
+/** The project's knowledge graph (the Knowledge graph view): the ontology
+ * skill's entities and relations, in the task graph's shapes. */
+export const getKnowledgeGraph = (project: string) =>
+  request<KgGraph>(`/api/kg?project=${encodeURIComponent(project)}`)
 
 /** The task's lineage neighbourhood: the task and its lineage partners, drawn dotted. */
 export const getTaskLineageGraph = (taskId: string) =>

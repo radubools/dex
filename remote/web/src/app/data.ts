@@ -9,6 +9,7 @@
 import type { User } from 'firebase/auth'
 import type { Timestamp } from 'firebase/firestore'
 import type { AppContext, Fb, Profile } from '../firebase'
+import type { KgGraph } from '../../../../web/src/types'
 import { NO_PUBSUB, forgetToken, setNeedConsent } from '../tokens'
 
 export type Project = {
@@ -220,6 +221,15 @@ export async function subtaskEventsOf(slug: string, root: string, chain: string,
     ),
   )
   return snap.docs.map((d) => ({ ...d.data(), id: d.id }) as TaskEvent)
+}
+
+/** The project's knowledge graph, mirrored by local dex (src/dex/remote.py)
+ *  from the ontology skill's database; null until there is one to mirror. */
+export async function ontologyOf(slug: string): Promise<KgGraph | null> {
+  const { f, db } = fb
+  const snap = await f.getDoc(f.doc(db, 'projects', slug, 'ontology', 'graph'))
+  const data = snap.data()
+  return data ? ({ project: slug, ...data } as unknown as KgGraph) : null
 }
 
 function newId(): string {

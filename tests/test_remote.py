@@ -862,6 +862,40 @@ async def test_a_game_chat_message_becomes_a_chat_task(bridge, db, tmp_path, mon
     assert "no game chat" in google.docs["projects/ml/requests/chat-0002"]["reason"]
 
 
+async def test_the_knowledge_graph_is_mirrored_only_when_it_changes(bridge, db, graph_db, kg_dsn):
+    made, google, *_ = bridge
+    await SettingsStore(db).set("kg:ml", kg_dsn)
+
+    # An empty graph mirrors as an empty graph, once.
+    await made.mirror_ontology("ml")
+    doc = google.docs["projects/ml/ontology/graph"]
+    assert doc["project"] == "ml" and doc["nodes"] == [] and doc["edges"] == []
+    commits = len(google.commits)
+
+    # Unchanged, it is not written again — an idle project costs one read.
+    await made.mirror_ontology("ml")
+    assert len(google.commits) == commits
+
+    # What a task wrote lands on the page, with its attribution.
+    await graph_db.execute(
+        """INSERT INTO kg.entities (id, type, name, normal_name, created_by)
+           VALUES (1, 'civilization', 'Rome', 'rome', 'dex'),
+                  (2, 'figure', 'Augustus', 'augustus', 'stefana')""")
+    await graph_db.execute(
+        """INSERT INTO kg.relations (src, dst, relation, confidence, created_by)
+           VALUES (1, 2, 'ruled', 0.9, 'dex')""")
+    await made.mirror_ontology("ml")
+    doc = google.docs["projects/ml/ontology/graph"]
+    assert [n["title"] for n in doc["nodes"]] == ["Rome", "Augustus"]
+    assert doc["nodes"][0]["createdBy"] == "dex"
+    assert [(e["from"], e["to"], e["relation"]) for e in doc["edges"]] == [("1", "2", "ruled")]
+    assert len(google.commits) == commits + 1
+
+    # A project with no graph database at all is skipped, not failed.
+    await made.mirror_ontology("nosuchproject")
+    assert "projects/nosuchproject/ontology/graph" not in google.docs
+
+
 async def test_page_tasks_still_never_mirror_prose(bridge, db):
     made, google, manager, bus = bridge
     _authorise(google, "op@x.com", "user", "ml")

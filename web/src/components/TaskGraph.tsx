@@ -62,7 +62,7 @@ function DayStepper({ back, onChange }: { back: number; onChange: (back: number)
  */
 function narrowed(g: Graph, states: string[]): Graph {
   if (states.length === 0) return g
-  const kept = new Set(g.nodes.filter((n) => n.kind !== 'request' && states.includes(n.state)).map((n) => n.id))
+  const kept = new Set(g.nodes.filter((n) => n.kind !== 'request' && states.includes(n.state ?? '')).map((n) => n.id))
   const asked = new Set(g.edges.flatMap((e) => (kept.has(e.to) ? [e.from] : kept.has(e.from) ? [e.to] : [])))
   return { ...g, nodes: g.nodes.filter((n) => kept.has(n.id) || (n.kind === 'request' && asked.has(n.id))) }
 }
@@ -84,7 +84,7 @@ function StatusFilter({ graph, chosen, onChange }: {
   }, [])
 
   const counts = new Map<string, number>()
-  for (const n of graph.nodes) if (n.kind !== 'request') counts.set(n.state, (counts.get(n.state) ?? 0) + 1)
+  for (const n of graph.nodes) if (n.kind !== 'request' && n.state) counts.set(n.state, (counts.get(n.state) ?? 0) + 1)
   // What the graph has now, and what is ticked even if its last task just moved on.
   const states = Object.keys(STATE_LABEL).filter((s) => counts.has(s) || chosen.includes(s))
   const label = chosen.length === 0 ? 'All statuses'

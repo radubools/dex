@@ -631,15 +631,19 @@ export type SkillsResponse = { projects: string[]; skills: Skill[] }
  * One node of the task graph (GET /api/dag): a task chain, shown by its latest
  * attempt, or a request, the operator's message whose plan started tasks
  * (its state the most pressing of theirs; `tasks` and `done` count them).
+ * The knowledge graph's entities ride the same shape (GET /api/kg, `kind:
+ * 'entity'`), so one board draws both: an entity carries its construct in
+ * `entityType`, its other names in `aliases`, and its description; the task
+ * fields it has no meaning for stay unset.
  */
 export type TaskGraphNode = {
-  kind: 'task' | 'request'
+  kind: 'task' | 'request' | 'entity'
   id: string
   chain: string
   slug: string
   package: string
   title: string
-  state: TaskState
+  state?: TaskState
   activity: string | null
   attempt: number
   threadId: string | null
@@ -651,16 +655,37 @@ export type TaskGraphNode = {
   finishedAt: number | null
   tasks?: number
   done?: number
+  /** Entity nodes (the knowledge graph). */
+  entityType?: string | null
+  aliases?: string[]
+  description?: string | null
+  updatedAt?: number | null
+  updatedBy?: string | null
 }
 
 /**
  * The active part of a project's task graph: an edge runs from a task to one
  * it waits on, or from a request to a task its plan started (`planned`).
+ * The knowledge graph's relations ride the same shape (`kind: 'relation'`),
+ * each carrying its label, confidence, and who added it.
  */
 export type TaskGraph = {
   project: string
   nodes: TaskGraphNode[]
-  edges: { from: string; to: string; kind: 'started' | 'continued' | 'waited' | 'planned' | 'attempt' | 'lineage'; note?: string; origin?: string }[]
+  edges: { from: string; to: string; kind: 'started' | 'continued' | 'waited' | 'planned' | 'attempt' | 'lineage' | 'relation'; note?: string; origin?: string; id?: string; relation?: string; confidence?: number; createdAt?: number | null; createdBy?: string | null }[]
+}
+
+/**
+ * A project's knowledge graph (GET /api/kg, and the copy the remote bridge
+ * mirrors): the ontology skill's entities as nodes and its relations as
+ * edges, in the task graph's shapes. `message` says why it is empty when it
+ * is — the project's graph database is not there yet.
+ */
+export type KgGraph = {
+  project: string
+  nodes: TaskGraphNode[]
+  edges: TaskGraph['edges']
+  message?: string | null
 }
 
 /** Lineage: the dotted links between tasks that explored the same idea. */

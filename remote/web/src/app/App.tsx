@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AssetView, FileGroups, WidgetSlideshow } from '../../../../web/src/components/Viewer'
 import { FamilyGraph } from '../../../../web/src/components/FamilyGraph'
-import type { TaskGraph as DexGraph } from '../../../../web/src/types'
+import { KnowledgeGraph } from '../../../../web/src/components/KnowledgeGraph'
+import type { KgGraph, TaskGraph as DexGraph } from '../../../../web/src/types'
 import { ROOT, setFiles } from './viewers/api'
 import type React from 'react'
 import type { User } from 'firebase/auth'
@@ -9,8 +10,8 @@ import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import type { Profile } from '../firebase'
 import {
-  answer, eventsOf, fetchFile, followUp, myProjects, stopTask, myRequests, served, signOutNow, submit, subtaskEventsOf,
-  subtaskOf, subtasksOf, tasksOf, uploadAttachment,
+  answer, eventsOf, fetchFile, followUp, myProjects, stopTask, myRequests, ontologyOf, served, signOutNow,
+  submit, subtaskEventsOf, subtaskOf, subtasksOf, tasksOf, uploadAttachment,
   type Attachment, type GraphNode, type Project, type Question, type Request, type Subtask, type Task, type TaskEvent,
   type TaskFile,
 } from './data'
@@ -132,6 +133,8 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId,
   /** Sent from this page and not yet seen by any dex. */
   const [sent, setSent] = useState<{ id: string; title: string; at: number }[]>([])
   const [error, setError] = useState('')
+  /** The project's two views: its tasks (the default), or its knowledge graph. */
+  const [kgMode, setKgMode] = useState(false)
 
   const newest = useRef<Task['updatedAt']>(undefined)
   const polls = useRef(0)
@@ -173,8 +176,12 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId,
   const [split, setSplit] = useSplit()
 
   return (
-    <div ref={columns} className={`columns ${task ? 'has-detail' : ''}`} style={{ '--split': split } as React.CSSProperties}>
+    <div ref={columns} className={`columns ${task || kgMode ? 'has-detail' : ''}`} style={{ '--split': split } as React.CSSProperties}>
       <section className="list">
+        <div className="view-mode" role="group" aria-label="What to show">
+          <button type="button" className={kgMode ? '' : 'on'} onClick={() => setKgMode(false)}>Tasks</button>
+          <button type="button" className={kgMode ? 'on' : ''} onClick={() => setKgMode(true)}>Knowledge graph</button>
+        </div>
         <div className="served small">
           <span className={`dot ${machines ? 'on' : ''}`} />
           {machines ? <>Served by {machines}</> : <>No dex is polling this project right now; requests wait in the queue for up to 7 days.</>}
@@ -211,13 +218,36 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId,
           {tasks?.length === 0 && sent.length === 0 && <li className="muted small empty">No tasks yet. Describe one above.</li>}
         </ul>
       </section>
-      {task && <Divider split={split} onSplit={setSplit} columns={columns} />}
-      {task && (
-        <TaskView key={task.id} task={task} pollSeconds={pollSeconds} onClose={() => setTaskId(null)}
-          subtaskId={subtaskId} onSubtask={setSubtaskId} />
+      {kgMode && <Divider split={split} onSplit={setSplit} columns={columns} />}
+      {kgMode ? (
+        <section className="detail kg-detail-section">
+          <header className="detail-bar">
+            <span className="detail-title">Knowledge graph</span>
+            <button className="ghost" onClick={() => setKgMode(false)} aria-label="Close" title="Back to the tasks">✕</button>
+          </header>
+          <div className="detail-pane dex-viewer">
+            <KnowledgeGraph project={project.slug} load={loadOntology} refreshMs={pollSeconds * 1000} />
+          </div>
+        </section>
+      ) : task && (
+        <>
+          <Divider split={split} onSplit={setSplit} columns={columns} />
+          <TaskView key={task.id} task={task} pollSeconds={pollSeconds} onClose={() => setTaskId(null)}
+            subtaskId={subtaskId} onSubtask={setSubtaskId} />
+        </>
       )}
     </div>
   )
+}
+
+/** The Knowledge graph view's loader on the page: the copy local dex mirrors
+ *  to `projects/<slug>/ontology/graph`, until when the empty graph it says so. */
+const loadOntology = async (slug: string): Promise<KgGraph> => {
+  const got = await ontologyOf(slug)
+  return got ?? {
+    project: slug, nodes: [], edges: [],
+    message: 'No knowledge graph mirrored yet — it appears once a dex has written to the project’s graph.',
+  }
 }
 
 const SPLIT_KEY = 'dex-remote-split'

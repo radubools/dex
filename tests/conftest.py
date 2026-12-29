@@ -150,3 +150,66 @@ class InstantRunner:
         self.task.output_dir(self.config.assets_dir).mkdir(parents=True, exist_ok=True)
         self.task.state = TaskState.SUCCEEDED
         await self.store.set_state(self.task.id, TaskState.SUCCEEDED)
+
+
+# ------------------------------------------------------- the knowledge graph --
+# The ontology skill writes a project's graph to the project's own database.
+# These fixtures give a test one throwaway of those, built by the generic
+# skill's own schema, so what the readers are tested against is what the
+# skill actually writes.
+
+KG_DB = "dex_kg_test"
+REPO = Path(__file__).resolve().parents[1]
+
+
+def kg_server(dsn: str) -> str:
+    """A DSN's server without its database: `postgresql://host:port`."""
+    from urllib.parse import urlsplit, urlunsplit
+    parts = urlsplit(dsn)
+    return urlunsplit((parts.scheme, parts.netloc, "", "", ""))
+
+
+def skill_schema() -> str:
+    """The generic ontology skill's own `init` DDL — the newest `kg.py` on
+    disk that has one — so a test graph is built exactly as a task builds it."""
+    import importlib.util
+    import sys
+    aware = [p for p in sorted((REPO / "skills" / "ontology").glob("*/utils/kg.py"))
+             if "def cmd_init" in p.read_text(encoding="utf-8")]
+    assert aware, "no generic ontology kg.py with an init on disk"
+    spec = importlib.util.spec_from_file_location("kg_skill_for_fixtures", aware[-1])
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(spec.name, None)
+    return module.SCHEMA_SQL
+
+
+@pytest.fixture
+async def graph_db(dsn: str):
+    """A throwaway project graph database, built by the skill's schema and
+    emptied, so every test seeds it the same way."""
+    import asyncpg
+    admin = await asyncpg.connect(kg_server(dsn) + "/postgres")
+    try:
+        await admin.execute(f"CREATE DATABASE {KG_DB}")
+    except asyncpg.exceptions.DuplicateDatabaseError:
+        pass
+    finally:
+        await admin.close()
+    conn = await asyncpg.connect(kg_server(dsn) + "/" + KG_DB)
+    try:
+        await conn.execute(skill_schema())
+        await conn.execute(
+            "TRUNCATE kg.aliases, kg.entities, kg.relations RESTART IDENTITY CASCADE")
+        yield conn
+    finally:
+        await conn.close()
+
+
+@pytest.fixture
+def kg_dsn(dsn: str) -> str:
+    """The DSN of the throwaway graph database above."""
+    return kg_server(dsn) + "/" + KG_DB

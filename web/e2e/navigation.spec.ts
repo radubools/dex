@@ -83,6 +83,19 @@ function answer(url: URL): unknown {
     dagAsked.push(q)
     return { project: 'alpha', nodes: dag, edges: dagEdges }
   }
+  if (p === '/api/kg') {
+    const entity = (id: string, title: string, type: string) => ({
+      kind: 'entity', id, chain: id, slug: '', package: '', title,
+      entityType: type, aliases: [], description: null, createdAt: now,
+      createdBy: 'dex', updatedAt: null, updatedBy: null, attempt: 1, activity: null,
+      threadId: null, threadTitle: null, costUsd: null, finishedAt: null,
+    })
+    return {
+      project: q.get('project'),
+      nodes: [entity('1', 'Rome', 'civilization'), entity('2', 'Augustus', 'figure')],
+      edges: [{ from: '1', to: '2', kind: 'relation', id: '1', relation: 'ruled', confidence: 0.9, note: null, createdAt: now, createdBy: 'dex' }],
+    }
+  }
   if (/^\/api\/projects\/[^/]+\/skills$/.test(p)) return { skills: [] }
   if (/\/guide$/.test(p)) return { project: project('alpha', 'Alpha'), path: 'AGENTS.md', text: '# Alpha guide' }
   if (p === '/api/assets') {
@@ -284,6 +297,7 @@ test.describe('on a phone, the side menu always gets you there', () => {
     Home: { go: (page) => item(page, 'Home'), shown: '.home-card' },
     Library: { go: (page) => item(page, 'Library'), shown: '.library' },
     'Task graph': { go: (page) => item(page, 'Task graph'), shown: 'section.task-graph' },
+    'Knowledge graph': { go: (page) => item(page, 'Knowledge graph'), shown: 'section.kg-view' },
     'Review feed': { go: (page) => item(page, 'Review feed'), shown: '.review-feed' },
     Guide: { go: (page) => item(page, 'Guide'), shown: '[aria-label="Project instructions"]' },
     'Cost dashboard': { go: (page) => item(page, 'Cost dashboard'), shown: '[aria-label="Cost dashboard"]' },

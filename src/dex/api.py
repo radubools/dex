@@ -51,7 +51,7 @@ from .identity import (
 )
 from .config import CONFIG, MAX_WORKERS, PARALLEL_CONCURRENCY, SEQUENTIAL_CONCURRENCY, Config
 from .db import Database, import_json_threads
-from . import animation, antigravity, codex, opencode
+from . import animation, antigravity, codex, kg, opencode
 from . import designer, local_sources, skills, surveyor, tables, transcripts, uploads
 from .feed import ReviewStore, discover
 from .migrate import adopt_existing_project, ensure_design_thread, ensure_main_thread, tie_threads
@@ -992,6 +992,24 @@ def create_app(config: Config = CONFIG) -> FastAPI:
         access.check(name)
         graph = await tasks.graph.store.graph(name, since=since, until=until, lineage=lineage)
         return {"project": name, "since": since, "until": until, **graph}
+
+    @app.get("/api/kg", dependencies=guard)
+    async def knowledge_graph(
+        project: str | None = Query(default=None),
+        access: Access = Depends(access_dep),
+    ) -> dict[str, Any]:
+        """A project's knowledge graph: the ontology skill's entities as nodes
+        and its relations as edges, in the task graph's own shapes, so the one
+        board draws both. A project whose graph is not there yet (no database,
+        no schema) comes back empty, with a `message` saying so."""
+        name = await resolve_project(project)
+        access.check(name)
+        dsn = await kg.dsn_for(SettingsStore(db), config, name)
+        graph = await kg.graph(dsn)
+        if graph is None:
+            return {"project": name, "nodes": [], "edges": [],
+                    "message": "This project has no knowledge graph yet — it fills as tasks write to it."}
+        return {"project": name, **graph}
 
     @app.get("/api/feed", dependencies=guard)
     async def feed(

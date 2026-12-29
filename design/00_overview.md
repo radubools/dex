@@ -188,6 +188,7 @@ flowchart TB
 | `tables` | One page of a data file or spreadsheet, for the viewer's tables |
 | `local_sources` | Linking a directory from elsewhere on the machine, read-only |
 | `skills` | A project's helpers and widgets, versioned and shareable |
+| `kg` | Reading a project's knowledge graph — the ontology skill's `kg` schema — for the Knowledge graph view and the remote mirror |
 | `locks` | Lock, read, write, release: thread and file locks for shared state (skills, port leases) |
 | `ports` | Leased TCP ports for task servers, never handed out twice (`python -m dex.ports`) |
 | `deps` | Task dependencies: start, continue and wait for tasks in other threads; blocking and waking |

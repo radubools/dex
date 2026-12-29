@@ -152,9 +152,10 @@ export function layout(g: Graph, group: Group, family = false): Board {
   // touch it bury it. The estimate is the pill's own: two lines of thirty
   // characters, per its CSS.
   const labelFor = (e: Graph['edges'][number]) =>
-    e.kind === 'lineage'
-      ? (e.note ? `${e.note} · ${e.origin || 'lineage'}` : `lineage${e.origin ? ` · ${e.origin}` : ''}`)
-      : labelOf(e.kind, family)
+    e.kind === 'relation' ? (e.relation || 'related to')
+      : e.kind === 'lineage'
+        ? (e.note ? `${e.note} · ${e.origin || 'lineage'}` : `lineage${e.origin ? ` · ${e.origin}` : ''}`)
+        : labelOf(e.kind, family)
   const ranksep = Math.max(44, ...free.map((e) => labelWidth(labelFor(e))))
   d.setGraph({ rankdir: 'LR', nodesep: ROW_GAP, ranksep, edgesep: 8, marginx: 2, marginy: 2 })
   for (const e of free) d.setEdge(e.from, e.to, { width: labelWidth(labelFor(e)), height: LABEL_HEIGHT, labelpos: 'c' })
@@ -243,19 +244,29 @@ export const GroupBoard = memo(function GroupBoard({ board, scale, activeTaskId,
           ))}
           {board.nodes.map((n) => {
             const request = n.kind === 'request'
+            const entity = n.kind === 'entity'
             const by = triggerOf(n.createdBy)
-            const stateText = `${STATE_LABEL[n.state] ?? n.state}${n.attempt > 1 ? ` · attempt ${n.attempt}` : ''}`
+            const stateText = `${STATE_LABEL[n.state ?? ''] ?? n.state ?? ''}${n.attempt > 1 ? ` · attempt ${n.attempt}` : ''}`
             const made = createdOf(n.createdAt)
             return (
               <button
                 key={n.id}
-                className={`graph-node card ${n.state}${request ? ' request' : ''}${n.id === activeTaskId ? ' open' : ''}`}
+                className={`graph-node card ${n.state ?? ''}${request ? ' request' : ''}${entity ? ' entity' : ''}${n.id === activeTaskId ? ' open' : ''}`}
                 style={{ left: n.x, top: n.y, width: NODE_WIDTH, height: NODE_HEIGHT }}
                 title={n.title}
                 onClick={() => onOpen(n)}
               >
                 <b>{n.title}</b>
-                {request ? (
+                {entity ? (
+                  <>
+                    <small className="kv"><span className="k">type</span><span className="v">{n.entityType ?? ''}</span></small>
+                    {n.aliases && n.aliases.length > 0 && (
+                      <small className="kv"><span className="k">aka</span><span className="v">{n.aliases.join(', ')}</span></small>
+                    )}
+                    {by && <small className="kv"><span className="k">by</span><span className="v">{by}</span></small>}
+                    {made && <small className="kv"><span className="k">made</span><span className="v">{made}</span></small>}
+                  </>
+                ) : request ? (
                   <>
                     <small className="kv"><span className="k">kind</span><span className="v">request</span></small>
                     <small className="kv"><span className="k">done</span><span className="v">{n.done ?? 0} of {n.tasks ?? 0}</span></small>

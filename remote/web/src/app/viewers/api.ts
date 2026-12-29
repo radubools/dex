@@ -10,7 +10,7 @@
 // file's table and reads an animation's sections (src/dex/remote.py,
 // `sync_files`). Files live under one made-up root, `pkg/`, so the viewers'
 // "beside the file you opened" rules work unchanged.
-import type { AnimationInfo, AssetEntry, AssetResponse, Task } from '../../../../../web/src/types'
+import type { AnimationInfo, AssetEntry, AssetResponse, LineageResponse, Task } from '../../../../../web/src/types'
 import type { TaskFile } from '../data'
 
 export type WidgetInfo = {
@@ -191,6 +191,12 @@ export async function resolveWidgets(paths: string[]): Promise<{ widgets: Record
 /** A proposed todo's approval lives in dex, not here. */
 export async function getTask(_id: string): Promise<Task> {
   throw new Error('not here')
+}
+
+/** Lineage links stay local (design/31): the mirrored graph cuts to the root's
+ *  own attempts, so the page's lineage tab has nothing to draw. */
+export async function getTaskLineage(taskId: string): Promise<LineageResponse> {
+  return { taskId, incoming: [], outgoing: [] }
 }
 
 export async function decideTodo(_id: string, _decision: 'approved' | 'rejected'): Promise<Task[]> {

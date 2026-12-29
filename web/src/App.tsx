@@ -7,6 +7,7 @@ import {
   openStream,
   sendMessage,
   setAutoApprove,
+  getKnowledgeGraph,
   type Me,
 } from './api'
 import { initialState, reduce, type TaskView } from './store'
@@ -34,6 +35,7 @@ import { useSplit, useViewport } from './split'
 // highlight.js (and, for markdown, mermaid) only load when something is opened.
 const Viewer = lazy(() => import('./components/Viewer').then((m) => ({ default: m.Viewer })))
 const LineageView = lazy(() => import('./components/LineageView').then((m) => ({ default: m.LineageView })))
+const KnowledgeGraph = lazy(() => import('./components/KnowledgeGraph').then((m) => ({ default: m.KnowledgeGraph })))
 const CostDashboard = lazy(() =>
   import('./components/CostDashboard').then((m) => ({ default: m.CostDashboard })),
 )
@@ -58,6 +60,8 @@ const VIEWS = [
   { key: 'graph' as const, icon: '🕸', label: 'Task graph' },
   // The lineage graph: the same idea explored by different tasks, dotted.
   { key: 'lineage' as const, icon: '🧬', label: 'Lineage' },
+  // The project's knowledge graph: the ontology skill's entities and relations.
+  { key: 'kg' as const, icon: '🧠', label: 'Knowledge graph' },
 ]
 
 const CHAT_OPEN_KEY = 'dex.menu.chat'
@@ -83,7 +87,7 @@ function urlState(): {
     thread: params.get('thread'),
     // The bare address is the prompt screen; a thread in it is that thread.
     view:
-      view === 'feed' || view === 'library' || view === 'ideas' || view === 'graph' || view === 'lineage' ? view : params.get('thread') ? 'chat' : 'home',
+      view === 'feed' || view === 'library' || view === 'ideas' || view === 'graph' || view === 'lineage' || view === 'kg' ? view : params.get('thread') ? 'chat' : 'home',
   }
 }
 
@@ -746,6 +750,7 @@ export default function App() {
           {enabledSkills.includes('power') && menuItem('💡', 'Ideas', view === 'ideas', () => showView('ideas'))}
           {menuItem('🕸', 'Task graph', view === 'graph', () => showView('graph'))}
           {menuItem('🧬', 'Lineage', view === 'lineage', () => showView('lineage'))}
+          {menuItem('🧠', 'Knowledge graph', view === 'kg', () => showView('kg'))}
           {menuItem('📖', 'Guide', showGuide, () => showPane('guide'))}
           <button
             className={`menu-item ${view === 'chat' ? 'on' : ''}`}
@@ -922,6 +927,8 @@ export default function App() {
                 setActiveTaskId(node.id)
               }}
             />
+        ) : view === 'kg' && project ? (
+            <KnowledgeGraph project={project} load={getKnowledgeGraph} />
         ) : view === 'home' ? (
           <div className="home">
             <div className="home-card">

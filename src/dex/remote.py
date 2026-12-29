@@ -56,6 +56,7 @@ from urllib.parse import quote
 import httpx
 
 from .db import Database
+from . import kg
 from .store import SettingsStore, ThreadStore
 
 log = logging.getLogger("dex.remote")
@@ -976,6 +977,10 @@ class RemoteBridge:
             self._last_access = time.monotonic()
         for project in enabled:
             await self.poll(project)
+            try:
+                await self.mirror_ontology(project)
+            except Exception as exc:  # noqa: BLE001 - the graph waits for the next tick
+                log.warning("remote: ontology mirror for %s failed: %s", project, exc)
         self.status.last_poll = time.time()
         # Mirroring runs on its own: requests keep being pulled every tick while
         # a long pass is still writing, and the next pass starts once it ends.
@@ -1052,6 +1057,30 @@ class RemoteBridge:
         everyone = {email.lower() for email, user in users.items() if user.get("role") in ("user", "admin")}
         self.status.refused = await self.google.topic_publishers(everyone)
         await self.settings.set("remote_published", {"projects": sorted(enabled)})
+
+    async def mirror_ontology(self, project: str) -> None:
+        """Mirror the project's knowledge graph to `projects/<slug>/ontology/graph`,
+        so the page draws it with dex's own Knowledge graph view. Written only when
+        the graph changed — the digest of the last write stays in settings — so an
+        idle project costs the page one read. A project with no graph database has
+        nothing to mirror and is skipped; if its database goes away, the last copy
+        stands rather than being blanked."""
+        assert self.google is not None
+        dsn = await kg.dsn_for(self.settings, self.config, project)
+        graph = await kg.graph(dsn)
+        if graph is None:
+            return
+        digest = hashlib.sha256(
+            json.dumps(graph, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        key = f"ontology_hash:{project}"
+        if await self.settings.get(key) == digest:
+            return
+        await self.google.commit([self.google.update(
+            f"projects/{project}/ontology/graph",
+            {"project": project, "nodes": graph["nodes"], "edges": graph["edges"],
+             "updatedAt": now_utc()},
+        )])
+        await self.settings.set(key, digest)
 
 
     # queue -------------------------------------------------------------------

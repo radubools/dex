@@ -30,7 +30,8 @@ const SHIMS: Record<string, string> = {
   [join(web, 'assetChanges')]: join(viewers, 'assetChanges.ts'),
 }
 
-/** The source of Viewer.tsx and FamilyGraph.tsx and every component they import, transitively. */
+/** The source of Viewer.tsx, FamilyGraph.tsx and KnowledgeGraph.tsx and every
+ *  component they import, transitively. */
 function viewerSources(): string[] {
   const seen = new Map<string, string>()
   const visit = (file: string) => {
@@ -48,6 +49,7 @@ function viewerSources(): string[] {
   }
   visit(join(web, 'components', 'Viewer.tsx'))
   visit(join(web, 'components', 'FamilyGraph.tsx'))
+  visit(join(web, 'components', 'KnowledgeGraph.tsx'))
   return [...seen.values()]
 }
 

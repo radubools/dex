@@ -283,3 +283,14 @@ button.icon { display: inline-grid; place-items: center; width: 34px; height: 34
 .file-filter-clear {
   background: none; border: none; padding: 0; color: var(--accent); font-size: inherit; cursor: pointer;
 }
+
+/* The project's two views: its tasks, or its knowledge graph. */
+.view-mode { display: flex; gap: 0; margin: 0 0 10px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; width: fit-content; }
+.view-mode button { background: transparent; border: none; color: var(--muted); padding: 5px 12px; font-size: 12px; cursor: pointer; }
+.view-mode button.on { background: var(--line); color: var(--text); }
+
+/* The knowledge graph pane: dex's own view, drawn with its own CSS (scoped
+   under .dex-viewer by the app build), filling the detail column. */
+.detail.kg-detail-section { display: flex; flex-direction: column; }
+.kg-detail-section > .detail-pane { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.kg-detail-section .task-graph { flex: 1; min-height: 0; }
