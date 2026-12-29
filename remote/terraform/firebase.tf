@@ -75,6 +75,23 @@ resource "google_identity_platform_default_supported_idp_config" "google" {
   depends_on    = [google_identity_platform_config.auth]
 }
 
+# --- Hosting -------------------------------------------------------------------
+# The page is served from Firebase Hosting as well as the bucket, on the
+# authDomain's own domain: sign-in loads the auth helper from
+# `<project>.firebaseapp.com` in an iframe, and every mainstream browser
+# partitions a cross-site iframe's storage (Chrome 115+, Firefox 109+, Safari
+# 16.1+) — served from the bucket the helper is third-party, loses its state
+# and sign-in fails with "missing initial state". Served from the authDomain
+# itself the helper is first-party and every browser works. The CLI owns the
+# versions (`firebase deploy --only hosting`, deploy.sh); Terraform owns the
+# site.
+resource "google_firebase_hosting_site" "this" {
+  provider   = google-beta
+  project    = var.project_id
+  site_id    = "${var.project_id}-web"
+  depends_on = [google_firebase_project.this]
+}
+
 # --- Firestore ---------------------------------------------------------------
 
 resource "google_firestore_database" "default" {

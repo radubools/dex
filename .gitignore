@@ -225,6 +225,7 @@ __marimo__/
 
 # ---------------------------------------------------------------- Node / web
 node_modules/
+.firebase/
 jspm_packages/
 .npm
 .yarn/cache

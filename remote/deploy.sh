@@ -55,5 +55,20 @@ terraform apply -input=false -var "project_id=${project}" "$@"
 
 # For `npm run dev` in remote/web: the same config the bucket serves.
 gcloud storage cat "gs://${project}-web/config.json" > "$here/web/public/config.json"
+
+# The page on Firebase Hosting — on the authDomain's own domain, where the
+# sign-in helper is first-party (README: "The page"; served from the bucket
+# the helper is third-party and browsers that partition cross-site storage
+# break its sign-in). The CLI uploads dist/ with the deployment's service
+# account; Terraform owns the site, the CLI owns the versions.
+if [ ! -f "${HOME}/.config/dex/remote-sa.json" ]; then
+  echo "Hosting deploy: ${HOME}/.config/dex/remote-sa.json is missing — run setup-local.sh." >&2
+  exit 1
+fi
+cp "$here/web/public/config.json" "$here/web/dist/config.json"
+(cd "$here/web" && GOOGLE_APPLICATION_CREDENTIALS="${HOME}/.config/dex/remote-sa.json" \
+  npx --yes firebase-tools@16 deploy --only hosting --non-interactive --force)
+
 echo
 echo "Page: $(terraform output -raw url)"
+echo "Bucket copy: $(terraform output -raw bucket_url)"

@@ -2,11 +2,12 @@
 
 A web page on Google Cloud where people you authorise can send tasks to a dex
 running on your own machines, answer the questions those tasks ask, and follow
-them to their summary and files. **Nothing in the cloud runs code**: a public
-bucket serves a sign-in page, Firebase holds who may use it and a read-only
-mirror of each task, Pub/Sub is the queue, and a private bucket holds the
-application, attachments and results. Tasks run on your machines exactly like
-any other dex task.
+them to their summary and files. **Nothing in the cloud runs code**: Firebase
+Hosting serves the sign-in page on the project's own `firebaseapp.com` domain
+— why, in *The page* below — a public bucket keeps a copy of it, Firebase
+holds who may use it and a read-only mirror of each task, Pub/Sub is the
+queue, and a private bucket holds the application, attachments and results.
+Tasks run on your machines exactly like any other dex task.
 
 ```
  browser ──sign in (Firebase Auth, Google)──────────────► users/<email> in Firestore?
@@ -25,7 +26,7 @@ any other dex task.
 
 | Piece | Where | Who may write | Who may read |
 |---|---|---|---|
-| Sign-in shell | `dex-remote-web` bucket | Terraform | anyone (holds no data) |
+| Sign-in shell | Firebase Hosting `dex-remote-web` — the page to hand out is `https://dex-remote.firebaseapp.com` (*The page* below); the `dex-remote-web` bucket keeps a copy | deploy.sh (Hosting), Terraform (bucket) | anyone (holds no data) |
 | Application | `dex-remote-files/app/app.js` | Terraform | authorised users |
 | Who is authorised | Firestore `users/<email>` | **you, by hand** | that user |
 | Served projects, tasks, steps | Firestore `projects/…` | local dex | users granted the project |
@@ -35,7 +36,27 @@ any other dex task.
 | Widget bundles | `dex-remote-files/projects/<p>/widgets/<skill>/<version>/<widget>/<build>.js` | local dex | users granted the project (same) |
 
 Local dex uses one service account, `dex-local`, with full read/write on
-Firestore, the files bucket and Pub/Sub.
+Firestore, the files bucket and Pub/Sub, and the right to deploy the page to
+Hosting (`roles/firebasehosting.admin`).
+
+## The page
+
+The page is served from Firebase Hosting, on the project's own authDomain
+domain: **https://dex-remote.firebaseapp.com** (`dex-remote.web.app` and the
+bucket address serve the same build). That domain is the one sign-in runs
+on, and it is the reason the page lives there: the SDK loads the auth
+helper (`__/auth/iframe`, `__/auth/handler`) from the authDomain in an
+iframe, and every mainstream browser partitions a cross-site iframe's
+storage (Chrome 115+, Firefox 109+, Safari 16.1+) — served from the bucket,
+the helper is third-party, loses the state it wrote, and sign-in fails with
+*"Unable to process request due to missing initial state"*. Served from the
+authDomain itself the helper is first-party, and every browser works. The
+bucket copy stays for addresses already handed out; it signs in only where
+cross-site storage is left alone.
+
+Terraform owns the Hosting site; `deploy.sh` uploads the build to it with
+the `dex-local` service account and the Firebase CLI (the CLI owns the
+versions — Terraform cannot upload the files).
 
 ## Authorising people
 
@@ -160,7 +181,8 @@ this backend; they never connect to a dex directly.
 ## First deploy
 
 ```bash
-remote/deploy.sh            # builds remote/web, applies remote/terraform
+remote/deploy.sh            # builds remote/web, applies remote/terraform,
+                            # uploads the page to Firebase Hosting
 ```
 
 Once per project, by hand, because Google offers no API for it:

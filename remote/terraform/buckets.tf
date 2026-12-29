@@ -34,8 +34,10 @@ resource "google_storage_bucket" "files" {
     }
   }
   # The page downloads with the Firebase SDK (getBlob), a cross-origin fetch.
+  # From the Hosting domain as well as the bucket's, and localhost for dev.
   cors {
-    origin          = ["https://storage.googleapis.com", "http://localhost:4419", "https://${var.project_id}.web.app"]
+    origin          = ["https://storage.googleapis.com", "http://localhost:4419",
+                       "https://${var.project_id}.web.app", "https://${var.project_id}.firebaseapp.com"]
     method          = ["GET", "HEAD"]
     response_header = ["Content-Type", "Content-Length", "Content-Disposition", "Authorization"]
     max_age_seconds = 3600

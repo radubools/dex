@@ -1,5 +1,10 @@
 output "url" {
-  description = "The page."
+  description = "The page — Hosting, on the authDomain's own domain, where the sign-in helper is first-party."
+  value       = "https://${var.project_id}.firebaseapp.com"
+}
+
+output "bucket_url" {
+  description = "The same page from the bucket — still served, but the auth helper is third-party there and browsers that partition cross-site storage break its sign-in; the Hosting URL is the one to hand out."
   value       = "https://storage.googleapis.com/${google_storage_bucket.web.name}/index.html"
 }
 
