@@ -428,3 +428,54 @@ button.icon { display: inline-grid; place-items: center; width: 34px; height: 34
 .admin-doc pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 12px; max-height: 40vh; overflow: auto; }
 .admin-guide { min-height: 140px; resize: vertical; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; width: 100%; font-size: 13px; }
 .small.ok { color: var(--add); }
+
+/* The admin Settings tab wears the local settings sheet's rows and controls,
+   copied here because the page's build extracts only the components' own CSS
+   (scoped under .dex-viewer), not the sheet these rows come from. */
+.menu-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 9px 10px; border-radius: 8px; font-size: 13px;
+}
+.menu-row.column { flex-direction: column; align-items: stretch; gap: 8px; }
+.menu-row.toggle { cursor: pointer; }
+.menu-row span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.menu-row small { color: var(--muted); font-size: 11px; }
+.menu-row input[type='checkbox'] { width: 38px; height: 22px; accent-color: var(--warn); flex: none; }
+.menu-row select {
+  min-height: 38px; padding: 0 10px; border-radius: 8px; font: inherit; font-size: 13px;
+  background: var(--panel-2); border: 1px solid var(--line); color: var(--text);
+}
+.menu-row code { font-size: 11px; color: var(--accent); }
+.model-picker { display: grid; grid-template-columns: minmax(96px, 1fr) 2.4fr; gap: 8px; }
+.model-picker select { min-width: 0; }
+.stepper {
+  display: flex; align-items: center; gap: 2px; flex: none;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px;
+}
+.stepper button { min-width: 34px; min-height: 34px; background: none; border: none; color: var(--text); font-size: 15px; }
+.stepper button:disabled { color: var(--muted); }
+.stepper span { min-width: 22px; text-align: center; font-variant-numeric: tabular-nums; }
+
+/* The multi-select dropdown: the button in the row, the panel under it. */
+.multi-select { position: relative; flex: none; }
+.multi-panel {
+  position: absolute; top: calc(100% + 4px); left: 0; z-index: 200;
+  min-width: 180px; max-height: 40vh; overflow-y: auto; padding: 6px;
+  display: flex; flex-direction: column; gap: 2px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.multi-panel label { display: flex; align-items: center; gap: 6px; padding: 3px 6px; font-size: 12px; border-radius: 6px; }
+.multi-panel label:hover { background: var(--panel); }
+
+.admin-search { max-width: 320px; }
+.guide-edit {
+  min-height: 300px; resize: vertical; width: 100%;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 12px; font-size: 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.guide-design {
+  border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px;
+  display: flex; flex-direction: column; gap: 8px;
+}

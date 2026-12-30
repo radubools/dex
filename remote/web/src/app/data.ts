@@ -395,7 +395,7 @@ export function served(p: Project): string | null {
 // skills' docs. All read-only here. An idea's decision is published like any
 // other action, and its outcome comes back in the task document.
 
-import type { PackageEntry, SkillVersion, TagCount, TaskGraph } from '../../../../web/src/types'
+import type { ModelChoice, PackageEntry, SkillVersion, TagCount, TaskGraph } from '../../../../web/src/types'
 
 /** One mirrored usage row, as `mirror_costs` writes it (short keys: there are
  *  many, and this page is the only reader). */
@@ -584,6 +584,10 @@ export type AdminState = {
     global: Record<string, unknown>
     projects: Record<string, { name: string; model: string | null; remote: boolean }>
     skillModels: Record<string, string>
+    /** The picker's own lists, mirrored so the page offers what dex offers. */
+    models: ModelChoice[]
+    defaultModel: string
+    efforts: { id: string; label: string; note: string }[]
   }
   users: Record<string, { role: string | null; name: string | null; projects: string[] }>
   projects: { served: string[]; power: string[] }

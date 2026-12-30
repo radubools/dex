@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ModelPicker } from '../../../../web/src/components/ModelPicker'
+import { MultiSelect } from './MultiSelect'
 import {
-  adminCommand, adminState, designTurns, guideOf, skillDocOf, taskDocOf,
-  type AdminState, type DesignTurn, type Project, type Task,
+  adminCommand, adminState, skillDocOf,
+  type AdminState, type Project,
 } from './data'
 
 /**
- * The admin view: the guide with the design thread beside it, the skills and
- * the version each project runs, the settings, and the Firebase user list.
- * For the person the Firebase list calls admin — the shell only offers the
- * view to them.
+ * The admin view: the skills and the version each project runs, the settings,
+ * and the Firebase user list. For the person the Firebase list calls admin —
+ * the shell only offers the view to them.
  *
  * The page is public and dex's database is not, so nothing here writes
  * anything directly: a change is an admin command on the queue (data.ts),
@@ -16,10 +17,12 @@ import {
  * state read is the mirror under `admin/`. A command that dex refuses — a
  * role that is not admin, a setting the page does not edit — comes back as
  * the answer, and this view says so.
+ *
+ * The guide and the design thread are not here: the guide is edited where it
+ * is read, in the Guide view (AdminView's earlier tabs moved there).
  */
 
 const TABS = [
-  ['guide', 'Guide & design'],
   ['skills', 'Skills'],
   ['settings', 'Settings'],
   ['users', 'Users'],
@@ -32,7 +35,7 @@ type Said = { ok: boolean; text: string }
 
 export function AdminView({ project, pollSeconds }: { project: Project; pollSeconds: number }) {
   const slug = project.slug
-  const [tab, setTab] = useState<Tab>('guide')
+  const [tab, setTab] = useState<Tab>('skills')
   const [state, setState] = useState<AdminState | null>(null)
   const [missed, setMissed] = useState<string | null>(null)
 
@@ -63,107 +66,10 @@ export function AdminView({ project, pollSeconds }: { project: Project; pollSeco
         ))}
       </nav>
       {missed && <p className="error small">{missed}</p>}
-      {!missed && state && tab === 'guide' && <GuideTab slug={slug} pollSeconds={pollSeconds} />}
       {!missed && state && tab === 'skills' && <SkillsTab slug={slug} state={state} onChanged={load} />}
       {!missed && state && tab === 'settings' && <SettingsTab slug={slug} state={state} onChanged={load} />}
       {!missed && state && tab === 'users' && <UsersTab slug={slug} state={state} onChanged={load} />}
     </div>
-  )
-}
-
-/* ------------------------------------------------------------------- guide */
-
-function GuideTab({ slug, pollSeconds }: { slug: string; pollSeconds: number }) {
-  const [text, setText] = useState<string | null>(null)
-  const [turns, setTurns] = useState<DesignTurn[]>([])
-  const [answers, setAnswers] = useState<Record<string, Task | null>>({})
-  const [msg, setMsg] = useState('')
-  const [said, setSaid] = useState<Said | null>(null)
-  const [busy, setBusy] = useState(false)
-
-  const reload = useCallback(async () => {
-    const [guide, t] = await Promise.all([guideOf(slug), designTurns(slug)])
-    setText(guide ?? '')
-    setTurns(t)
-    const docs = await Promise.all(t.map((d) => taskDocOf(slug, d.taskId)))
-    setAnswers(Object.fromEntries(t.map((d, i) => [d.taskId, docs[i]])))
-  }, [slug])
-
-  useEffect(() => { void reload() }, [reload])
-  useEffect(() => {
-    const t = setInterval(() => void reload(), Math.max(pollSeconds, 5) * 1000 * 2)
-    return () => clearInterval(t)
-  }, [reload, pollSeconds])
-
-  const run = async (action: string, args: Record<string, unknown>, then?: () => void) => {
-    setBusy(true)
-    setSaid(null)
-    try {
-      const r = await adminCommand(slug, action, args)
-      setSaid(r.status === 'ok'
-        ? { ok: true, text: 'dex answered: ok.' }
-        : { ok: false, text: r.error || r.reason || `dex refused (${r.status}).` })
-      if (r.status === 'ok') await reload()
-      then?.()
-    } catch (e) {
-      setSaid({ ok: false, text: (e as Error).message })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <>
-      <div className="admin-cols">
-      <section className="admin-col">
-        <h3>The guide, as dex's tasks read it</h3>
-        <textarea className="admin-guide" value={text ?? ''} spellCheck={false}
-                  onChange={(e) => setText(e.target.value)} />
-        <div className="admin-row">
-          <button className="ghost" disabled={busy || text === null}
-                  onClick={() => void run('guide.save', { project: slug, text: text ?? '' })}>
-            Save the guide
-          </button>
-          <span className="small muted">Saving publishes a command; dex writes the file on its disk.</span>
-        </div>
-      </section>
-      <section className="admin-col">
-        <h3>The design thread</h3>
-        <p className="small muted">
-          What is said here is a task in the project's design thread — the designer that
-          redrafts the guide and the skills. It answers below, as its summary.
-        </p>
-        <div className="admin-turns">
-          {turns.length === 0 && <p className="small muted">Nothing asked yet.</p>}
-          {turns.map((t) => {
-            const a = answers[t.taskId]
-            return (
-              <div className="admin-turn" key={t.taskId}>
-                <p className="small muted">
-                  {(t.createdBy || 'dex').split('@')[0]} · {t.state}
-                </p>
-                <p className="admin-q">{t.problem}</p>
-                {a?.summary && <p className="admin-a">{a.summary}</p>}
-                {!a?.summary && a?.state !== 'succeeded' && (
-                  <p className="small muted">{a ? `waiting (${a.state})…` : 'loading…'}</p>
-                )}
-              </div>
-            )
-          })}
-        </div>
-        <textarea className="admin-guide" value={msg} spellCheck={false}
-                  placeholder="Ask for a change to the guide or the skills…"
-                  onChange={(e) => setMsg(e.target.value)} />
-        <div className="admin-row">
-          <button className="ghost" disabled={busy || !msg.trim()}
-                  onClick={() => void run('design.message', { project: slug, text: msg.trim() }, () => setMsg(''))}>
-            Send to the design thread
-          </button>
-        </div>
-      </section>
-      </div>
-      {said && <p className={said.ok ? 'small ok' : 'small error'}>{said.text}</p>}
-    </>
   )
 }
 
@@ -172,6 +78,7 @@ function GuideTab({ slug, pollSeconds }: { slug: string; pollSeconds: number }) 
 function SkillsTab({ slug, state, onChanged }: {
   slug: string; state: AdminState; onChanged: () => void
 }) {
+  const [query, setQuery] = useState('')
   const [chosen, setChosen] = useState<Record<string, string>>({})
   const [doc, setDoc] = useState<{ skill: string; text: string } | null>(null)
   const [said, setSaid] = useState<Said | null>(null)
@@ -179,7 +86,10 @@ function SkillsTab({ slug, state, onChanged }: {
 
   const versions = state.skills.versions
   const served = state.projects.served
-  const names = useMemo(() => Object.keys(versions).sort(), [versions])
+  const names = useMemo(
+    () => Object.keys(versions).sort().filter((n) => n.includes(query.trim().toLowerCase())),
+    [versions, query],
+  )
 
   const setSkill = async (skill: string, project: string, version: string) => {
     setBusy(true)
@@ -196,16 +106,29 @@ function SkillsTab({ slug, state, onChanged }: {
     }
   }
 
+  /** The dropdown is the truth in one gesture: what it now holds is on, what
+   *  it let go is off — each at the version the row's picker names. */
+  const setProjects = async (skill: string, next: string[]) => {
+    const on = Object.entries(state.skills.projects).flatMap(([p, skills]) =>
+      skills[skill] ? [p] : [])
+    const version = chosen[skill] || versions[skill]?.[0]?.version || ''
+    for (const p of next.filter((p) => !on.includes(p))) await setSkill(skill, p, version)
+    for (const p of on.filter((p) => !next.includes(p))) await setSkill(skill, p, '')
+  }
+
   return (
     <div className="admin-col">
-      <h3>Skills, and the version each served project runs</h3>
+      <h3>Skills, and the projects that run them</h3>
+      <input className="answer-input admin-search" type="search" placeholder="Narrow the skills…"
+             value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search skills" />
       <p className="small muted">
-        A version is a published copy: enabling one moves that project onto it. The
-        guide and the skills' docs the page shows are the ones mirrored from disk.
+        A version is a published copy: a project runs the version named beside it.
+        The guide and the skills' docs are edited in the Guide view.
       </p>
       {names.map((name) => {
         const vs = versions[name] ?? []
         const current = chosen[name] ?? vs[0]?.version ?? ''
+        const on = served.filter((p) => (state.skills.projects[p] ?? {})[name])
         return (
           <div className="admin-skill" key={name}>
             <div className="admin-row">
@@ -214,28 +137,18 @@ function SkillsTab({ slug, state, onChanged }: {
                       aria-label={`${name} version`}>
                 {vs.map((v) => <option key={v.version} value={v.version}>{v.version}</option>)}
               </select>
+              <MultiSelect label="projects" options={served.map((p) => ({ value: p }))}
+                           chosen={on} onChange={(next) => void setProjects(name, next)}
+                           empty="no project" />
               <button className="ghost small"
                       onClick={() => void skillDocOf(slug, name, current).then((t) => setDoc({ skill: name, text: t ?? '' }))}>
                 docs
               </button>
             </div>
-            <div className="admin-row">
-              {served.map((p) => {
-                const on = (state.skills.projects[p] ?? {})[name]
-                return (
-                  <label key={p} className="admin-check">
-                    <input type="checkbox" checked={!!on} disabled={busy}
-                           onChange={(e) => void setSkill(name, p, e.target.checked ? current : '')} />
-                    {p}{on ? ` @ ${on}` : ''}
-                  </label>
-                )
-              })}
-              {served.length === 0 && <span className="small muted">No served project to enable it for.</span>}
-            </div>
           </div>
         )
       })}
-      {names.length === 0 && <p className="small muted">No skills mirrored yet.</p>}
+      {names.length === 0 && <p className="small muted">No skill matches that.</p>}
       {doc && (
         <section className="admin-doc">
           <div className="admin-row">
@@ -252,9 +165,23 @@ function SkillsTab({ slug, state, onChanged }: {
 
 /* ---------------------------------------------------------------- settings */
 
-const CHECKED = ['auto_approve', 'auto_route', 'auto_compact', 'compact_follow_ups', 'utility_proposals']
-const NUMBERS = ['task_concurrency', 'chat_concurrency']
-const TEXTS = ['model', 'effort']
+const SWITCHES: [string, string, string, boolean][] = [
+  ['auto_approve', 'Auto-approve', 'Grant every tool approval without asking', false],
+  ['utility_proposals', 'Utility proposals', "Let a task ask to share a helper in the project's utils/; runs tasks one at a time", true],
+  ['auto_route', 'Route messages automatically', 'Move a message to the task or thread it seems to belong in; off keeps it where you typed it', false],
+  ['auto_compact', 'Auto-compact follow-ups', 'A follow-up to a task that succeeded starts from a summary of its session instead of all of it', false],
+  ['compact_follow_ups', 'Start follow-ups from the summary', 'A note on a task that succeeded starts a fresh session from its closing summary and changed files', false],
+]
+
+function Stepper({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+  return (
+    <div className="stepper">
+      <button onClick={() => onChange(Math.max(1, value - 1))} disabled={value <= 1} aria-label="Fewer">−</button>
+      <span>{value}</span>
+      <button onClick={() => onChange(Math.min(16, value + 1))} disabled={value >= 16} aria-label="More">+</button>
+    </div>
+  )
+}
 
 function SettingsTab({ slug, state, onChanged }: {
   slug: string; state: AdminState; onChanged: () => void
@@ -263,6 +190,8 @@ function SettingsTab({ slug, state, onChanged }: {
   const [busy, setBusy] = useState(false)
   const global = state.settings.global
   const projects = state.settings.projects
+  const models = state.settings.models ?? []
+  const defaultModel = state.settings.defaultModel ?? ''
 
   const set = async (key: string, value: unknown) => {
     setBusy(true)
@@ -280,47 +209,70 @@ function SettingsTab({ slug, state, onChanged }: {
   }
 
   return (
-    <div className="admin-col">
+    <div className="admin-col menu-sheet-inner">
       <h3>Settings</h3>
       <p className="small muted">
         The keys the local API edits, on dex's database through the admin channel.
         A project's remote switch wakes the bridge on its next tick.
       </p>
-      {TEXTS.map((key) => (
-        <label className="admin-row" key={key}>
-          {key}
-          <input className="answer-input" defaultValue={String(global[key] ?? '')} disabled={busy}
-                 onBlur={(e) => { if (e.target.value !== String(global[key] ?? '')) void set(key, e.target.value) }} />
+      {SWITCHES.map(([key, title, note, on]) => (
+        <label className="menu-row toggle" key={key}>
+          <span>{title}<small>{note}</small></span>
+          <input type="checkbox" role="switch" checked={global[key] === undefined ? on : global[key] === true}
+                 disabled={busy} onChange={(e) => void set(key, e.target.checked)} />
         </label>
       ))}
-      {NUMBERS.map((key) => (
-        <label className="admin-row" key={key}>
-          {key}
-          <input className="answer-input" type="number" defaultValue={String(global[key] ?? '')} disabled={busy}
-                 onBlur={(e) => { if (e.target.value !== String(global[key] ?? '')) void set(key, Number(e.target.value)) }} />
-        </label>
-      ))}
-      {CHECKED.map((key) => (
-        <label className="admin-check" key={key}>
-          <input type="checkbox" checked={!!global[key]} disabled={busy}
-                 onChange={(e) => void set(key, e.target.checked)} />
-          {key}
-        </label>
-      ))}
+      <div className="menu-row">
+        <span>Tasks at once<small>How many tasks run side by side</small></span>
+        <Stepper value={Number(global.task_concurrency ?? 3)}
+                 onChange={(v) => void set('task_concurrency', v)} />
+      </div>
+      <div className="menu-row">
+        <span>Chats at once<small>Planning and design turns run against this, apart from tasks</small></span>
+        <Stepper value={Number(global.chat_concurrency ?? 3)}
+                 onChange={(v) => void set('chat_concurrency', v)} />
+      </div>
+      <div className="menu-row column">
+        <span>Model<small>Applies to new tasks; running work keeps its model</small></span>
+        <ModelPicker label="Model" models={models} value={String(global.model ?? '')}
+                     onChange={(model) => void set('model', model)}
+                     unset={`Default (${defaultModel})`} withNote />
+      </div>
+      <div className="menu-row column">
+        <span>Thinking effort<small>How hard a task thinks before acting; applies to new tasks</small></span>
+        <select value={String(global.effort ?? '')} disabled={busy} aria-label="Thinking effort"
+                onChange={(e) => void set('effort', e.target.value)}>
+          <option value="">Default ({defaultModel ? 'deployment default' : ''})</option>
+          {(state.settings.efforts ?? []).map((e) => (
+            <option key={e.id} value={e.id}>{e.label} — {e.note}</option>
+          ))}
+        </select>
+      </div>
+      <div className="menu-row">
+        <span>Animation speed<small>Default playback for every animation</small></span>
+        <div className="segmented">
+          {[0.5, 1, 2, 4].map((s) => (
+            <button key={s} disabled={busy} className={Number(global.animation_speed ?? 1) === s ? 'on' : ''}
+                    onClick={() => void set('animation_speed', s)}>{s}×</button>
+          ))}
+        </div>
+      </div>
       <h3>Per project</h3>
       {Object.entries(projects).map(([p, info]) => (
         <div className="admin-skill" key={p}>
-          <div className="admin-row">
-            <b>{p}</b>
-            <input className="answer-input" defaultValue={info.model ?? ''} disabled={busy}
-                   placeholder="model override" aria-label={`${p} model`}
-                   onBlur={(e) => { if (e.target.value !== (info.model ?? '')) void set(`model:${p}`, e.target.value || null) }} />
-            <label className="admin-check">
-              <input type="checkbox" checked={info.remote} disabled={busy}
-                     onChange={(e) => void set(`remote:${p}`, e.target.checked)} />
-              served on dex-remote
-            </label>
+          <div className="menu-row column">
+            <span>Model for <code>{p}</code><small>Overrides the global choice for this project</small></span>
+            <ModelPicker key={p} label={`Model for ${p}`} models={models}
+                         value={info.model ?? ''}
+                         onChange={(model) => void set(`model:${p}`, model || null)}
+                         inherit={models.find((m) => m.id === (global.model || defaultModel))?.label
+                           ?? String(global.model ?? defaultModel)} />
           </div>
+          <label className="menu-row toggle">
+            <span>Take tasks from dex-remote for <code>{p}</code><small>Off by default; on, dex polls this project's queue and runs what people authorised for it send</small></span>
+            <input type="checkbox" role="switch" checked={info.remote} disabled={busy}
+                   onChange={(e) => void set(`remote:${p}`, e.target.checked)} />
+          </label>
         </div>
       ))}
       {said && <p className={said.ok ? 'small ok' : 'small error'}>{said.text}</p>}
@@ -370,6 +322,9 @@ function UsersTab({ slug, state, onChanged }: {
               <option value="user">user</option>
               <option value="admin">admin</option>
             </select>
+            <MultiSelect label="projects" options={slugs.map((p) => ({ value: p }))}
+                         chosen={u.projects ?? []} empty="no project"
+                         onChange={(next) => void send('user.set', { email: who, projects: next }, `${who}'s grants updated.`)} />
             <button className="ghost small" disabled={busy}
                     onClick={() => {
                       if (window.confirm(`Remove ${who} from dex-remote?`)) {
@@ -378,20 +333,6 @@ function UsersTab({ slug, state, onChanged }: {
                     }}>
               remove
             </button>
-          </div>
-          <div className="admin-row">
-            {slugs.map((p) => (
-              <label className="admin-check" key={p}>
-                <input type="checkbox" checked={(u.projects ?? []).includes(p)} disabled={busy}
-                       onChange={(e) => {
-                         const next = e.target.checked
-                           ? [...(u.projects ?? []), p]
-                           : (u.projects ?? []).filter((x) => x !== p)
-                         void send('user.set', { email: who, projects: next }, `${who}'s grants updated.`)
-                       }} />
-                {p}
-              </label>
-            ))}
           </div>
         </div>
       ))}
@@ -403,19 +344,12 @@ function UsersTab({ slug, state, onChanged }: {
           <option value="user">user</option>
           <option value="admin">admin</option>
         </select>
+        <MultiSelect label="projects" options={slugs.map((p) => ({ value: p }))}
+                     chosen={grants} empty="no project" onChange={setGrants} />
         <button className="ghost" disabled={busy || !email.trim()}
                 onClick={() => void send('user.set', { email: email.trim(), role, projects: grants }, `${email.trim()} added.`)}>
           add
         </button>
-      </div>
-      <div className="admin-row">
-        {slugs.map((p) => (
-          <label className="admin-check" key={p}>
-            <input type="checkbox" checked={grants.includes(p)}
-                   onChange={(e) => setGrants(e.target.checked ? [...grants, p] : grants.filter((x) => x !== p))} />
-            {p}
-          </label>
-        ))}
       </div>
       {said && <p className={said.ok ? 'small ok' : 'small error'}>{said.text}</p>}
     </div>

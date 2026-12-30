@@ -68,6 +68,7 @@ import httpx
 
 from .db import Database
 from . import kg
+from .models import EFFORT_CHOICES, model_choices
 from .steps import step_title
 from .store import SettingsStore, ThreadStore
 
@@ -1816,16 +1817,28 @@ class RemoteBridge:
             skill = str(body.get("skill") or "")
             version = str(body.get("version") or "")
             text = str(body.get("text") or "")
+            project = str(body.get("project") or "")
             source = skillmod.find(self.config.workspace, skill, version)
             if source is None:
                 raise ValueError(f"no skill {skill!r} at {version or 'the current version'}")
             draft = skillmod.fork(self.config.workspace, skill, source.version)
             (draft.path / "SKILL.md").write_text(text, encoding="utf-8")
-            done = skillmod.adopt(self.config.workspace, self.config.assets_dir, names={skill})
-            published = next((d for d in done if d[0] == skill), None)
-            return {"skill": skill,
-                    "version": published[1] if published else source.version,
-                    "moved": list(published[2]) if published else []}
+            # A new version, published under the skill's lock — and activated
+            # in the project that asked for it only: the projects still on the
+            # version before stay there, which is what the versions beside each
+            # other exist for. (The local API's editor moves every project;
+            # this one is the page's, and the page is one project at a time.)
+            from .locks import skill_lock  # noqa: PLC0415
+
+            with skill_lock(self.config.workspace / ".dex", skill):
+                published = skillmod.publish(draft)
+                project_dir = self.config.project_dir(project)
+                current = dict(skillmod.read_enabled(project_dir).skills)
+                current[skill] = published.version
+                now = skillmod.materialise(self.config.workspace, project_dir,
+                                           list(current), versions=current)
+            return {"skill": skill, "version": published.version, "project": project,
+                    "skills": now.skills}
         if action == "setting.set":
             return {"settings": await self._admin_set_setting(body, email)}
         if action == "user.set":
@@ -1880,7 +1893,8 @@ class RemoteBridge:
         if key in (SettingsStore.MODEL, SettingsStore.EFFORT, SettingsStore.AUTO_APPROVE,
                    SettingsStore.TASK_CONCURRENCY, SettingsStore.CHAT_CONCURRENCY,
                    SettingsStore.AUTO_ROUTE, SettingsStore.AUTO_COMPACT,
-                   SettingsStore.COMPACT_FOLLOW_UPS, SettingsStore.UTILITY_PROPOSALS):
+                   SettingsStore.COMPACT_FOLLOW_UPS, SettingsStore.UTILITY_PROPOSALS,
+                   SettingsStore.ANIMATION_SPEED):
             pass
         elif key.startswith("model:") and key.split(":", 1)[1] in slugs:
             pass
@@ -1925,8 +1939,14 @@ class RemoteBridge:
         global_keys = (SettingsStore.MODEL, SettingsStore.EFFORT, SettingsStore.AUTO_APPROVE,
                        SettingsStore.TASK_CONCURRENCY, SettingsStore.CHAT_CONCURRENCY,
                        SettingsStore.AUTO_ROUTE, SettingsStore.AUTO_COMPACT,
-                       SettingsStore.COMPACT_FOLLOW_UPS, SettingsStore.UTILITY_PROPOSALS)
+                       SettingsStore.COMPACT_FOLLOW_UPS, SettingsStore.UTILITY_PROPOSALS,
+                       SettingsStore.ANIMATION_SPEED)
         settings = {k: await self.settings.get(k) for k in global_keys}
+        # The picker's own lists, so the page's Settings view offers the same
+        # choices the local one does.
+        settings["models"] = await model_choices()
+        settings["defaultModel"] = self.config.model
+        settings["efforts"] = EFFORT_CHOICES
         projects: dict[str, dict[str, Any]] = {}
         for row in await self.db.pool.fetch("SELECT slug, name FROM projects ORDER BY name"):
             projects[row["slug"]] = {

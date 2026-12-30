@@ -57,7 +57,7 @@ from .feed import ReviewStore, discover
 from .migrate import adopt_existing_project, ensure_design_thread, ensure_main_thread, tie_threads
 from .router import Route, route_message
 from .projects import ProjectStore
-from .models import Event, TaskState
+from .models import EFFORT_CHOICES, Event, MODEL_CHOICES, TaskState, model_choices
 from .planner import Plan, plan_from_message
 from .queue import SUBTREE_ACTIVE, TaskManager
 from .store import (
@@ -72,34 +72,6 @@ from .watcher import AssetWatcher, KINDS
 log = logging.getLogger("dex.api")
 
 PING_INTERVAL_S = 20.0
-
-#: Offered in the model picker. The list is short on purpose: these are the
-#: models worth running an agent on.
-MODEL_CHOICES = [
-    {"id": "claude-opus-5-5", "label": "Opus 5.5", "note": "most capable"},
-    #: Where to switch when Opus's usage limits run out. Its running cost
-    #: estimate is Fable 5's (pricing.py matches the id by prefix).
-    {"id": "claude-fable-5-1", "label": "Fable 5.1", "note": "when Opus limits run out"},
-    {"id": "claude-opus-5", "label": "Opus 5", "note": "previous Opus"},
-    {"id": "claude-sonnet-5", "label": "Sonnet 5", "note": "faster, cheaper"},
-    {"id": "claude-haiku-4-5", "label": "Haiku 4.5", "note": "cheapest"},
-]
-for _choice in MODEL_CHOICES:
-    _choice.update(provider="claude", available=True)
-
-
-async def _model_choices() -> list[dict[str, Any]]:
-    """Claude's models, then the Antigravity ones the Google plan offers
-    (design/27), then OpenCode Go's (design/28), then Codex's on the ChatGPT
-    plan, every model at every effort it offers (design/29).
-
-    Each list is a subprocess, read at most every ten minutes, and never on
-    the event loop.
-    """
-    google, go, openai = await asyncio.gather(asyncio.to_thread(antigravity.choices),
-                                              asyncio.to_thread(opencode.choices),
-                                              asyncio.to_thread(codex.choices))
-    return MODEL_CHOICES + google + go + openai
 
 
 def _planning_model(model: str) -> str | None:
@@ -116,18 +88,6 @@ def _person(user: Any) -> str | None:
     and what a task's writes are signed with (the runner passes it on as
     `DEX_CREATED_BY`)."""
     return (user.username or user.email) if user else None
-
-#: How hard a task thinks before it acts. More effort buys better work on a
-#: hard problem and spends both wall-clock and tokens on an easy one — a
-#: high-effort run put 122 seconds of thinking in front of its first token.
-EFFORT_CHOICES = [
-    {"id": "low", "label": "Low", "note": "fastest, least thinking"},
-    {"id": "medium", "label": "Medium", "note": "brief deliberation"},
-    {"id": "high", "label": "High", "note": "the usual default"},
-    {"id": "xhigh", "label": "Extra high", "note": "slower, harder problems"},
-    {"id": "max", "label": "Max", "note": "slowest and dearest"},
-]
-EFFORT_IDS = [choice["id"] for choice in EFFORT_CHOICES]
 
 #: Far above any real thread, but bounded: a runaway thread should not be able
 #: to make one request read the whole table.
@@ -870,7 +830,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
                 "settings": await settings.all(),
                 "costs": {},
                 "tokens": {},
-                "models": await _model_choices(),
+                "models": await model_choices(),
                 "efforts": EFFORT_CHOICES,
                 "project": config.project,
                 "defaultModel": config.model,
@@ -881,7 +841,7 @@ def create_app(config: Config = CONFIG) -> FastAPI:
             "settings": await settings.all(),
             "costs": await CostStore(db).totals(),
             "tokens": await CostStore(db).token_totals(),
-            "models": await _model_choices(),
+            "models": await model_choices(),
             "efforts": EFFORT_CHOICES,
             "defaultEffort": config.effort,
             "project": config.project,

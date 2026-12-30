@@ -203,11 +203,11 @@ class FakeGoogle:
         self.fetched.append(name)
         return self.objects.get(name, b"")
 
-    def request(self, project: str, rid: str, token: str = "", **body: Any) -> None:
+    def request(self, slug: str, rid: str, token: str = "", **body: Any) -> None:
         data = json.dumps({"requestId": rid, "idToken": token, **body})
-        self.queue.setdefault(project, []).append({
+        self.queue.setdefault(slug, []).append({
             "ackId": f"ack-{rid}",
-            "message": {"data": base64.b64encode(data.encode()).decode(), "attributes": {"project": project},
+            "message": {"data": base64.b64encode(data.encode()).decode(), "attributes": {"project": slug},
                         "publishTime": "2026-11-27T10:00:00.123456789Z"},
         })
 
@@ -1425,6 +1425,41 @@ async def test_a_project_listed_power_takes_page_requests_as_power_tasks(bridge,
     task_id = await db.pool.fetchval("SELECT task_id FROM remote_tasks")
     task = await manager.tasks.get(task_id)
     assert task.scope == "power"
+
+
+async def test_a_skill_doc_edit_publishes_a_version_and_activates_it_there_only(
+        bridge, db, config):
+    """The page's editor publishes a new version of the skill and moves the
+    project that asked onto it; the projects still on the version before stay
+    there — the versions beside each other exist for exactly that."""
+    from dex import skills as skillmod
+
+    made, google, *_ = bridge
+    _authorise(google, "boss@x.com", "admin")
+    # A skill on disk, enabled in two projects, on its first version.
+    skill_dir = config.workspace / "skills" / "greet" / "v1"
+    (skill_dir / "utils").mkdir(parents=True)
+    (skill_dir / "utils" / "hi.py").write_text("def hi():\n    return 1\n")
+    first = skillmod.publish(skillmod.Skill(name="greet", path=skill_dir, version="v1"))
+    v1 = first.version
+    for slug in ("ml", "other"):
+        await db.pool.execute(
+            "INSERT INTO projects (slug, name) VALUES ($1, $2) ON CONFLICT (slug) DO NOTHING",
+            slug, slug)
+        skillmod.materialise(config.workspace, config.project_dir(slug),
+                             ["greet"], versions={"greet": v1})
+
+    google.request("ml", "admin-doc01", token="boss@x.com|u1", kind="admin",
+                   action="skill.doc", project="ml", skill="greet", version=v1,
+                   text="# greet, rewritten\n")
+    await made.poll("ml")
+    result = google.docs["adminResults/admin-doc01"]
+    assert result["status"] == "ok"
+    v2 = result["version"]
+    assert v2 != v1
+    assert (config.workspace / "skills" / "greet" / v2 / "SKILL.md").read_text() == "# greet, rewritten\n"
+    assert skillmod.read_enabled(config.project_dir("ml")).skills["greet"] == v2
+    assert skillmod.read_enabled(config.project_dir("other")).skills["greet"] == v1
 
 
 async def test_mirror_admin_writes_the_state_once_and_skips_unchanged(bridge, db):

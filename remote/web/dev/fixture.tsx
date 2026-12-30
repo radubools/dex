@@ -84,10 +84,20 @@ put('admin/settings', {
   global: {
     model: 'claude-opus-5-5', effort: 'medium', auto_approve: true, auto_route: false,
     auto_compact: false, compact_follow_ups: false, utility_proposals: false,
-    task_concurrency: 2, chat_concurrency: 1,
+    task_concurrency: 2, chat_concurrency: 1, animation_speed: 1,
   },
   projects: { ml: { name: 'ML', model: null, remote: true } },
   skillModels: {},
+  models: [
+    { id: 'claude-opus-5-5', label: 'Opus 5.5', note: 'most capable', provider: 'claude', available: true },
+    { id: 'claude-sonnet-5', label: 'Sonnet 5', note: 'faster, cheaper', provider: 'claude', available: true },
+  ],
+  defaultModel: 'claude-opus-5-5',
+  efforts: [
+    { id: 'low', label: 'Low', note: 'fastest, least thinking' },
+    { id: 'medium', label: 'Medium', note: 'brief deliberation' },
+    { id: 'high', label: 'High', note: 'the usual default' },
+  ],
 })
 put('admin/users', {
   'someone@example.com': { role: 'admin', name: null, projects: ['ml'] },

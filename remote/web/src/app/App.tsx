@@ -566,7 +566,8 @@ function ProjectView({ project, user, profile, pollSeconds, place, onNavigate }:
             </div>
           </Suspense>
         )}
-        {view === 'guide' && <GuideView project={project.slug} pollSeconds={pollSeconds * 4} />}
+        {view === 'guide' && <GuideView project={project.slug} pollSeconds={pollSeconds * 4}
+          admin={profile.role === 'admin'} />}
         {view === 'admin' && profile.role === 'admin' && (
           <div className="dex-viewer master-view">
             <AdminView project={project} pollSeconds={pollSeconds} />

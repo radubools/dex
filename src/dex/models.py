@@ -123,6 +123,50 @@ EventType = Literal[
 #: budgeted as chats — see `Task.interactive`.
 INTERACTIVE_SCOPES = ("design", "survey", "chat", "todos")
 
+#: Offered in the model picker. The list is short on purpose: these are the
+#: models worth running an agent on.
+MODEL_CHOICES = [
+    {"id": "claude-opus-5-5", "label": "Opus 5.5", "note": "most capable"},
+    #: Where to switch when Opus's usage limits run out. Its running cost
+    #: estimate is Fable 5's (pricing.py matches the id by prefix).
+    {"id": "claude-fable-5-1", "label": "Fable 5.1", "note": "when Opus limits run out"},
+    {"id": "claude-opus-5", "label": "Opus 5", "note": "previous Opus"},
+    {"id": "claude-sonnet-5", "label": "Sonnet 5", "note": "faster, cheaper"},
+    {"id": "claude-haiku-4-5", "label": "Haiku 4.5", "note": "cheapest"},
+]
+for _choice in MODEL_CHOICES:
+    _choice.update(provider="claude", available=True)
+
+
+async def model_choices() -> list[dict[str, Any]]:
+    """Claude's models, then the Antigravity ones the Google plan offers
+    (design/27), then OpenCode Go's (design/28), then Codex's on the ChatGPT
+    plan, every model at every effort it offers (design/29).
+
+    Each list is a subprocess, read at most every ten minutes, and never on
+    the event loop. The harnesses are imported here, not above: this module is
+    imported everywhere, and they are only ever asked for their lists.
+    """
+    from . import antigravity, codex, opencode  # noqa: PLC0415
+
+    google, go, openai = await asyncio.gather(asyncio.to_thread(antigravity.choices),
+                                              asyncio.to_thread(opencode.choices),
+                                              asyncio.to_thread(codex.choices))
+    return MODEL_CHOICES + google + go + openai
+
+
+#: How hard a task thinks before it acts. More effort buys better work on a
+#: hard problem and spends both wall-clock and tokens on an easy one — a
+#: high-effort run put 122 seconds of thinking in front of its first token.
+EFFORT_CHOICES = [
+    {"id": "low", "label": "Low", "note": "fastest, least thinking"},
+    {"id": "medium", "label": "Medium", "note": "brief deliberation"},
+    {"id": "high", "label": "High", "note": "the usual default"},
+    {"id": "xhigh", "label": "Extra high", "note": "slower, harder problems"},
+    {"id": "max", "label": "Max", "note": "slowest and dearest"},
+]
+EFFORT_IDS = [choice["id"] for choice in EFFORT_CHOICES]
+
 
 @dataclass(slots=True)
 class Event:
