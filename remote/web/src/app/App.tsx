@@ -992,7 +992,7 @@ function FollowUp({ task }: { task: Target }) {
       <MessageBox
         chat
         slug={task.project}
-        draftKey={`task:${task.project}:${task.taskId}`}
+        draftKey={`task:${task.project}:${task.taskId}${task.subtaskId ? `:${task.subtaskId}` : ''}`}
         extra={<StopButton task={task} />}
         placeholder={running ? 'Add to what dex is doing…' : 'Ask a follow-up…'}
         onSend={async (text, attachments) => {
@@ -1466,7 +1466,12 @@ function DownloadButton({ file }: { file: TaskFile }) {
 }
 
 function AnswerBox({ task, question }: { task: Target; question: Question }) {
-  const [text, setText] = useState('')
+  // The answer is kept in this browser like any other chat text, until it is
+  // sent: keyed by the task (and the subtask's line it answers on) and the
+  // question, so a refresh mid-answer does not take it with it.
+  const draftKey = `answer:${task.project}:${task.taskId}${task.subtaskId ? `:${task.subtaskId}` : ''}:${question.id}`
+  const [text, setText] = useState(() => readDraft(draftKey))
+  const type = (value: string) => { setText(value); writeDraft(draftKey, value) }
   const [state, setState] = useState<'idle' | 'sending' | 'sent'>('idle')
   const [error, setError] = useState('')
   const send = async (value: string) => {
@@ -1475,6 +1480,7 @@ function AnswerBox({ task, question }: { task: Target; question: Question }) {
     setError('')
     try {
       await answer(task.project, task.taskId, question.id, value.trim(), task.subtaskId)
+      writeDraft(draftKey, '')
       setState('sent')
     } catch (e) {
       setError(String((e as Error).message ?? e))
@@ -1498,7 +1504,7 @@ function AnswerBox({ task, question }: { task: Target; question: Question }) {
           )}
           <div className="composer-row">
             <input className="answer-input" placeholder="Or write an answer" value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => type(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') void send(text) }} />
             <button className="primary" disabled={!text.trim() || state === 'sending'} onClick={() => void send(text)}>Answer</button>
           </div>
