@@ -110,6 +110,11 @@ BACKFILL_BATCH = 10
 #: 1.1 MiB), and the write is refused whole -- so the entries are chunked the
 #: way the usage rows are.
 IDEA_ENTRIES_PER_DOC = 200
+#: The ideas digest's format marker: bumped when the mirrored shape changes,
+#: so every project's next pass rewrites it -- a digest that only covered the
+#: content would keep a project on the old shape forever (chinese sat on the
+#: unchunked document while the page read chunks and saw nothing).
+IDEAS_FORMAT = "chunks-2"
 #: A day of the task graph, in seconds (UTC days), and the cost documents'
 #: chunk sizes: Firestore caps a document at a megabyte, and usage rows are
 #: many where projects are old.
@@ -1370,7 +1375,8 @@ class RemoteBridge:
             # are their own field -- a list there would crash the row that
             # renders the count.
             entry["uploads"] = listing
-        digest = hashlib.sha256(json.dumps([entries, log_text], sort_keys=True, default=str).encode()).hexdigest()
+        digest = hashlib.sha256(
+            json.dumps([IDEAS_FORMAT, entries, log_text], sort_keys=True, default=str).encode()).hexdigest()
         if digest != state.get("hash"):
             chunks = [entries[i:i + IDEA_ENTRIES_PER_DOC] for i in range(0, len(entries), IDEA_ENTRIES_PER_DOC)]
             writes = [self.google.update(f"projects/{project}/views/ideas/entries/{i}", {"entries": chunk})
