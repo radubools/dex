@@ -261,12 +261,17 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
 
   const newest = useRef<Task['updatedAt']>(undefined)
   const polls = useRef(0)
+  /** Every task this page has ever seen: what the incremental poll brings
+   *  back is "new" when it has never carried it — a task paged out is not
+   *  new when it changes. */
+  const seen = useRef<Set<string>>(new Set())
 
   /** The newest page, read fresh: the walk's root, and what a full reload
    *  replaces. The page being read is kept — its tasks do not move — and the
    *  rest dropped: new tasks at the top shift the older pages' boundaries. */
   const loadFirst = useCallback(async () => {
     const got = await tasksPage(project.slug)
+    got.tasks.forEach((x) => seen.current.add(x.id))
     setPages((old) => {
       const keep = pageRef.current > 0 && old[pageRef.current] ? { [pageRef.current]: old[pageRef.current] } : {}
       return { 0: got, ...keep }
@@ -283,6 +288,7 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
       const prev = map[i - 1]
       if (!prev || !prev.cursor) { setHasMore(false); return }
       const got = await tasksPage(project.slug, prev.cursor)
+      got.tasks.forEach((x) => seen.current.add(x.id))
       map[i] = got
       setHasMore(got.tasks.length === PAGE_SIZE)
     }
@@ -302,25 +308,35 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
         tasksOf(project.slug, full ? undefined : newest.current),
         sent.length || full ? myRequests(project.slug, user) : Promise.resolve(null),
       ])
+      const fresh = t.filter((x) => !seen.current.has(x.id))
       for (const task of t) {
+        seen.current.add(task.id)
         if (task.updatedAt && (!newest.current || task.updatedAt.toMillis() > newest.current.toMillis())) {
           newest.current = task.updatedAt
         }
       }
       setPages((old) => {
         const byId = new Map(t.map((x) => [x.id, x]))
-        const known = new Set(Object.values(old).flatMap((p) => p.tasks.map((x) => x.id)))
         const next: Record<number, TaskPage> = {}
         for (const [k, p] of Object.entries(old)) {
           next[Number(k)] = { ...p, tasks: p.tasks.map((x) => byId.get(x.id) ?? x) }
         }
-        // Tasks in no read page are new: they belong to the newest page.
-        const fresh = t.filter((x) => !known.has(x.id))
+        // Tasks never carried are new: they belong to the newest page, which
+        // holds at most PAGE_SIZE — what the trim pushes out belongs to the
+        // page after it. The cached pages past the one showing are stale
+        // against the shifted boundary: dropped, so the walk reads them again
+        // from the new cursor.
         if (fresh.length && next[0]) {
+          const trimmed = [...fresh, ...next[0].tasks]
+            .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0))
+            .slice(0, PAGE_SIZE)
           next[0] = {
-            ...next[0],
-            tasks: [...fresh, ...next[0].tasks]
-              .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0)),
+            ...next[0], tasks: trimmed,
+            cursor: trimmed.length ? trimmed[trimmed.length - 1].createdAt ?? null : null,
+          }
+          for (const k of Object.keys(next)) {
+            const n = Number(k)
+            if (n > 0 && n !== pageRef.current) delete next[n]
           }
         }
         return next
