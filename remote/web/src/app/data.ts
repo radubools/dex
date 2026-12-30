@@ -603,16 +603,6 @@ export type AdminResult = {
   error?: string
 }
 
-/** One mirrored design turn: the request and the task that answers it. */
-export type DesignTurn = {
-  taskId: string
-  problem: string
-  state: string
-  createdBy: string | null
-  createdAt: number
-  updatedAt: number
-}
-
 /** One admin change: published with an id, and its outcome polled from
  *  adminResults until dex answers — it polls the queue every fifteen
  *  seconds, so the answer lands within a few polls of the change. */
@@ -644,11 +634,4 @@ export async function adminState(): Promise<AdminState | null> {
     users: (users ?? {}) as AdminState['users'],
     projects: (projects ?? { served: [], power: [] }) as AdminState['projects'],
   }
-}
-
-/** The design thread's turns, in order — the Guide and Skills chat's history. */
-export async function designTurns(slug: string): Promise<DesignTurn[]> {
-  const doc = await fb.f.getDoc(fb.f.doc(fb.db, 'projects', slug, 'views', 'design'))
-  const data = doc.data() as { turns?: DesignTurn[] } | undefined
-  return data?.turns ?? []
 }

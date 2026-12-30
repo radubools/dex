@@ -71,8 +71,8 @@ put(`${P}/tasks/plain1`, {
 })
 events(`${P}/tasks/plain1`, [['state', 'running', 120], ['summary', 'Done.', 100]])
 
-// The admin state the bridge mirrors (remote.py `mirror_admin`), and the
-// design thread's turns (`mirror_design`), for the Admin view.
+// The admin state the bridge mirrors (remote.py `mirror_admin`), for the
+// Admin view.
 put('admin/skills', {
   versions: {
     ontology: [{ version: 'e16f38', updated: secs(60), description: 'The project’s knowledge graph.' }],
@@ -106,12 +106,6 @@ put('admin/projects', { served: ['ml'], power: [] })
 put(`${P}/views/guide`, {
   text: '# ML fixture\n\nThe guide the fixture serves to the Guide and Admin views.\n',
   updatedAt: ts(30),
-})
-put(`${P}/views/design`, {
-  turns: [{
-    taskId: 'root1', problem: 'Name the epochs the graph should filter on.',
-    state: 'succeeded', createdBy: 'someone@example.com', createdAt: secs(50), updatedAt: secs(40),
-  }],
 })
 
 // The Firebase calls data.ts makes, over `store`.

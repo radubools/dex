@@ -1223,8 +1223,7 @@ class RemoteBridge:
         gated -- computed here, written only when it differs from what was
         last written -- and one failing must not hold back the others."""
         for step in (self.mirror_graph_days, self.mirror_lineage, self.mirror_costs,
-                     self.mirror_packages, self.mirror_ideas, self.mirror_guide,
-                     self.mirror_design):
+                     self.mirror_packages, self.mirror_ideas, self.mirror_guide):
             try:
                 await step(project)
             except Exception as exc:  # noqa: BLE001 - the view waits for the next tick
@@ -1432,36 +1431,6 @@ class RemoteBridge:
             state["hash"] = digest
         state["files"] = records
         await self.settings.set(key, state)
-
-    async def mirror_design(self, project: str) -> None:
-        """The design thread's turns — what the page's Guide and Skills chat
-        shows as its history: each design turn's request, and the task that
-        answers it (its summary arrives with the task's own document). The
-        turns themselves are tasks like any other and mirror as such; this is
-        the list that ties them to the thread, in order."""
-        assert self.google is not None
-        key = self._view_key(project, "design")
-        state = await self.settings.get(key) or {}
-        rows = await self.db.pool.fetch(
-            """SELECT t.id, t.problem, t.state, t.created_by,
-                      extract(epoch from t.created_at)::float8 AS created_at,
-                      extract(epoch from t.updated_at)::float8 AS updated_at
-                 FROM tasks t JOIN threads th ON th.id = t.thread_id
-                WHERE th.project = $1 AND th.kind = 'project_design'
-                  AND t.parent_id IS NULL
-                ORDER BY t.created_at""", project)
-        turns = [{
-            "taskId": r["id"], "problem": r["problem"], "state": r["state"],
-            "createdBy": r["created_by"], "createdAt": r["created_at"], "updatedAt": r["updated_at"],
-        } for r in rows]
-        digest = hashlib.sha256(
-            json.dumps(turns, sort_keys=True, default=str).encode()).hexdigest()
-        if digest == state.get("digest"):
-            return
-        state["digest"] = digest
-        await self.settings.set(key, state)
-        await self.google.commit([self.google.update(f"projects/{project}/views/design", {
-            "turns": turns, "updatedAt": now_utc()})])
 
     async def mirror_guide(self, project: str) -> None:
         """The project's guide (its AGENTS.md) and the skills it has on, with
@@ -1673,7 +1642,8 @@ class RemoteBridge:
         if body.get("kind") == "admin":
             # An admin change, not a task: the gate is the admin role, and the
             # outcome lands in `adminResults/` for the page to poll.
-            await self.admin_action(project, body, email)
+            await self.admin_action(project, body, email,
+                                    str(claims.get("user_id") or claims.get("sub") or ""))
             return
         problem = str(body.get("text" if chat else "problem") or "").strip()[:20000]
         title = _line(body.get("title") or "", 80) or None
@@ -1748,7 +1718,8 @@ class RemoteBridge:
     # the rules let only an admin read). Only a person the Firebase user list
     # calls admin gets past the gate.
 
-    async def admin_action(self, project: str, body: dict[str, Any], email: str) -> None:
+    async def admin_action(self, project: str, body: dict[str, Any], email: str,
+                           uid: str = "") -> None:
         """One admin change from the page: gate, run, answer. A refused or
         failed command is answered as a result, never nacked — the page polls
         for its outcome either way."""
@@ -1770,7 +1741,7 @@ class RemoteBridge:
             log.info("remote: admin action %s from %s refused", action, email)
             return
         try:
-            payload = await self._admin_apply(action, body, project, email)
+            payload = await self._admin_apply(action, body, project, email, uid)
             status = "error" if "error" in payload else "ok"
         except Exception as exc:  # noqa: BLE001 - answered, not retried
             log.warning("remote: admin action %s failed: %s", action, exc, exc_info=True)
@@ -1782,7 +1753,7 @@ class RemoteBridge:
         log.info("remote: admin action %s by %s: %s", action, email, status)
 
     async def _admin_apply(self, action: str, body: dict[str, Any],
-                           project: str, email: str) -> dict[str, Any]:
+                           project: str, email: str, uid: str = "") -> dict[str, Any]:
         """The change itself, on dex's own stores: the same code the local API
         runs, so a guide saved here is the guide dex's tasks read."""
         from . import skills as skillmod  # noqa: PLC0415
@@ -1874,9 +1845,32 @@ class RemoteBridge:
             thread_id = await ensure_design_thread(self.db, stores, slug)
             if thread_id is None:
                 raise ValueError(f"no design thread for {slug!r}")
+            # Attachments, as for a request from the page: fetched into the
+            # project's data and named in the brief, so the designer reads
+            # what was pointed at.
+            from . import uploads  # noqa: PLC0415
+
+            attached, refused = await self.fetch_attachments(slug, uid, body.get("attachments"))
+            if refused:
+                raise ValueError(refused)
+            problem = uploads.with_sources(text, attached, self.config.project_datasets(slug))
             task = await self.tasks.submit(
-                problem=text, title=_line(text.splitlines()[0], 80), thread_id=thread_id,
+                problem=problem, title=_line(text.splitlines()[0], 80), thread_id=thread_id,
                 project=slug, scope="design", created_by=email)
+            await self.db.pool.execute(
+                """INSERT INTO remote_tasks (task_id, project, request_id, email, kind)
+                   VALUES ($1, $2, $3, $4, 'task') ON CONFLICT DO NOTHING""",
+                task.id, slug, f"{slug}/design-{body.get('requestId')}", email)
+            await self.google.commit([self.google.update(f"projects/{slug}/tasks/{task.id}", {
+                "id": task.id, "project": slug, "email": email, "kind": "task",
+                "title": task.title, "problem": text[:20000],
+                "state": task.state.value, "activity": "Queued",
+                "machine": self.status.machine, "createdAt": now_utc(), "updatedAt": now_utc(),
+                "summary": None, "error": None, "files": [],
+                "attachments": [
+                    {"id": a, "name": u.name, "size": u.bytes} for a, u in attached_ids(body, attached)
+                ],
+            })])
             return {"taskId": task.id}
         raise ValueError(f"unknown admin action {action!r}")
 

@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useState } from 'react'
-import { adminCommand, designTurns, guideOf, skillDocOf, skillsOf, taskDocOf } from './data'
-import type { DesignTurn, Task } from './data'
+import { adminCommand, guideOf, skillDocOf, skillsOf } from './data'
+import { MessageBox } from './MessageBox'
 import type { SkillVersion } from '../../../../web/src/types'
 
 const Markdown = lazy(() => import('../../../../web/src/components/Markdown').then((m) => ({ default: m.Markdown })))
@@ -34,9 +34,14 @@ export function GuideView({ project, pollSeconds, admin }: {
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
-  const [turns, setTurns] = useState<DesignTurn[]>([])
-  const [answers, setAnswers] = useState<Record<string, Task | null>>({})
-  const [msg, setMsg] = useState('')
+  // The "sent" flash under the design control, like a task's follow-up box.
+  const [sent, setSent] = useState(false)
+
+  useEffect(() => {
+    if (!sent) return
+    const t = setTimeout(() => setSent(false), 8000)
+    return () => clearTimeout(t)
+  }, [sent])
 
   useEffect(() => {
     let live = true
@@ -66,22 +71,6 @@ export function GuideView({ project, pollSeconds, admin }: {
       .catch((err: Error) => live && setError(err.message))
     return () => { live = false }
   }, [project, target, reloadKey])
-
-  // The design thread: what was asked and what the designer answered.
-  useEffect(() => {
-    if (!admin) return
-    let live = true
-    const load = async () => {
-      const t = await designTurns(project)
-      if (!live) return
-      setTurns(t)
-      const docs = await Promise.all(t.map((d) => taskDocOf(project, d.taskId)))
-      if (live) setAnswers(Object.fromEntries(t.map((d, i) => [d.taskId, docs[i]])))
-    }
-    void load()
-    const timer = setInterval(() => void load(), Math.max(pollSeconds, 5) * 1000 * 2)
-    return () => { live = false; clearInterval(timer) }
-  }, [admin, project, pollSeconds, reloadKey])
 
   const run = async (action: string, args: Record<string, unknown>, note: string): Promise<boolean> => {
     setBusy(true)
@@ -167,42 +156,24 @@ export function GuideView({ project, pollSeconds, admin }: {
         )}
       </div>
       {admin && (
-        <div className="guide-design">
-          <h3>The design thread</h3>
-          <p className="small muted">
-            What is said here is a task in the project's design thread — the designer that
-            redrafts the guide and the skills. It answers below, as its summary.
-          </p>
-          <div className="admin-turns">
-            {turns.length === 0 && <p className="small muted">Nothing asked yet.</p>}
-            {turns.map((t) => {
-              const a = answers[t.taskId]
-              return (
-                <div className="admin-turn" key={t.taskId}>
-                  <p className="small muted">{(t.createdBy || 'dex').split('@')[0]} · {t.state}</p>
-                  <p className="admin-q">{t.problem}</p>
-                  {a?.summary && <p className="admin-a">{a.summary}</p>}
-                  {!a?.summary && a?.state !== 'succeeded' && (
-                    <p className="small muted">{a ? `waiting (${a.state})…` : 'loading…'}</p>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-          <textarea className="guide-edit" value={msg} spellCheck={false}
-                    placeholder="Ask for a change to the guide or the skills…"
-                    onChange={(e) => setMsg(e.target.value)} aria-label="A message to the design thread" />
-          <div className="admin-row">
-            <button className="ghost" disabled={busy || !msg.trim()}
-                    onClick={() => {
-                      const text = msg.trim()
-                      void run('design.message', { project, text }, 'Sent to the design thread.')
-                        .then((ok) => { if (ok) setMsg('') })
-                    }}>
-              Send to the design thread
-            </button>
-          </div>
-        </div>
+        <footer className="follow-up">
+          {sent && (
+            <p className="muted small">
+              Sent to the design thread — the designer's answer is a task; follow it in Chat.
+            </p>
+          )}
+          <MessageBox
+            chat
+            slug={project}
+            draftKey={`design:${project}`}
+            placeholder="Ask for a change to the guide or the skills…"
+            onSend={async (text, attachments) => {
+              const ok = await run('design.message',
+                { project, text, attachments }, 'Sent to the design thread.')
+              if (ok) setSent(true)
+            }}
+          />
+        </footer>
       )}
     </section>
   )

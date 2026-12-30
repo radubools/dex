@@ -421,10 +421,6 @@ button.icon { display: inline-grid; place-items: center; width: 34px; height: 34
 .admin-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .admin-check { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
 .admin-skill { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--panel); }
-.admin-turns { display: flex; flex-direction: column; gap: 8px; max-height: 40vh; overflow-y: auto; }
-.admin-turn { border-left: 2px solid var(--line); padding-left: 10px; display: flex; flex-direction: column; gap: 4px; }
-.admin-q { margin: 0; white-space: pre-wrap; }
-.admin-a { margin: 0; white-space: pre-wrap; color: var(--muted); font-size: 13px; }
 .admin-doc pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 12px; max-height: 40vh; overflow: auto; }
 .admin-guide { min-height: 140px; resize: vertical; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; width: 100%; font-size: 13px; }
 .small.ok { color: var(--add); }
@@ -474,8 +470,4 @@ button.icon { display: inline-grid; place-items: center; width: 34px; height: 34
   background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
   padding: 10px 12px; font-size: 13px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-.guide-design {
-  border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px;
-  display: flex; flex-direction: column; gap: 8px;
 }
