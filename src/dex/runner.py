@@ -318,6 +318,10 @@ class TaskRunner:
         #: model's token stats), and the last reading it emitted.
         self._proxy_stats: asyncio.Task[Any] | None = None
         self._proxy_last: dict[str, Any] | None = None
+        #: What the task's `task_usage` rows already hold: the router's readings
+        #: are filed as the difference from it, so a resumed task's earlier spend
+        #: is not counted twice. Read once when the poll starts.
+        self._proxy_persisted: dict[str, float] | None = None
         #: When each streamed block's first delta came, by index.
         self._block_started: dict[tuple[Any, int], float] = {}
         #: The API message each lane is streaming, to file its final usage under.
@@ -1661,6 +1665,19 @@ class TaskRunner:
         if base.endswith("/v1"):
             base = base[: -len("/v1")]
         names = {str(entry.get(k) or "").lower() for k in ("served", "id")} - {""}
+        # What the task has already filed: the baseline for the differences the
+        # readings are filed as. A resumed task's earlier spend is in its rows
+        # already, so counting from there keeps it from being counted twice.
+        row = await self.store.db.pool.fetchrow(
+            """SELECT COALESCE(sum(cost_usd), 0) AS cost,
+                      COALESCE(sum(input_tokens), 0) AS input_tokens,
+                      COALESCE(sum(cache_read_tokens), 0) AS cache_read_tokens,
+                      COALESCE(sum(cache_write_tokens), 0) AS cache_write_tokens,
+                      COALESCE(sum(output_tokens), 0) AS output_tokens,
+                      COALESCE(sum(thinking_tokens), 0) AS thinking_tokens
+                 FROM task_usage WHERE task_id = $1""", self.task.id)
+        self._proxy_persisted = {"cost": float(row["cost"]),
+                                 **{k: float(row[k]) for k in row.keys() if k != "cost"}}
         async with httpx.AsyncClient(timeout=5.0) as client:
             while True:
                 await asyncio.sleep(PROXY_STATS_EVERY_S)
@@ -1717,6 +1734,27 @@ class TaskRunner:
             self.task.cost_is_estimate = False
             asyncio.create_task(self._store_cost(cost, estimate=False))
             self.emit("cost", costUsd=cost, estimate=False)
+        # The dashboard sums `task_usage`, so the router's counts are filed
+        # there too: the difference since the last filing, in this hour and
+        # skill, as the boxes count them. The poll only calls this when a
+        # reading has moved, and a baseline already at the reading files
+        # nothing; a regression (the router's own restart) files nothing too.
+        last = self._proxy_persisted or {
+            "cost": 0.0, "input_tokens": 0.0, "cache_read_tokens": 0.0,
+            "cache_write_tokens": 0.0, "output_tokens": 0.0, "thinking_tokens": 0.0}
+        deltas = {k: max(0, counts[k] - last[k]) for k in counts}
+        cost_delta = max(0.0, cost - last["cost"])
+        self._proxy_persisted = {"cost": float(cost), **{k: float(v) for k, v in counts.items()}}
+        if cost_delta > 0 or any(deltas.values()):
+            hour = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+            asyncio.create_task(self._store_proxy_usage(hour, cost_delta, deltas))
+
+    async def _store_proxy_usage(self, hour: datetime, cost: float, counts: dict[str, float]) -> None:
+        try:
+            await self.store.add_usage(self.task.id, hour, self._skill, cost,
+                                       {k: int(v) for k, v in counts.items()})
+        except Exception:
+            log.exception("could not record the router's usage for %s", self.task.id)
 
     def _stop_proxy_stats(self) -> None:
         poll = self._proxy_stats

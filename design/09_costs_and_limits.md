@@ -369,3 +369,13 @@ router has counted nothing, rather than the agent's figures
 (`web/src/throughput.ts` `proxyRates`, `components/TaskPanel.tsx`). The
 popup's "this task" lines are the same counts; the server's own rates stay
 the machine reading's.
+
+The readings are also what the dashboard reads: the runner files the
+difference of each moved reading into `task_usage` — cost and tokens, by
+hour and skill, input minus cached as the boxes count it — so a local model's
+spend shows in the cost dashboard and in its mirror on dex-remote like any
+other's. The baseline is what the task's rows already hold, so a resumed
+task's earlier spend is not counted twice, and a router that forgot (its own
+restart) files nothing until it counts past the baseline. What ran before the
+filing existed is filed by `scripts/backfill_local_usage.py`, from the task
+row's own cost and tokens, marked `inferred`.

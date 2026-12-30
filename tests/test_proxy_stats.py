@@ -157,3 +157,63 @@ async def test_a_cloud_tasks_stats_stay_the_agents(run, monkeypatch):
     assert run._proxy_stats is None
     await asyncio.sleep(0.05)
     assert sent == []
+
+
+async def test_the_router_s_spend_lands_in_the_dashboard_rollup(run, db, monkeypatch):
+    """The dashboard sums `task_usage`; a local model's spend reaches it from
+    the router's readings: what they count, filed by hour and skill, as the
+    boxes count it -- input minus cached."""
+    row = {**ROW, "cost_total": 0.02}
+    sent, _client, task = await poll(run, monkeypatch, [Reply(payload={"tasks": {run.task.id: [row]}})])
+    try:
+        # The reading moves the task panel's figures, and the rollup gets the spend.
+        assert "proxy_stats" in [kind for kind, _ in sent]
+        await asyncio.sleep(0.05)   # the filing is a task of its own
+        rows = await db.pool.fetch("SELECT * FROM task_usage WHERE task_id = $1", run.task.id)
+        assert len(rows) == 1
+        r = rows[0]
+        assert r["cost_usd"] == pytest.approx(0.02)
+        assert r["input_tokens"] == 308868 - 290000
+        assert r["cache_read_tokens"] == 290000
+        assert r["output_tokens"] == 900
+        assert r["thinking_tokens"] == 400
+        assert r["inferred"] is False
+    finally:
+        task.cancel()
+
+
+async def test_each_reading_files_only_what_it_added(run, db, monkeypatch):
+    first = {**ROW, "cost_total": 0.02}
+    second = {**ROW, "cost_total": 0.05, "tokens_out": 1500}
+    sent, _client, task = await poll(
+        run, monkeypatch,
+        [Reply(payload={"tasks": {run.task.id: [first]}}),
+         Reply(payload={"tasks": {run.task.id: [second]}})], want=4)
+    try:
+        assert len([k for k, _ in sent if k == "proxy_stats"]) == 2
+        await asyncio.sleep(0.05)
+        rows = await db.pool.fetch("SELECT * FROM task_usage WHERE task_id = $1", run.task.id)
+        # However the hours fall, the sums are the router's own counts.
+        assert sum(r["cost_usd"] for r in rows) == pytest.approx(0.05)
+        assert sum(r["output_tokens"] for r in rows) == 1500
+        assert sum(r["input_tokens"] for r in rows) == 308868 - 290000  # the second read added none
+    finally:
+        task.cancel()
+
+
+async def test_a_resumed_task_files_only_what_it_adds(run, db, monkeypatch):
+    """The spend before a resume is in the rollup already: the baseline starts
+    there, so the rows this run files are only what it adds."""
+    row = {**ROW, "cost_total": 0.05}
+    await db.pool.execute(
+        """INSERT INTO task_usage (task_id, hour, skill, cost_usd, input_tokens, cache_read_tokens,
+               cache_write_tokens, output_tokens, thinking_tokens)
+           VALUES ($1, now(), '', 0.02, 100, 50, 0, 20, 10)""", run.task.id)
+    sent, _client, task = await poll(run, monkeypatch, [Reply(payload={"tasks": {run.task.id: [row]}})])
+    try:
+        await asyncio.sleep(0.05)
+        rows = await db.pool.fetch("SELECT * FROM task_usage WHERE task_id = $1", run.task.id)
+        assert sum(r["cost_usd"] for r in rows) == pytest.approx(0.05)   # 0.02 before, 0.03 added
+        assert sum(r["output_tokens"] for r in rows) == 900              # 20 before, 880 added
+    finally:
+        task.cancel()
