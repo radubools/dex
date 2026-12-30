@@ -83,11 +83,14 @@ type Query = Ref & {
 const value = (v: unknown) => (v && typeof v === 'object' && 'toMillis' in v ? (v as { toMillis: () => number }).toMillis() : v) as number
 /** A document as Firestore hands one over: `id`, `data()`, and the field
  *  getter the paged reads use for their cursors. */
-const asDoc = (path: string, data: unknown) => ({
-  id: path.split('/').pop()!,
-  data: () => data,
-  get: (field: string) => (data ? (data as Record<string, unknown>)[field] : undefined),
-})
+const asDoc = (path: string, data: unknown) => {
+  const rec = (data ?? {}) as Record<string, unknown>
+  return {
+    id: path.split('/').pop()!,
+    data: () => data,
+    get: (field: string) => rec[field],
+  }
+}
 const f = {
   collection: (_db: unknown, ...path: string[]): Query => ({ path: path.join('/'), filters: [] }),
   doc: (_db: unknown, ...path: string[]): Ref => ({ path: path.join('/') }),
@@ -114,13 +117,13 @@ const f = {
       .map(([path, data]) => asDoc(path, data))
     for (const { field, op, value: v } of q.filters) {
       docs = docs.filter((d) => {
-        const x = value(d.data()[field])
+        const x = value(d.get(field))
         return op === '>' ? x > value(v) : op === '==' ? x === value(v) : true
       })
     }
     if (q.order) {
       const { field, dir } = q.order
-      docs.sort((a, b) => (value(a.data()[field]) - value(b.data()[field])) * (dir === 'desc' ? -1 : 1))
+      docs.sort((a, b) => (value(a.get(field)) - value(b.get(field))) * (dir === 'desc' ? -1 : 1))
     }
     if (q.after !== undefined) {
       // Everything past the cursor's place in the sort order — the page the
@@ -130,7 +133,7 @@ const f = {
       let past = false
       docs = docs.filter((d) => {
         if (past) return true
-        if (value(d.data()[field]) === cv) { past = true; return false }
+        if (value(d.get(field)) === cv) { past = true; return false }
         return true
       })
     }
