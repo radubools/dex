@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-30
 
+- **The Costs view navigates like the rest of the page on a phone.** In dex, `.viewer` on a phone is a full screen of the navigation stack — fixed over the whole app, `‹` to pop back to the chat — and the remote build extracts that rule for the dashboard the Costs view mounts, so on a phone the dashboard covered the header and the top menu strip along with it: the one view you could not navigate away from without reloading. The remote page's own rule undoes the fixed positioning inside a master view — the dashboard fills the view like every other view's content does, the shell stays, and all eight views navigate the same way, verified at phone width.
+  Files: `remote/web/src/app/styles.css`
+
 - **The right pane is gone when there is nothing to read in it.** The detail pane was always there — on a wide screen an empty column with a hint, on a phone a hidden overlay — so with nothing selected it took its width and gave nothing back. It is rendered only with a selection now: a task, a library item, a graph entity, the ideas log. Select one and it appears at the width it was left at, the drag handle with it; close it (or pick nothing) and the view takes the width back. The pane's own "loading / not mirrored yet" message is untouched — that is a selection waiting on dex.
   Files: `remote/web/src/app/App.tsx`
 

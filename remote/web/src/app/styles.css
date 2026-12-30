@@ -241,6 +241,16 @@ body.resizing iframe { pointer-events: none; }
 .remote-viewer { flex: none; margin: 12px 0; border: 1px solid var(--line); border-radius: var(--radius); overflow: clip; background: var(--panel); }
 .remote-viewer .viewer { position: static; inset: auto; height: auto; animation: none; z-index: auto; border: none; border-radius: 0; background: transparent; box-shadow: none; }
 .remote-viewer .viewer-body { padding: 12px; overflow: visible; }
+/* The costs view mounts dex's dashboard, and in dex a `.viewer` on a phone is
+   a full screen of the navigation stack — fixed over the whole app, ‹ to pop
+   back to the chat. Here it is a master view, not a pane: the fixed position
+   and the layer above the page are undone, and the dashboard fills the master
+   view like every other view's content does. The scope beats the extracted
+   `.dex-viewer .viewer` (and its min-width reset) whichever way they load. */
+.dex-viewer.master-view .viewer {
+  position: static; inset: auto; height: 100%;
+  z-index: auto; background: transparent; animation: none;
+}
 .remote-viewer .package-title { font-size: 15px; margin: 0 0 8px; }
 .remote-viewer .file-bar {
   display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 14px;
