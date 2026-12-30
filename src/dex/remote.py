@@ -105,6 +105,11 @@ MAX_IDEA_UPLOADS = 40
 #: again: a request submitted during a long backfill is taken within a batch,
 #: not when the pass ends.
 BACKFILL_BATCH = 10
+#: Ideas per chunk of the mirrored list: a project's ideas with their uploaded
+#: documents can outgrow a Firestore document's megabyte (chinese sits at
+#: 1.1 MiB), and the write is refused whole -- so the entries are chunked the
+#: way the usage rows are.
+IDEA_ENTRIES_PER_DOC = 200
 #: A day of the task graph, in seconds (UTC days), and the cost documents'
 #: chunk sizes: Firestore caps a document at a megabyte, and usage rows are
 #: many where projects are old.
@@ -1367,9 +1372,13 @@ class RemoteBridge:
             entry["uploads"] = listing
         digest = hashlib.sha256(json.dumps([entries, log_text], sort_keys=True, default=str).encode()).hexdigest()
         if digest != state.get("hash"):
-            await self.google.commit([self.google.update(f"projects/{project}/views/ideas", {
+            chunks = [entries[i:i + IDEA_ENTRIES_PER_DOC] for i in range(0, len(entries), IDEA_ENTRIES_PER_DOC)]
+            writes = [self.google.update(f"projects/{project}/views/ideas/entries/{i}", {"entries": chunk})
+                      for i, chunk in enumerate(chunks)]
+            writes.append(self.google.update(f"projects/{project}/views/ideas", {
                 "log": f"ideas/{project}/IDEAS.md" if log_text is not None else None,
-                "logText": log_text, "ideas": entries, "updatedAt": now_utc()})])
+                "logText": log_text, "entryChunks": len(chunks), "updatedAt": now_utc()}))
+            await self.google.commit(writes)
             state["hash"] = digest
         state["files"] = records
         await self.settings.set(key, state)
@@ -1443,14 +1452,23 @@ class RemoteBridge:
                  FROM task_usage u JOIN tasks t ON t.id = u.task_id
                 WHERE t.project = $1 ORDER BY u.task_id, u.hour""", project)
         task_ids = sorted({r["task_id"] for r in rows})
+        # The chain's root beside each task: usage is per attempt, and the
+        # page's task documents are keyed by the root -- a re-run's row has to
+        # open the task, not a document that does not exist.
         tasks = await self.db.pool.fetch(
-            """SELECT t.id, t.title, t.slug, t.model, t.state,
+            """WITH RECURSIVE root_of AS (
+                   SELECT id, id AS root FROM tasks WHERE parent_id IS NULL
+                   UNION ALL
+                   SELECT t.id, r.root FROM tasks t JOIN root_of r ON t.parent_id = r.id)
+               SELECT t.id, r.root, t.title, t.slug, t.model, t.state,
                       extract(epoch from t.created_at)::float8 AS created_at,
                       extract(epoch from t.started_at)::float8 AS started_at,
                       extract(epoch from t.finished_at)::float8 AS finished_at,
                       (SELECT th.title FROM threads th WHERE th.id = t.thread_id) AS thread_title,
                       c.code_lines, c.asset_lines
-                 FROM tasks t LEFT JOIN task_changes c ON c.task_id = t.id
+                 FROM tasks t
+                 LEFT JOIN task_changes c ON c.task_id = t.id
+                 JOIN root_of r ON r.id = t.id
                 WHERE t.id = ANY($1::text[])""", task_ids)
         writes: list[dict[str, Any]] = []
         chunks = [rows[i:i + COST_ROWS_PER_DOC] for i in range(0, len(rows), COST_ROWS_PER_DOC)]
@@ -1463,10 +1481,11 @@ class RemoteBridge:
         tchunks = [tasks[i:i + COST_TASKS_PER_DOC] for i in range(0, len(tasks), COST_TASKS_PER_DOC)]
         for i, chunk in enumerate(tchunks):
             writes.append(self.google.update(f"projects/{project}/views/costs/tasks/{i}", {"tasks": {
-                t["id"]: {"title": _line(t["title"] or "", 140), "slug": t["slug"], "model": t["model"],
-                          "state": t["state"], "createdAt": t["created_at"], "startedAt": t["started_at"],
-                          "finishedAt": t["finished_at"], "threadTitle": t["thread_title"],
-                          "code": t["code_lines"] or 0, "asset": t["asset_lines"] or 0}
+                t["id"]: {"root": t["root"], "title": _line(t["title"] or "", 140), "slug": t["slug"],
+                          "model": t["model"], "state": t["state"], "createdAt": t["created_at"],
+                          "startedAt": t["started_at"], "finishedAt": t["finished_at"],
+                          "threadTitle": t["thread_title"], "code": t["code_lines"] or 0,
+                          "asset": t["asset_lines"] or 0}
                 for t in chunk}}))
         writes.append(self.google.update(f"projects/{project}/views/costs", {
             "rowChunks": len(chunks), "taskChunks": len(tchunks), "updatedAt": now_utc()}))

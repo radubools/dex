@@ -402,6 +402,8 @@ export type CostTaskInfo = {
   threadTitle: string | null
   code: number
   asset: number
+  /** The chain's root: usage is per attempt, task documents are per root. */
+  root?: string
 }
 
 /** One day of the task graph: the chains with an attempt created in it. */
@@ -436,12 +438,19 @@ export async function ideasOf(
 ): Promise<{ log: string | null; logText: string | null; ideas: PackageEntry[] }> {
   const { f, db } = fb
   const data = (await f.getDoc(f.doc(db, 'projects', slug, 'views', 'ideas'))).data()
+  // The entries are chunked (a project's ideas with their documents can outgrow
+  // a document's megabyte); the main document names how many there are.
+  const ideas: PackageEntry[] = []
+  for (let i = 0; i < ((data?.entryChunks as number) || 0); i++) {
+    const chunk = (await f.getDoc(f.doc(db, 'projects', slug, 'views', 'ideas', 'entries', String(i)))).data()
+    ideas.push(...((chunk?.entries ?? []) as PackageEntry[]))
+  }
   return {
     // The row in the list is the log's path, as local dex names it; the text
     // beside it is what this page renders when the row is opened.
     log: data?.logText == null ? null : `ideas/${slug}/IDEAS.md`,
     logText: (data?.logText as string | undefined) ?? null,
-    ideas: (data?.ideas ?? []) as PackageEntry[],
+    ideas,
   }
 }
 

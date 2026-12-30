@@ -88,6 +88,9 @@ service cloud.firestore {
       match /views/{view} {
         allow get: if granted(project);
       }
+      match /views/ideas/entries/{chunk} {
+        allow get: if granted(project);
+      }
       match /views/graph/days/{day} {
         allow get, list: if granted(project);
       }

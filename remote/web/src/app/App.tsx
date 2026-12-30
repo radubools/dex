@@ -5,7 +5,7 @@ import { KnowledgeGraph, NodeDetail } from '../../../../web/src/components/Knowl
 import { useSplit, useViewport } from '../../../../web/src/split'
 import type { KgGraph, TaskGraph as DexGraph, TaskGraphNode } from '../../../../web/src/types'
 import type { ViewerTarget } from '../../../../web/src/components/Viewer'
-import { ROOT, setFiles, setCostProjects, setProject } from './viewers/api'
+import { ROOT, setFiles, setProject, taskRootOf } from './viewers/api'
 import type React from 'react'
 import type { User } from 'firebase/auth'
 import DOMPurify from 'dompurify'
@@ -85,29 +85,58 @@ const VIEWS = [
 
 type View = (typeof VIEWS)[number]['key']
 
-const VIEW_KEY = 'dex-remote-view'
-
 /** Mounted by the shell once it has checked this person is authorised. */
 export function App({ user, profile, pollSeconds }: { user: User; profile: Profile; pollSeconds: number }) {
   return <Signed user={user} profile={profile} pollSeconds={pollSeconds} />
 }
 
+/** The place the URL points at: a project, one of its views, and the item the
+ *  right pane shows. Paths are shareable: opening one lands on the same
+ *  place, and back and forward walk the places opened. */
+type Item =
+  | { kind: 'task'; id: string; subtaskId: string | null }
+  | { kind: 'package'; slug: string; idea: boolean }
+  | { kind: 'node'; id: string }
+  | { kind: 'log' }
+
+type Place = { project: string; view: View; item: Item | null }
+
+const VIEW_KEYS = new Set<string>(VIEWS.map((v) => v.key))
+
+/** The URL as a place: `/<project>/<view>`, and under a view the item's own
+ *  segment (`/ml/library/<slug>`, `/ml/ideas/<slug>`, `/ml/ideas/log`,
+ *  `/ml/kg/<entity>`); a segment that is not a view names an item under Chat
+ *  (`/ml/task/<id>`, a subtask as `?sub=`). An unknown view is Chat. */
+function parsePath(pathname: string, search: string): { project: string | null; view: View; item: Item | null } {
+  const parts = pathname.split('/').filter(Boolean).map(decodeURIComponent)
+  const named = VIEW_KEYS.has(parts[1] ?? '')
+  const view = (named ? parts[1] : 'chat') as View
+  const rest = named ? parts.slice(2) : parts.slice(1)
+  const sub = new URLSearchParams(search).get('sub')
+  let item: Item | null = null
+  if (view === 'library' && rest[0]) item = { kind: 'package', slug: rest[0], idea: false }
+  else if (view === 'ideas' && rest[0] === 'log') item = { kind: 'log' }
+  else if (view === 'ideas' && rest[0]) item = { kind: 'package', slug: rest[0], idea: true }
+  else if (view === 'kg' && rest[0]) item = { kind: 'node', id: rest[0] }
+  else if (rest[0] === 'task' && rest[1]) item = { kind: 'task', id: rest[1], subtaskId: sub }
+  return { project: parts[0] ?? null, view, item }
+}
+
+function pathOf(place: Place): string {
+  const base = `/${encodeURIComponent(place.project)}/${place.view}`
+  const i = place.item
+  if (!i) return base
+  if (i.kind === 'task') return `${base}/task/${encodeURIComponent(i.id)}${i.subtaskId ? `?sub=${encodeURIComponent(i.subtaskId)}` : ''}`
+  if (i.kind === 'package') return `${base}/${i.idea ? 'ideas' : 'library'}/${encodeURIComponent(i.slug)}`
+  if (i.kind === 'node') return `${base}/kg/${encodeURIComponent(i.id)}`
+  return `${base}/log`
+}
+
 function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; pollSeconds: number }) {
   const [projects, setProjects] = useState<Project[] | null>(null)
   const [error, setError] = useState('')
-  const [chosen, setChosen] = useState<string>(() => localStorage.getItem('dex-remote-project') ?? '')
-  const [view, setViewState] = useState<View>(() => {
-    try {
-      const saved = localStorage.getItem(VIEW_KEY)
-      return VIEWS.some((v) => v.key === saved) ? (saved as View) : 'chat'
-    } catch {
-      return 'chat'
-    }
-  })
-  const setView = useCallback((v: View) => {
-    setViewState(v)
-    try { localStorage.setItem(VIEW_KEY, v) } catch { /* fine */ }
-  }, [])
+  const [place, setPlace] = useState<Place | null>(null)
+  const navigate = useCallback((p: Place) => setPlace(p), [])
 
   usePoll(async () => {
     try {
@@ -118,16 +147,47 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
     }
   }, pollSeconds * 4, [user.uid])
 
-  const project = projects?.find((p) => p.slug === chosen) ?? projects?.[0]
+  // The URL is the memory: it is resolved once the projects are known -- the
+  // place it points at, or the remembered project's Chat for a bare root --
+  // and walked with the page from then on.
   useEffect(() => {
-    if (project) try { localStorage.setItem('dex-remote-project', project.slug) } catch { /* fine */ }
-  }, [project?.slug])
+    if (!projects || place) return
+    const parsed = parsePath(location.pathname, location.search)
+    const known = projects.find((p) => p.slug === parsed.project)
+    let saved: Project | undefined
+    try {
+      saved = projects.find((p) => p.slug === localStorage.getItem('dex-remote-project'))
+    } catch { /* private window */ }
+    const project = known ?? saved ?? projects[0]
+    const next: Place = { project: project?.slug ?? '', view: parsed.view, item: parsed.item }
+    setPlace(next)
+    history.replaceState(null, '', pathOf(next))
+  }, [projects, place])
+
+  useEffect(() => {
+    if (!place) return
+    const want = pathOf(place)
+    if (location.pathname + location.search !== want) history.pushState(null, '', want)
+    try { localStorage.setItem('dex-remote-project', place.project) } catch { /* fine */ }
+  }, [place])
+
+  useEffect(() => {
+    const onPop = () => {
+      const parsed = parsePath(location.pathname, location.search)
+      setPlace((p) => {
+        const slug = projects?.find((x) => x.slug === parsed.project)?.slug ?? p?.project ?? ''
+        return { project: slug, view: parsed.view, item: parsed.item }
+      })
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [projects])
+
+  const project = projects?.find((p) => p.slug === place?.project) ?? null
 
   // The views answered from the mirrored documents: the page tells them which
-  // project it is on (a skill's doc is mirrored per project), and which
-  // projects it may see (the costs dashboard merges their rows).
+  // project it is on (a skill's doc is mirrored per project).
   useEffect(() => { if (project) setProject(project.slug) }, [project?.slug])
-  useEffect(() => { if (projects) setCostProjects(projects.map((p) => p.slug)) }, [projects])
 
   return (
     <div className="shell">
@@ -138,7 +198,8 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
         {projects && projects.length > 0 && (
           <label className="project-pick">
             <span className="muted small">Project</span>
-            <select value={project?.slug ?? ''} onChange={(e) => setChosen(e.target.value)}>
+            <select value={place?.project ?? ''}
+              onChange={(e) => place && navigate({ project: e.target.value, view: place.view, item: null })}>
               {projects.map((p) => <option key={p.slug} value={p.slug}>{p.name}</option>)}
             </select>
           </label>
@@ -160,19 +221,21 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
           </div>
         </div>
       )}
-      {project && (
+      {project && place && (
         <ProjectView key={project.slug} project={project} user={user} pollSeconds={pollSeconds}
-          view={view} setView={setView}
+          place={place} onNavigate={navigate}
         />
       )}
     </div>
   )
 }
 
-function ProjectView({ project, user, pollSeconds, view, setView }: {
+function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
   project: Project; user: User; pollSeconds: number
-  view: View; setView: (v: View) => void
+  place: Place; onNavigate: (p: Place) => void
 }) {
+  const { view } = place
+  const item = place.item
   const [tasks, setTasks] = useState<Task[] | null>(null)
   const [requests, setRequests] = useState<Request[]>([])
   /** Sent from this page and not yet seen by any dex. */
@@ -180,10 +243,6 @@ function ProjectView({ project, user, pollSeconds, view, setView }: {
   const [error, setError] = useState('')
   /** Bumped on every poll, so the task graph refetches what changed. */
   const [graphChanges, setGraphChanges] = useState(0)
-  /** What the right pane shows: a task, a library package or an idea's
-   *  documents, a knowledge-graph entity, or the ideas log. One at a time --
-   *  clicking something in the master view replaces it. */
-  const [detail, setDetail] = useState<Detail | null>(null)
   /** Whether the project has ideation on: Ideas is in the menu only then. */
   const [hasIdeas, setHasIdeas] = useState(true)
 
@@ -242,7 +301,7 @@ function ProjectView({ project, user, pollSeconds, view, setView }: {
    *  its document is keyed by. A request or an entity has none. */
   const openNode = (node: TaskGraphNode) => {
     if (node.kind !== 'task') return
-    setDetail({ kind: 'task', id: node.chain || node.id, subtaskId: null })
+    onNavigate({ ...place, item: { kind: 'task', id: node.chain || node.id, subtaskId: null } })
   }
 
   /** A library row or an idea, in the right pane: its documents are read from
@@ -250,12 +309,12 @@ function ProjectView({ project, user, pollSeconds, view, setView }: {
   const openTarget = (target: ViewerTarget) => {
     if (target.kind === 'source') return   // sources live in dex, not here
     if (target.kind === 'asset' && /IDEAS\.md$/.test(target.path)) {
-      setDetail({ kind: 'log' })
+      onNavigate({ ...place, item: { kind: 'log' } })
       return
     }
     if (target.kind !== 'package') return
     const slug = target.path.split('/').pop() ?? ''
-    setDetail({ kind: 'package', slug, title: target.title || slug, idea: target.path.startsWith('ideas/') })
+    onNavigate({ ...place, item: { kind: 'package', slug, idea: target.path.startsWith('ideas/') } })
   }
 
   const loading = <p className="muted" style={{ padding: 16 }}>Loading…</p>
@@ -265,7 +324,7 @@ function ProjectView({ project, user, pollSeconds, view, setView }: {
       <nav className="sidenav" style={wide ? { width: nav.size } : undefined} aria-label="Views">
         {views.map((v) => (
           <button key={v.key} type="button" className={`navbtn ${view === v.key ? 'on' : ''}`}
-            onClick={() => setView(v.key)} title={v.label}>
+            onClick={() => onNavigate({ project: project.slug, view: v.key, item: null })} title={v.label}>
             <span className="nav-ico" aria-hidden="true">{v.icon}</span>
             <span className="nav-label">{v.label}</span>
           </button>
@@ -296,9 +355,11 @@ function ProjectView({ project, user, pollSeconds, view, setView }: {
                 </li>
               ))}
               {tasks?.map((t) => (
-                <li key={t.id} className={`task ${detail?.kind === 'task' && detail.id === t.id ? 'on' : ''}`}>
-                  <button className="task-btn" onClick={() => setDetail(
-                    detail?.kind === 'task' && detail.id === t.id ? null : { kind: 'task', id: t.id, subtaskId: null })}>
+                <li key={t.id} className={`task ${item?.kind === 'task' && item.id === t.id ? 'on' : ''}`}>
+                  <button className="task-btn" onClick={() => onNavigate({
+                    ...place,
+                    item: item?.kind === 'task' && item.id === t.id ? null : { kind: 'task', id: t.id, subtaskId: null },
+                  })}>
                     <div className="task-title">{t.title}</div>
                     <div className="task-meta small muted">
                       <span className={`chip ${t.state}`}>{STATE_LABEL[t.state] ?? t.state}</span>
@@ -317,7 +378,7 @@ function ProjectView({ project, user, pollSeconds, view, setView }: {
           <Suspense fallback={loading}>
             <div className="dex-viewer master-view">
               <PackageLibrary project={project.slug} side="assets" onOpen={openTarget}
-                openPath={detail?.kind === 'package' && !detail.idea ? `${project.slug}/${detail.slug}` : undefined} />
+                openPath={item?.kind === 'package' && !item.idea ? `${project.slug}/${item.slug}` : undefined} />
             </div>
           </Suspense>
         )}
@@ -325,7 +386,7 @@ function ProjectView({ project, user, pollSeconds, view, setView }: {
           <Suspense fallback={loading}>
             <div className="dex-viewer master-view">
               <PackageLibrary project={project.slug} side="ideas" onOpen={openTarget}
-                openPath={detail?.kind === 'package' && detail.idea ? `ideas/${project.slug}/${detail.slug}` : undefined} />
+                openPath={item?.kind === 'package' && item.idea ? `ideas/${project.slug}/${item.slug}` : undefined} />
             </div>
           </Suspense>
         )}
@@ -333,7 +394,7 @@ function ProjectView({ project, user, pollSeconds, view, setView }: {
           <Suspense fallback={loading}>
             <div className="dex-viewer master-view">
               <TaskGraph project={project.slug} changes={graphChanges}
-                activeTaskId={detail?.kind === 'task' ? detail.id : null}
+                activeTaskId={item?.kind === 'task' ? item.id : null}
                 onOpenTask={openNode} />
             </div>
           </Suspense>
@@ -348,8 +409,9 @@ function ProjectView({ project, user, pollSeconds, view, setView }: {
         {view === 'costs' && (
           <Suspense fallback={loading}>
             <div className="dex-viewer master-view">
-              <CostDashboard onClose={() => setView('chat')}
-                onOpenTask={(id) => setDetail({ kind: 'task', id, subtaskId: null })} />
+              <CostDashboard onClose={() => onNavigate({ project: project.slug, view: 'chat', item: null })}
+                pinned={[project.slug]}
+                onOpenTask={(id) => onNavigate({ ...place, item: { kind: 'task', id: taskRootOf(id), subtaskId: null } })} />
             </div>
           </Suspense>
         )}
@@ -357,28 +419,28 @@ function ProjectView({ project, user, pollSeconds, view, setView }: {
         {view === 'kg' && (
           <div className="dex-viewer master-view">
             <KnowledgeGraph project={project.slug} load={loadOntology} refreshMs={pollSeconds * 1000}
-              selected={detail?.kind === 'node' ? detail.id : null}
-              onSelect={(id) => setDetail(id ? { kind: 'node', id } : null)} />
+              selected={item?.kind === 'node' ? item.id : null}
+              onSelect={(id) => onNavigate({ ...place, item: id ? { kind: 'node', id } : null })} />
           </div>
         )}
       </main>
       {wide && <div className="split-handle end" {...taskPane.handle} />}
-      <aside className={`taskpane ${detail ? 'open' : ''}`} style={wide ? { width: taskPane.size } : undefined} aria-label="Detail">
-        {detail?.kind === 'task' ? (
-          <TaskPane project={project.slug} id={detail.id} subtaskId={detail.subtaskId}
-            listed={tasks?.find((t) => t.id === detail.id)} pollSeconds={pollSeconds}
-            onSubtask={(chain) => setDetail((d) => (d && d.kind === 'task' ? { ...d, subtaskId: chain } : d))}
-            onClose={() => setDetail(null)} />
-        ) : detail?.kind === 'package' ? (
-          <PkgDetail project={project.slug} slug={detail.slug} title={detail.title} idea={detail.idea}
-            onClose={() => setDetail(null)}
-            onOpenTask={(id) => setDetail({ kind: 'task', id, subtaskId: null })}
+      <aside className={`taskpane ${item ? 'open' : ''}`} style={wide ? { width: taskPane.size } : undefined} aria-label="Detail">
+        {item?.kind === 'task' ? (
+          <TaskPane project={project.slug} id={item.id} subtaskId={item.subtaskId}
+            listed={tasks?.find((t) => t.id === taskRootOf(item.id))} pollSeconds={pollSeconds}
+            onSubtask={(chain) => onNavigate({ ...place, item: { ...item, subtaskId: chain } })}
+            onClose={() => onNavigate({ ...place, item: null })} />
+        ) : item?.kind === 'package' ? (
+          <PkgDetail project={project.slug} slug={item.slug} idea={item.idea}
+            onClose={() => onNavigate({ ...place, item: null })}
+            onOpenTask={(id) => onNavigate({ ...place, item: { kind: 'task', id: taskRootOf(id), subtaskId: null } })}
             pollSeconds={pollSeconds} />
-        ) : detail?.kind === 'node' ? (
-          <KgDetail project={project.slug} nodeId={detail.id}
-            onClose={() => setDetail(null)} pollSeconds={pollSeconds} />
-        ) : detail?.kind === 'log' ? (
-          <LogDetail project={project.slug} onClose={() => setDetail(null)} pollSeconds={pollSeconds} />
+        ) : item?.kind === 'node' ? (
+          <KgDetail project={project.slug} nodeId={item.id}
+            onClose={() => onNavigate({ ...place, item: null })} pollSeconds={pollSeconds} />
+        ) : item?.kind === 'log' ? (
+          <LogDetail project={project.slug} onClose={() => onNavigate({ ...place, item: null })} pollSeconds={pollSeconds} />
         ) : (
           <div className="taskpane-empty">
             <p className="muted small">
@@ -392,32 +454,25 @@ function ProjectView({ project, user, pollSeconds, view, setView }: {
   )
 }
 
-/** What the right pane shows: a task (and under it a subtask), a library
- *  package or an idea's documents, a knowledge-graph entity, or the ideas
- *  log. One at a time: clicking something in the master view replaces it. */
-type Detail =
-  | { kind: 'task'; id: string; subtaskId: string | null }
-  | { kind: 'package'; slug: string; title: string; idea: boolean }
-  | { kind: 'node'; id: string }
-  | { kind: 'log' }
-
 /** The right pane's task: the listed document when the list carries it, else
  *  the task's own (a graph node can name a task the list's hundred no longer
- *  hold), and what to say until it has been mirrored. */
+ *  hold), and what to say until it has been mirrored. An id the costs know is
+ *  an attempt's: the chain's root is what the document is keyed by. */
 function TaskPane({ project, id, subtaskId, listed, pollSeconds, onSubtask, onClose }: {
   project: string; id: string; subtaskId: string | null; listed: Task | undefined
   pollSeconds: number; onSubtask: (chain: string | null) => void; onClose: () => void
 }) {
+  const key = taskRootOf(id)
   const [fetched, setFetched] = useState<Task | null | undefined>(undefined)
-  useEffect(() => setFetched(undefined), [id])
+  useEffect(() => setFetched(undefined), [key])
   usePoll(async () => {
     if (listed || fetched !== undefined) return
     try {
-      setFetched(await taskDocOf(project, id))
+      setFetched(await taskDocOf(project, key))
     } catch {
       setFetched(null)
     }
-  }, pollSeconds, [project, id, listed, fetched])
+  }, pollSeconds, [project, key, listed, fetched])
   const task = listed ?? fetched
   if (!task) {
     return (
@@ -438,24 +493,28 @@ function TaskPane({ project, id, subtaskId, listed, pollSeconds, onSubtask, onCl
 
 /** A library package or an idea's documents in the right pane: its files in
  *  dex's own viewer (under their own root, so an open task's files are not
- *  disturbed), and — for an idea — the decision. */
-function PkgDetail({ project, slug, title, idea, onClose, onOpenTask, pollSeconds }: {
-  project: string; slug: string; title: string; idea: boolean
+ *  disturbed), and — for an idea — the decision. The name is the entry's own,
+ *  which is what the list row shows too. */
+function PkgDetail({ project, slug, idea, onClose, onOpenTask, pollSeconds }: {
+  project: string; slug: string; idea: boolean
   onClose: () => void; onOpenTask: (id: string) => void; pollSeconds: number
 }) {
   const root = idea ? 'idea' : 'lib'
   const [files, setFilesList] = useState<TaskFile[] | null>(null)
   const [taskId, setTaskId] = useState<string | null>(null)
+  const [title, setTitle] = useState(slug)
   const [tab, setTab] = useState<'preview' | 'files'>('files')
   usePoll(async () => {
     try {
       if (idea) {
         const entry = (await ideasOf(project)).ideas.find((i) => i.slug === slug)
         setTaskId(entry?.taskId ?? null)
+        if (entry?.displayName) setTitle(entry.displayName)
         setFilesList(((entry as { uploads?: TaskFile[] } | undefined)?.uploads ?? []) as TaskFile[])
       } else {
         const entry = (await packagesOf(project)).packages.find((p) => p.slug === slug)
         setTaskId(entry?.taskId ?? null)
+        if (entry?.displayName) setTitle(entry.displayName)
         const doc = entry?.taskId ? await taskDocOf(project, entry.taskId) : null
         setFilesList((doc?.files ?? []) as TaskFile[])
       }

@@ -218,11 +218,12 @@ export function setProject(slug: string) {
   project = slug
 }
 
-/** Every project this person may see, for the costs dashboard's filters: its
- *  rows are merged here, as the server's SQL merges them. */
-let costProjects: string[] = []
-export function setCostProjects(slugs: string[]) {
-  costProjects = slugs
+/** The chain's root behind a task id the costs mirrored: usage is recorded
+ *  per attempt, and the page's task documents are keyed by the root. Ids it
+ *  has not seen are their own. */
+const roots = new Map<string, string>()
+export function taskRootOf(id: string): string {
+  return roots.get(id) ?? id
 }
 
 export async function listPackages(p: string): Promise<{ packages: PackageEntry[]; tags: TagCount[] }> {
@@ -351,9 +352,11 @@ async function merge(slugs: string[]): Promise<Mirror> {
 }
 
 export async function getCosts(
-  period = 'week', granularity = 'day', group = 'model', projects: string[] = [], offset = 0,
+  period = 'week', granularity = 'day', group = 'model', _projects: string[] = [], offset = 0,
 ): Promise<CostsResponse> {
-  const { rows, tasks } = await merge(projects.length ? projects : costProjects)
+  // The page is pinned to one project: the dashboard's filter is gone, and
+  // whatever it passes, the mirror of the project on screen is what answers.
+  const { rows, tasks } = await merge([project])
   const { start, end } = windowMs(period, granularity, offset, Date.now())
   const inWin = rows.filter((r) => r.h * 1000 >= start && r.h * 1000 < end)
 
@@ -438,7 +441,8 @@ export async function getCosts(
 export async function getCostTasks(
   slice: CostSlice, sort: string, page = 0, limit = 25,
 ): Promise<CostTasksResponse> {
-  const { rows, tasks } = await merge(slice.projects.length ? slice.projects : costProjects)
+  const { rows, tasks } = await merge([project])
+  for (const [id, t] of Object.entries(tasks)) if (t.root) roots.set(id, t.root)
   const { start, end } = windowMs(slice.period, slice.granularity, slice.offset, Date.now())
   const at = slice.bucket ? Date.parse(slice.bucket.slice(0, 19) + 'Z') : null
   const picked = slice.series?.length ? new Set(slice.series) : null

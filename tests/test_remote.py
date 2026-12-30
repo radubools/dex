@@ -1057,6 +1057,9 @@ async def test_costs_mirror_as_raw_rows_and_the_tasks_they_belong_to(bridge, db)
     assert (row["t"], row["c"], row["i"], row["o"]) == (task.id, 0.25, 1000, 200)
     listed = google.docs["projects/ml/views/costs/tasks/0"]["tasks"][task.id]
     assert listed["title"] == "Fit" and listed["model"] == "opus" and listed["state"] == "succeeded"
+    # The chain's root beside the task: usage is per attempt, and the page's
+    # task documents are keyed by the root.
+    assert listed["root"] == task.id
     # Nothing changed: nothing recomputed.
     before = len(google.commits)
     await made.mirror_costs("ml")
@@ -1110,16 +1113,34 @@ async def test_the_ideas_mirror_carries_the_list_the_log_and_the_files(bridge, d
     (config.ideas_dir / "ml" / "IDEAS.md").write_text("# Ideas\n")
     await made.mirror_ideas("ml")
     doc = google.docs["projects/ml/views/ideas"]
-    [entry] = doc["ideas"]
+    assert doc["log"] == "ideas/ml/IDEAS.md" and doc["logText"] == "# Ideas\n"
+    assert doc["entryChunks"] == 1
+    [entry] = google.docs["projects/ml/views/ideas/entries/0"]["entries"]
     assert entry["slug"] == "wave-problem" and entry["displayName"] == "wave-problem"
     assert entry["tags"] == ["origin:ideation"] and entry["path"] == "ideas/ml/wave-problem"
-    assert doc["log"] == "ideas/ml/IDEAS.md" and doc["logText"] == "# Ideas\n"
     # The count the library lists by stays a count; the uploaded documents are
     # their own field (a list in `files` would crash the row that renders it).
     assert entry["files"] == 1
     [f] = entry["uploads"]
     assert f["path"] == "explanation.md" and f["available"] is True and f["url"]
     assert google.objects["projects/ml/views/ideas/wave-problem/files/explanation.md"] == b"Why.\n"
+
+
+async def test_the_ideas_list_is_chunked_when_it_grows(bridge, db, config):
+    """A project's ideas with their uploaded documents can outgrow a Firestore
+    document's megabyte — chinese sits at 1.1 MiB — and the write is refused
+    whole; the entries go into chunks, and the main document names how many
+    there are."""
+    from dex.remote import IDEA_ENTRIES_PER_DOC
+
+    made, google, *_ = bridge
+    for i in range(IDEA_ENTRIES_PER_DOC + 50):
+        (config.ideas_dir / "ml" / f"idea-{i:04d}").mkdir(parents=True)
+    await made.mirror_ideas("ml")
+    doc = google.docs["projects/ml/views/ideas"]
+    assert doc["entryChunks"] == 2
+    assert len(google.docs["projects/ml/views/ideas/entries/0"]["entries"]) == IDEA_ENTRIES_PER_DOC
+    assert len(google.docs["projects/ml/views/ideas/entries/1"]["entries"]) == 50
 
 
 async def test_the_task_graph_is_mirrored_a_day_at_a_time(bridge, db):

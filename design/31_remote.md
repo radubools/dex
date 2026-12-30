@@ -112,7 +112,10 @@ its first pass, its older steps fill in over the passes after.
   package's are — the page's idea detail reads its explanation and SPEC from
   there, from the entry's `uploads` list (`files` stays the count the library
   lists by; a list there would crash the row that renders it). Uploads are
-  budgeted at 40 a pass, so a first backfill spreads out.
+  budgeted at 40 a pass, so a first backfill spreads out. The entries are
+  **chunked** (`views/ideas/entries/<i>`, `IDEA_ENTRIES_PER_DOC` a document):
+  a project's ideas with their documents can outgrow a Firestore document's
+  megabyte — chinese sits at 1.1 MiB — and the write is refused whole.
 - **The guide and the skills** (`views/guide`, `views/skills`, `views/skilldocs/<name>/<version>`):
   the project's AGENTS.md and the skills it has on, each with its SKILL.md —
   read-only on the page; editing stays in dex, where a skill's doc is published
@@ -122,8 +125,11 @@ its first pass, its older steps fill in over the passes after.
   document at a megabyte; old projects have many rows). Nothing is rolled up
   here: the page's dashboard — dex's own `CostDashboard` — builds its totals,
   series, lines, coverage and slices from them, on the same windows the
-  server's SQL cuts. The throughput sums are not mirrored, and the dashboard's
-  rates degrade to none.
+  server's SQL cuts, pinned to the project on screen (its project filter is
+  gone; there is nothing to narrow). Each task carries its chain's **root**:
+  usage is per attempt, task documents are per root, so a re-run's row opens
+  the task. The throughput sums are not mirrored, and the dashboard's rates
+  degrade to none.
 
 The task documents carry `createdBy`, `proposed` and `approval` beside the
 state, so the page's idea decisions know what they may decide on.
@@ -170,6 +176,11 @@ graph's own detail card, which the component draws beside itself only when the
 caller does not take the selection), or the ideas log — with draggable dividers
 (`web/src/split.ts`, imported as it is); a phone stacks them, the menu a strip
 across the top and the right pane covering the page while something is open.
+The URL is the place: `/<project>/<view>`, and under a view the item's own
+segment (`/ml/task/<id>` with a subtask as `?sub=`, `/ml/library/<slug>`,
+`/ml/ideas/<slug>`, `/ml/ideas/log`, `/ml/kg/<entity>`) — links are shareable,
+back and forward walk them, and Hosting's rewrite serves the shell for every
+path.
 
 ## Knowledge graph
 

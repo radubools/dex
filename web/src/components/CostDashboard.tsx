@@ -85,11 +85,14 @@ const remembered: {
   projects?: string[]; offset?: number; picked?: string[]; pickedKinds?: string[]; drill?: Drill | null
 } = {}
 
-export function CostDashboard({ onClose, onBack, onOpenTask }: {
+export function CostDashboard({ onClose, onBack, onOpenTask, pinned }: {
   onClose: () => void
   onBack?: () => void
   /** Opens a task's own view, with its activity and files. */
   onOpenTask?: (id: string) => void
+  /** Projects the dashboard is pinned to (dex-remote: the project the page is
+   *  on): the project filter is gone, and there is nothing to narrow. */
+  pinned?: string[]
 }) {
   const [metric, setMetric] = useState<Metric>(remembered.metric ?? 'cost')
   const [tokenView, setTokenView] = useState(remembered.tokenView ?? TOKEN_VIEWS[0].id)
@@ -113,7 +116,10 @@ export function CostDashboard({ onClose, onBack, onOpenTask }: {
   }, [metric, tokenView, period, group, granularity, projects, offset, picked, pickedKinds, drill])
 
   // Grouping by project already separates them, so there the filter rests.
-  const filter = group === 'project' ? [] : projects
+  // Pinned (dex-remote), there is nothing to filter: the pinned projects are
+  // the whole answer, whatever the controls say.
+  const fixed = !!pinned && pinned.length > 0
+  const filter = fixed ? pinned! : group === 'project' ? [] : projects
   const filterKey = filter.join(',')
   const context = [period, granularity, group, filterKey, offset, metric, tokenView].join('|')
   const selected = drill?.context === context ? drill : null
@@ -221,7 +227,7 @@ export function CostDashboard({ onClose, onBack, onOpenTask }: {
           </div>
           <div className="cost-row">
             <div className="segmented">
-              {GROUPS.map((g) => (
+              {GROUPS.filter((g) => !fixed || g.id !== 'project').map((g) => (
                 <button
                   key={g.id}
                   className={group === g.id ? 'on' : ''}
@@ -234,7 +240,7 @@ export function CostDashboard({ onClose, onBack, onOpenTask }: {
                 </button>
               ))}
             </div>
-            {group !== 'project' && (
+            {!fixed && group !== 'project' && (
               <ProjectFilter all={data?.projects ?? []} chosen={projects} onChange={setProjects} />
             )}
           </div>
