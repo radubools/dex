@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { AdminView } from './AdminView'
 import { AssetView, FileGroups, WidgetSlideshow } from '../../../../web/src/components/Viewer'
 import { FamilyGraph } from '../../../../web/src/components/FamilyGraph'
 import { KnowledgeGraph, NodeDetail } from '../../../../web/src/components/KnowledgeGraph'
@@ -81,6 +82,7 @@ const VIEWS = [
   { key: 'lineage', icon: '🧬', label: 'Lineage' },
   { key: 'guide', icon: '📖', label: 'Guide' },
   { key: 'costs', icon: '💰', label: 'Costs' },
+  { key: 'admin', icon: '🛠️', label: 'Admin' },
 ] as const
 
 type View = (typeof VIEWS)[number]['key']
@@ -220,7 +222,7 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
         </div>
       )}
       {project && place && (
-        <ProjectView key={project.slug} project={project} user={user} pollSeconds={pollSeconds}
+        <ProjectView key={project.slug} project={project} user={user} profile={profile} pollSeconds={pollSeconds}
           place={place} onNavigate={navigate}
         />
       )}
@@ -289,8 +291,8 @@ function ProjectPick({ projects, current, onSelect }: {
   )
 }
 
-function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
-  project: Project; user: User; pollSeconds: number
+function ProjectView({ project, user, profile, pollSeconds, place, onNavigate }: {
+  project: Project; user: User; profile: Profile; pollSeconds: number
   place: Place; onNavigate: (p: Place) => void
 }) {
   const { view } = place
@@ -424,7 +426,8 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
   const { wide } = useViewport(900)
   const nav = useSplit({ key: 'remote-sidenav', defaultSize: 200, min: 150, max: 340, label: 'Menu width' })
   const taskPane = useSplit({ key: 'remote-taskpane', defaultSize: 430, min: 330, max: 760, after: true, label: 'Task width' })
-  const views = VIEWS.filter((v) => v.key !== 'ideas' || hasIdeas)
+  const views = VIEWS.filter((v) => (v.key !== 'ideas' || hasIdeas)
+    && (v.key !== 'admin' || profile.role === 'admin'))
   /** The page showing, and every task read so far (the open task is looked
    *  up across the cached pages, not just the one on screen). */
   const current = pages[page]
@@ -564,6 +567,11 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
           </Suspense>
         )}
         {view === 'guide' && <GuideView project={project.slug} pollSeconds={pollSeconds * 4} />}
+        {view === 'admin' && profile.role === 'admin' && (
+          <div className="dex-viewer master-view">
+            <AdminView project={project} pollSeconds={pollSeconds} />
+          </div>
+        )}
         {view === 'kg' && (
           <div className="dex-viewer master-view">
             <KnowledgeGraph project={project.slug} load={loadOntology} refreshMs={pollSeconds * 1000}

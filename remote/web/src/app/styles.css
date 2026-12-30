@@ -412,3 +412,19 @@ button.icon { display: inline-grid; place-items: center; width: 34px; height: 34
 .guide-pick-version { font-size: 11px; opacity: 0.75; }
 .guide-note { margin: 0; }
 .guide-body { flex: 1; min-height: 0; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
+
+/* The admin view: columns and rows on the page's own shapes. */
+.admin { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.admin h3 { margin: 4px 0 0; font-size: 13px; }
+.admin-cols { flex: 1; min-height: 0; display: flex; gap: 14px; padding: 14px 16px; overflow: auto; }
+.admin-col { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.admin-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.admin-check { display: flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+.admin-skill { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; background: var(--panel); }
+.admin-turns { display: flex; flex-direction: column; gap: 8px; max-height: 40vh; overflow-y: auto; }
+.admin-turn { border-left: 2px solid var(--line); padding-left: 10px; display: flex; flex-direction: column; gap: 4px; }
+.admin-q { margin: 0; white-space: pre-wrap; }
+.admin-a { margin: 0; white-space: pre-wrap; color: var(--muted); font-size: 13px; }
+.admin-doc pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px; font-size: 12px; max-height: 40vh; overflow: auto; }
+.admin-guide { min-height: 140px; resize: vertical; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; width: 100%; font-size: 13px; }
+.small.ok { color: var(--add); }

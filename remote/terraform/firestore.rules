@@ -22,10 +22,14 @@ rules_version = '2';
 //   projects/<slug>/views/packages           the library's package list
 //   projects/<slug>/views/ideas              the ideation log and proposals
 //   projects/<slug>/views/guide              the project's AGENTS.md, read-only
+//   projects/<slug>/views/design             the design thread's turns
 //   projects/<slug>/views/skills             the skills it has on
 //   projects/<slug>/views/skilldocs/<n>/<v>  each skill's SKILL.md, read-only
 //   projects/<slug>/views/costs(/rows|tasks/*)  usage rows and the tasks they belong to
 //   projects/<slug>/requests/<id>         accepted or rejected, and why
+//   admin/<doc>                           the admin state dex mirrors (skills,
+//                                         settings, users, projects), admins only
+//   adminResults/<id>                     the outcome of an admin command, admins only
 // Requests and answers go to Pub/Sub, not here.
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -108,6 +112,17 @@ service cloud.firestore {
       match /requests/{request} {
         allow get, list: if granted(project) && resource.data.email == me();
       }
+    }
+
+    // The admin surface (the page's Admin view, for the Firebase list's
+    // admins): the state local dex mirrors under `admin/` — skills, settings,
+    // users, projects — and the outcome of each admin command it ran. Both
+    // read-only here: changes travel as Pub/Sub messages, never as writes.
+    match /admin/{doc} {
+      allow get, list: if isAdmin();
+    }
+    match /adminResults/{result} {
+      allow get: if isAdmin();
     }
 
     match /{document=**} {

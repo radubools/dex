@@ -563,3 +563,88 @@ export async function decideTodoRemote(
 ): Promise<void> {
   await publish(slug, { kind: 'todo', taskId, decision })
 }
+
+// -------------------------------------------------------------------- admin
+//
+// The page is public and dex's database is not, so every admin change is
+// published as an admin message on the queue — local dex checks the sender's
+// Firebase token and the admin role, runs it on its own stores, and writes the
+// outcome to `adminResults/<id>` for the page to poll. The state the admin
+// views read is mirrored under `admin/` (skills, settings, users, projects);
+// the design thread's turns under the project's views.
+
+export type AdminSkill = { version: string; updated: number; description: string }
+
+export type AdminState = {
+  skills: {
+    versions: Record<string, AdminSkill[]>
+    projects: Record<string, Record<string, string>>
+  }
+  settings: {
+    global: Record<string, unknown>
+    projects: Record<string, { name: string; model: string | null; remote: boolean }>
+    skillModels: Record<string, string>
+  }
+  users: Record<string, { role: string | null; name: string | null; projects: string[] }>
+  projects: { served: string[]; power: string[] }
+}
+
+export type AdminResult = {
+  id: string
+  status: 'ok' | 'error' | 'refused'
+  email?: string
+  action?: string
+  project?: string
+  reason?: string
+  error?: string
+}
+
+/** One mirrored design turn: the request and the task that answers it. */
+export type DesignTurn = {
+  taskId: string
+  problem: string
+  state: string
+  createdBy: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+/** One admin change: published with an id, and its outcome polled from
+ *  adminResults until dex answers — it polls the queue every fifteen
+ *  seconds, so the answer lands within a few polls of the change. */
+export async function adminCommand(
+  slug: string, action: string, args: Record<string, unknown> = {},
+): Promise<AdminResult> {
+  const id = newId()
+  await publish(slug, { kind: 'admin', requestId: id, action, ...args })
+  const ref = fb.f.doc(fb.db, 'adminResults', id)
+  for (let i = 0; i < 40; i++) {
+    const data = (await fb.f.getDoc(ref)).data() as Record<string, unknown> | undefined
+    if (data) return { id, ...data } as AdminResult
+    await new Promise((resolve) => setTimeout(resolve, 2000))
+  }
+  throw new Error('dex has not answered this yet — is a machine serving the project?')
+}
+
+/** The mirrored admin state, for the admin views; null until dex has
+ *  mirrored it (the first tick after the switch, then every two minutes). */
+export async function adminState(): Promise<AdminState | null> {
+  const names = ['skills', 'settings', 'users', 'projects'] as const
+  const docs = await Promise.all(names.map((n) => fb.f.getDoc(fb.f.doc(fb.db, 'admin', n))))
+  const parts = docs.map((d) => d.data() as Record<string, unknown> | undefined)
+  if (!parts.some(Boolean)) return null
+  const [skills, settings, users, projects] = parts
+  return {
+    skills: (skills ?? { versions: {}, projects: {} }) as AdminState['skills'],
+    settings: (settings ?? { global: {}, projects: {}, skillModels: {} }) as AdminState['settings'],
+    users: (users ?? {}) as AdminState['users'],
+    projects: (projects ?? { served: [], power: [] }) as AdminState['projects'],
+  }
+}
+
+/** The design thread's turns, in order — the Guide and Skills chat's history. */
+export async function designTurns(slug: string): Promise<DesignTurn[]> {
+  const doc = await fb.f.getDoc(fb.f.doc(fb.db, 'projects', slug, 'views', 'design'))
+  const data = doc.data() as { turns?: DesignTurn[] } | undefined
+  return data?.turns ?? []
+}

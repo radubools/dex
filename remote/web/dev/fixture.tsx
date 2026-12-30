@@ -71,6 +71,39 @@ put(`${P}/tasks/plain1`, {
 })
 events(`${P}/tasks/plain1`, [['state', 'running', 120], ['summary', 'Done.', 100]])
 
+// The admin state the bridge mirrors (remote.py `mirror_admin`), and the
+// design thread's turns (`mirror_design`), for the Admin view.
+put('admin/skills', {
+  versions: {
+    ontology: [{ version: 'e16f38', updated: secs(60), description: 'The project’s knowledge graph.' }],
+    power: [{ version: '322355', updated: secs(900), description: 'Code changes anywhere.' }],
+  },
+  projects: { ml: { ontology: 'e16f38' } },
+})
+put('admin/settings', {
+  global: {
+    model: 'claude-opus-5-5', effort: 'medium', auto_approve: true, auto_route: false,
+    auto_compact: false, compact_follow_ups: false, utility_proposals: false,
+    task_concurrency: 2, chat_concurrency: 1,
+  },
+  projects: { ml: { name: 'ML', model: null, remote: true } },
+  skillModels: {},
+})
+put('admin/users', {
+  'someone@example.com': { role: 'admin', name: null, projects: ['ml'] },
+})
+put('admin/projects', { served: ['ml'], power: [] })
+put(`${P}/views/guide`, {
+  text: '# ML fixture\n\nThe guide the fixture serves to the Guide and Admin views.\n',
+  updatedAt: ts(30),
+})
+put(`${P}/views/design`, {
+  turns: [{
+    taskId: 'root1', problem: 'Name the epochs the graph should filter on.',
+    state: 'succeeded', createdBy: 'someone@example.com', createdAt: secs(50), updatedAt: secs(40),
+  }],
+})
+
 // The Firebase calls data.ts makes, over `store`.
 type Ref = { path: string }
 type Query = Ref & {

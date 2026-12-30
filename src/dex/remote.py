@@ -78,6 +78,9 @@ log = logging.getLogger("dex.remote")
 TICK_S = 15.0
 #: How often who-may-see-what is pushed to Firestore.
 ACCESS_SYNC_S = 120.0
+#: How often the admin state (skills, settings, users, projects) is re-read
+#: and, when changed, re-mirrored under `admin/`.
+ADMIN_SYNC_S = 120.0
 #: How often each served project's `machines.<name>.seen` is refreshed.
 SEEN_S = 60.0
 
@@ -485,6 +488,12 @@ class Google:
             return None
         reply.raise_for_status()
         return {k: from_value(v) for k, v in (reply.json().get("fields") or {}).items()}
+
+    async def delete_doc(self, path: str) -> None:
+        """Drop a document; a missing one is already gone."""
+        reply = await self._call("DELETE", f"https://firestore.googleapis.com/v1/{self.doc_name(path)}")
+        if reply.is_error and reply.status_code != 404:
+            raise RuntimeError(f"firestore delete: {reply.status_code} {reply.text[:300]}")
 
     def update(self, path: str, fields: dict[str, Any], mask: list[str] | None = None) -> dict[str, Any]:
         """One write for `commit`: set `fields`, or with `mask` only those paths
@@ -959,6 +968,7 @@ class RemoteBridge:
         self._live_runtime: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
         self._last_access = 0.0
+        self._last_admin = 0.0
         self.verifier: Any = None
         self._seen: dict[str, float] = {}
         #: Subscriptions known to exist, so each is made (or checked) once.
@@ -1055,6 +1065,9 @@ class RemoteBridge:
         if time.monotonic() - self._last_access > ACCESS_SYNC_S:
             await self.sync_access(enabled)
             self._last_access = time.monotonic()
+        if time.monotonic() - self._last_admin > ADMIN_SYNC_S:
+            await self.mirror_admin()
+            self._last_admin = time.monotonic()
         for project in enabled:
             await self.poll(project)
             try:
@@ -1209,7 +1222,8 @@ class RemoteBridge:
         gated -- computed here, written only when it differs from what was
         last written -- and one failing must not hold back the others."""
         for step in (self.mirror_graph_days, self.mirror_lineage, self.mirror_costs,
-                     self.mirror_packages, self.mirror_ideas, self.mirror_guide):
+                     self.mirror_packages, self.mirror_ideas, self.mirror_guide,
+                     self.mirror_design):
             try:
                 await step(project)
             except Exception as exc:  # noqa: BLE001 - the view waits for the next tick
@@ -1418,10 +1432,41 @@ class RemoteBridge:
         state["files"] = records
         await self.settings.set(key, state)
 
+    async def mirror_design(self, project: str) -> None:
+        """The design thread's turns — what the page's Guide and Skills chat
+        shows as its history: each design turn's request, and the task that
+        answers it (its summary arrives with the task's own document). The
+        turns themselves are tasks like any other and mirror as such; this is
+        the list that ties them to the thread, in order."""
+        assert self.google is not None
+        key = self._view_key(project, "design")
+        state = await self.settings.get(key) or {}
+        rows = await self.db.pool.fetch(
+            """SELECT t.id, t.problem, t.state, t.created_by,
+                      extract(epoch from t.created_at)::float8 AS created_at,
+                      extract(epoch from t.updated_at)::float8 AS updated_at
+                 FROM tasks t JOIN threads th ON th.id = t.thread_id
+                WHERE th.project = $1 AND th.kind = 'project_design'
+                  AND t.parent_id IS NULL
+                ORDER BY t.created_at""", project)
+        turns = [{
+            "taskId": r["id"], "problem": r["problem"], "state": r["state"],
+            "createdBy": r["created_by"], "createdAt": r["created_at"], "updatedAt": r["updated_at"],
+        } for r in rows]
+        digest = hashlib.sha256(
+            json.dumps(turns, sort_keys=True, default=str).encode()).hexdigest()
+        if digest == state.get("digest"):
+            return
+        state["digest"] = digest
+        await self.settings.set(key, state)
+        await self.google.commit([self.google.update(f"projects/{project}/views/design", {
+            "turns": turns, "updatedAt": now_utc()})])
+
     async def mirror_guide(self, project: str) -> None:
         """The project's guide (its AGENTS.md) and the skills it has on, with
-        each skill's SKILL.md -- what the page's Guide view reads. Read-only
-        there: editing stays in dex."""
+        each skill's SKILL.md -- what the page's Guide view reads. An admin
+        edits the guide from the page through the admin channel; the mirror
+        follows on the next pass."""
         assert self.google is not None
         key = self._view_key(project, "guide")
         state = await self.settings.get(key) or {}
@@ -1624,6 +1669,11 @@ class RemoteBridge:
             await reject(f"The sign-in on this request could not be checked ({exc}). Sign in again and resubmit.")
             return
         email = str(claims.get("email") or "").lower()
+        if body.get("kind") == "admin":
+            # An admin change, not a task: the gate is the admin role, and the
+            # outcome lands in `adminResults/` for the page to poll.
+            await self.admin_action(project, body, email)
+            return
         problem = str(body.get("text" if chat else "problem") or "").strip()[:20000]
         title = _line(body.get("title") or "", 80) or None
         if existing is not None and existing.get("email") not in (None, email):
@@ -1657,9 +1707,13 @@ class RemoteBridge:
             # The sender's email is who this task is attributed to, as a
             # local sign-in's username is: the runner passes it on as
             # `DEX_CREATED_BY`, and the skills' utilities sign their writes
-            # with it (the ontology skill's `kg.py`).
+            # with it (the ontology skill's `kg.py`). A project listed in
+            # `remote_power_projects` takes its requests as power tasks: the
+            # power skill changes code anywhere, dex itself included.
+            power = set(await self.settings.get("remote_power_projects") or [])
             task = await self.tasks.submit(problem, title, None, thread_id, project=project,
-                                           created_by=email)
+                                           created_by=email,
+                                           scope="power" if project in power else "package")
         await self.db.pool.execute(
             """INSERT INTO remote_tasks (task_id, project, request_id, email, kind)
                VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING""",
@@ -1682,6 +1736,236 @@ class RemoteBridge:
         ])
         self.status.accepted += 1
         log.info("remote: %s from %s became task %s", path, email, task.id)
+
+    # ------------------------------------------------------------ admin ----
+    #
+    # The page is public and dex's database is not, so every admin change
+    # travels as an admin message on the queue — the sender's Firebase ID
+    # token verified as for any request — runs through the same stores the
+    # local API runs, and its outcome lands in `adminResults/<id>` for the
+    # page to poll. The read side is mirrored beside it (`admin/` docs, which
+    # the rules let only an admin read). Only a person the Firebase user list
+    # calls admin gets past the gate.
+
+    async def admin_action(self, project: str, body: dict[str, Any], email: str) -> None:
+        """One admin change from the page: gate, run, answer. A refused or
+        failed command is answered as a result, never nacked — the page polls
+        for its outcome either way."""
+        assert self.google is not None
+        request_id = str(body.get("requestId") or "")
+        action = str(body.get("action") or "")
+        # A document of its own, not under `admin/`: the state docs there are
+        # read whole by the page, and a command's outcome is written once and
+        # polled — different shapes, so different collections. (Firestore
+        # paths alternate collection and document: `adminResults/<id>` is two,
+        # `admin/results/<id>` would be three and is not a document.)
+        path = f"adminResults/{request_id}"
+        user = await self.google.get_doc(f"users/{email}")
+        if not user or user.get("role") != "admin":
+            await self.google.commit([self.google.update(path, {
+                "id": request_id, "status": "refused", "email": email, "action": action,
+                "reason": "Only an admin of dex-remote may run admin actions.", "at": now_utc(),
+            })])
+            log.info("remote: admin action %s from %s refused", action, email)
+            return
+        try:
+            payload = await self._admin_apply(action, body, project, email)
+            status = "error" if "error" in payload else "ok"
+        except Exception as exc:  # noqa: BLE001 - answered, not retried
+            log.warning("remote: admin action %s failed: %s", action, exc, exc_info=True)
+            payload, status = {"error": _line(str(exc) or type(exc).__name__, 300)}, "error"
+        await self.google.commit([self.google.update(path, {
+            "id": request_id, "status": status, "email": email, "action": action,
+            "project": project, **payload, "at": now_utc(),
+        })])
+        log.info("remote: admin action %s by %s: %s", action, email, status)
+
+    async def _admin_apply(self, action: str, body: dict[str, Any],
+                           project: str, email: str) -> dict[str, Any]:
+        """The change itself, on dex's own stores: the same code the local API
+        runs, so a guide saved here is the guide dex's tasks read."""
+        from . import skills as skillmod  # noqa: PLC0415
+        from .migrate import ensure_design_thread  # noqa: PLC0415
+        from .projects import ProjectStore  # noqa: PLC0415
+
+        if action == "state.get":
+            return {"state": await self.admin_state()}
+        if action == "guide.save":
+            slug = str(body.get("project") or project)
+            stores = ProjectStore(self.db, self.config.assets_dir, self.config.workspace)
+            if await stores.get(slug) is None:
+                raise ValueError(f"no project {slug!r}")
+            stores.write_guide(slug, str(body.get("text") or ""))
+            return {"project": slug}
+        if action == "skill.set":
+            slug = str(body.get("project") or "")
+            skill = str(body.get("skill") or "")
+            version = str(body.get("version") or "")
+            if not slug or not skill:
+                raise ValueError("skill.set needs a project and a skill")
+            project_dir = self.config.project_dir(slug)
+            current = dict(skillmod.read_enabled(project_dir).skills)
+            if version:
+                current[skill] = version
+            else:
+                current.pop(skill, None)
+            now = skillmod.materialise(self.config.workspace, project_dir,
+                                       list(current), versions=current)
+            return {"project": slug, "skills": now.skills}
+        if action == "skill.doc":
+            skill = str(body.get("skill") or "")
+            version = str(body.get("version") or "")
+            text = str(body.get("text") or "")
+            source = skillmod.find(self.config.workspace, skill, version)
+            if source is None:
+                raise ValueError(f"no skill {skill!r} at {version or 'the current version'}")
+            draft = skillmod.fork(self.config.workspace, skill, source.version)
+            (draft.path / "SKILL.md").write_text(text, encoding="utf-8")
+            done = skillmod.adopt(self.config.workspace, self.config.assets_dir, names={skill})
+            published = next((d for d in done if d[0] == skill), None)
+            return {"skill": skill,
+                    "version": published[1] if published else source.version,
+                    "moved": list(published[2]) if published else []}
+        if action == "setting.set":
+            return {"settings": await self._admin_set_setting(body, email)}
+        if action == "user.set":
+            target = str(body.get("email") or "").strip().lower()
+            if not target or "@" not in target:
+                raise ValueError("a user needs an email")
+            doc = await self.google.get_doc(f"users/{target}") or {}
+            fields = dict(doc)
+            if body.get("role") is not None:
+                role = str(body["role"])
+                if role not in ("user", "admin"):
+                    raise ValueError("a role is user or admin")
+                fields["role"] = role
+            if body.get("projects") is not None:
+                fields["projects"] = {str(p): True for p in body["projects"]}
+            if body.get("name"):
+                fields["name"] = str(body["name"])[:80]
+            fields.setdefault("role", "user")
+            await self.google.commit([self.google.update(f"users/{target}", fields)])
+            return {"email": target}
+        if action == "user.remove":
+            target = str(body.get("email") or "").strip().lower()
+            await self.google.delete_doc(f"users/{target}")
+            return {"email": target}
+        if action == "design.message":
+            slug = str(body.get("project") or project)
+            text = str(body.get("text") or "").strip()
+            if not text:
+                raise ValueError("a design turn needs a message")
+            stores = ProjectStore(self.db, self.config.assets_dir, self.config.workspace)
+            if await stores.get(slug) is None:
+                raise ValueError(f"no project {slug!r}")
+            thread_id = await ensure_design_thread(self.db, stores, slug)
+            if thread_id is None:
+                raise ValueError(f"no design thread for {slug!r}")
+            task = await self.tasks.submit(
+                problem=text, title=_line(text.splitlines()[0], 80), thread_id=thread_id,
+                project=slug, scope="design", created_by=email)
+            return {"taskId": task.id}
+        raise ValueError(f"unknown admin action {action!r}")
+
+    async def _admin_set_setting(self, body: dict[str, Any], email: str) -> dict[str, Any]:
+        """One setting, with the side effects the local API gives it: the
+        concurrency keys move the queue, a project's remote switch wakes the
+        bridge, the utility switch re-sequences the tasks."""
+        from . import skills as skillmod  # noqa: PLC0415
+
+        key = str(body.get("key") or "")
+        value = body.get("value")
+        slugs = {r["slug"] for r in await self.db.pool.fetch("SELECT slug FROM projects")}
+        skills = {s.name for s in skillmod.all_skills(self.config.workspace)}
+        if key in (SettingsStore.MODEL, SettingsStore.EFFORT, SettingsStore.AUTO_APPROVE,
+                   SettingsStore.TASK_CONCURRENCY, SettingsStore.CHAT_CONCURRENCY,
+                   SettingsStore.AUTO_ROUTE, SettingsStore.AUTO_COMPACT,
+                   SettingsStore.COMPACT_FOLLOW_UPS, SettingsStore.UTILITY_PROPOSALS):
+            pass
+        elif key.startswith("model:") and key.split(":", 1)[1] in slugs:
+            pass
+        elif key.startswith("remote:") and key.split(":", 1)[1] in slugs:
+            pass
+        elif key.startswith("skill:") and key.split(":", 1)[1] in skills:
+            pass
+        else:
+            raise ValueError(f"setting {key!r} is not one the page edits")
+        await self.settings.set(key, value)
+        if key in (SettingsStore.TASK_CONCURRENCY, SettingsStore.CHAT_CONCURRENCY):
+            await self.tasks.set_concurrency(key, int(value))
+        if key == SettingsStore.UTILITY_PROPOSALS:
+            from .config import PARALLEL_CONCURRENCY, SEQUENTIAL_CONCURRENCY  # noqa: PLC0415
+
+            await self.tasks.set_concurrency(
+                SettingsStore.TASK_CONCURRENCY,
+                SEQUENTIAL_CONCURRENCY if value else PARALLEL_CONCURRENCY)
+            await self.tasks.rebalance()
+        if key.startswith("remote:"):
+            self.wake()
+        return {key: value}
+
+    async def admin_state(self) -> dict[str, Any]:
+        """What the page's admin views read: the skills on disk and the version
+        each project runs, the settings the Settings view edits, the Firebase
+        user list the Users view edits, and which projects this machine
+        serves. Digest-gated into `admin/` by mirror_admin."""
+        from . import skills as skillmod  # noqa: PLC0415
+
+        versions: dict[str, list[dict[str, Any]]] = {}
+        for s in sorted(skillmod.all_skills(self.config.workspace), key=lambda s: (s.name, s.version)):
+            versions.setdefault(s.name, []).append({
+                "version": s.version, "updated": s.updated,
+                "description": (s.description or "")[:400],
+            })
+        on: dict[str, dict[str, str]] = {}
+        for d in sorted(p for p in self.config.assets_dir.iterdir() if p.is_dir()):
+            enabled = skillmod.read_enabled(d).skills
+            if enabled:
+                on[d.name] = enabled
+        global_keys = (SettingsStore.MODEL, SettingsStore.EFFORT, SettingsStore.AUTO_APPROVE,
+                       SettingsStore.TASK_CONCURRENCY, SettingsStore.CHAT_CONCURRENCY,
+                       SettingsStore.AUTO_ROUTE, SettingsStore.AUTO_COMPACT,
+                       SettingsStore.COMPACT_FOLLOW_UPS, SettingsStore.UTILITY_PROPOSALS)
+        settings = {k: await self.settings.get(k) for k in global_keys}
+        projects: dict[str, dict[str, Any]] = {}
+        for row in await self.db.pool.fetch("SELECT slug, name FROM projects ORDER BY name"):
+            projects[row["slug"]] = {
+                "name": row["name"],
+                "model": await self.settings.get(SettingsStore.project_model_key(row["slug"])),
+                "remote": bool(await self.settings.get(setting_key(row["slug"]))),
+            }
+        skill_models = {}
+        for name in versions:
+            v = await self.settings.get(SettingsStore.skill_model_key(name))
+            if v:
+                skill_models[name] = v
+        users = {
+            email: {"role": u.get("role"), "name": u.get("name"),
+                    "projects": sorted((u.get("projects") or {}).keys())}
+            for email, u in (await self.google.list_docs("users")).items()
+        }
+        return {
+            "skills": {"versions": versions, "projects": on},
+            "settings": {"global": settings, "projects": projects, "skillModels": skill_models},
+            "users": users,
+            "projects": {"served": await self.enabled_projects(),
+                         "power": await self.settings.get("remote_power_projects") or []},
+        }
+
+    async def mirror_admin(self) -> None:
+        """The admin state on Firestore under `admin/`, written only when it
+        changed: the page's admin views read it, and the rules let only an
+        admin read it. Never written by the page — changes travel as commands
+        and the mirror follows on the next sync."""
+        assert self.google is not None
+        state = await self.admin_state()
+        digest = hashlib.sha256(
+            json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
+        if await self.settings.get("admin_hash") == digest:
+            return
+        await self.google.commit([self.google.update(f"admin/{name}", value)
+                                  for name, value in state.items()])
+        await self.settings.set("admin_hash", digest)
 
     async def fetch_attachments(self, project: str, uid: str, items: Any) -> tuple[list[Any], str | None]:
         """The files a request names by attachment id, as local paths: found

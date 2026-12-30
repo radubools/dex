@@ -132,6 +132,10 @@ class FakeGoogle:
         self._document(path)
         return self.docs.get(path)
 
+    async def delete_doc(self, path: str):
+        self._document(path)
+        self.docs.pop(path, None)
+
     def update(self, path, fields, mask=None):
         self._document(path)
         return {"path": path, "fields": fields, "mask": mask}
@@ -1332,3 +1336,106 @@ async def test_a_row_added_during_the_pass_is_mirrored_by_it(bridge, db, monkeyp
     monkeypatch.setattr(made, "mirror", inject)
     await made.mirror_all()
     assert late is not None and late in seen
+
+
+# -------------------------------------------------------------------- admin
+
+async def test_an_admin_s_guide_save_writes_the_guide_and_answers(bridge, db, config):
+    """The page is public and the database is not: the guide an admin saves
+    travels as an admin message, runs on dex's own store, and the outcome
+    lands in adminResults for the page to poll. Anyone else is refused at
+    the gate, and the guide on disk is theirs untouched."""
+    made, google, *_ = bridge
+    _authorise(google, "boss@x.com", "admin")
+    _authorise(google, "op@x.com", "user", "ml")
+    guide = config.guide_path("ml")
+
+    google.request("ml", "admin-guid01", token="boss@x.com|u1", kind="admin",
+                   action="guide.save", text="# ml, rewritten from the page\n")
+    await made.poll("ml")
+    result = google.docs["adminResults/admin-guid01"]
+    assert result["status"] == "ok" and result["project"] == "ml"
+    assert guide.read_text() == "# ml, rewritten from the page\n"
+
+    guide.write_text("# untouched\n")
+    google.request("ml", "admin-guid02", token="op@x.com|u2", kind="admin",
+                   action="guide.save", text="# nope\n")
+    await made.poll("ml")
+    result = google.docs["adminResults/admin-guid02"]
+    assert result["status"] == "refused"
+    assert guide.read_text() == "# untouched\n"
+
+
+async def test_setting_set_takes_the_side_effects_the_local_api_gives(bridge, db):
+    made, google, *_ = bridge
+    _authorise(google, "boss@x.com", "admin")
+    google.request("ml", "admin-set01", token="boss@x.com|u1", kind="admin",
+                   action="setting.set", key="remote:ml", value=True)
+    google.request("ml", "admin-set02", token="boss@x.com|u1", kind="admin",
+                   action="setting.set", key="task_concurrency", value=2)
+    google.request("ml", "admin-set03", token="boss@x.com|u1", kind="admin",
+                   action="setting.set", key="nope", value=1)
+    await made.poll("ml")
+    settings = SettingsStore(db)
+    assert await settings.get(setting_key("ml")) is True
+    assert made._wake.is_set()  # the remote switch wakes the bridge
+    assert await settings.get(SettingsStore.TASK_CONCURRENCY) == 2
+    assert google.docs["adminResults/admin-set03"]["status"] == "error"
+
+
+async def test_users_are_added_and_removed_on_the_firebase_list(bridge, db):
+    made, google, *_ = bridge
+    _authorise(google, "boss@x.com", "admin")
+    google.request("ml", "admin-usr01", token="boss@x.com|u1", kind="admin",
+                   action="user.set", email="new@x.com", role="user", projects=["ml"])
+    google.request("ml", "admin-usr02", token="boss@x.com|u1", kind="admin",
+                   action="user.set", email="new@x.com", role="admin", projects=[])
+    await made.poll("ml")
+    doc = google.docs["users/new@x.com"]
+    assert doc["role"] == "admin" and doc["projects"] == {}
+    google.request("ml", "admin-usr03", token="boss@x.com|u1", kind="admin",
+                   action="user.remove", email="new@x.com")
+    await made.poll("ml")
+    assert "users/new@x.com" not in google.docs
+
+
+async def test_a_design_message_becomes_a_turn_of_the_design_thread(bridge, db):
+    made, google, manager, *_ = bridge
+    _authorise(google, "boss@x.com", "admin")
+    google.request("ml", "admin-dsg01", token="boss@x.com|u1", kind="admin",
+                   action="design.message",
+                   text="Name the epochs the graph should filter on.")
+    await made.poll("ml")
+    result = google.docs["adminResults/admin-dsg01"]
+    assert result["status"] == "ok"
+    task = await manager.tasks.get(result["taskId"])
+    assert task.scope == "design" and task.project == "ml"
+    assert task.created_by == "boss@x.com"
+    thread = await db.pool.fetchrow("SELECT kind FROM threads WHERE id = $1", task.thread_id)
+    assert thread["kind"] == "project_design"
+
+
+async def test_a_project_listed_power_takes_page_requests_as_power_tasks(bridge, db):
+    made, google, manager, *_ = bridge
+    _authorise(google, "op@x.com", "user", "ml")
+    await SettingsStore(db).set("remote_power_projects", ["ml"])
+    google.request("ml", "req-0009", token="op@x.com|u1", title="Patch dex",
+                   problem="Fix the mirror pass")
+    await made.poll("ml")
+    task_id = await db.pool.fetchval("SELECT task_id FROM remote_tasks")
+    task = await manager.tasks.get(task_id)
+    assert task.scope == "power"
+
+
+async def test_mirror_admin_writes_the_state_once_and_skips_unchanged(bridge, db):
+    made, google, *_ = bridge
+    _authorise(google, "boss@x.com", "admin")
+    await made.mirror_admin()
+    assert {"admin/skills", "admin/settings", "admin/users", "admin/projects"} <= set(google.docs)
+    assert google.docs["admin/projects"]["served"] == ["ml"]
+    assert google.docs["admin/users"]["boss@x.com"]["role"] == "admin"
+    assert "ml" in google.docs["admin/settings"]["projects"]
+    assert "versions" in google.docs["admin/skills"]
+    before = len(google.commits)
+    await made.mirror_admin()
+    assert len(google.commits) == before  # unchanged state: nothing written
