@@ -1208,13 +1208,15 @@ function TaskBody({ root, subtaskId, sub, node, pollSeconds, onSubtask }: {
                 {root.email} · {root.createdAt?.toDate().toLocaleString()}{root.machine ? ` · on ${root.machine}` : ''}
                 {root.attempts && root.attempts > 1 ? ` · attempt ${root.attempts}` : ''}
               </p>
-              <details className="problem">
-                <summary className="small muted">Request</summary>
-                <pre>{root.problem}</pre>
-                {root.attachments?.length ? (
-                  <p className="small muted">Attached: {root.attachments.map((a) => a.name).join(', ')}</p>
-                ) : null}
-              </details>
+              {root.problem ? (
+                <div className="problem card">
+                  <div className="small muted label">Request</div>
+                  <pre>{root.problem}</pre>
+                  {root.attachments?.length ? (
+                    <p className="small muted">Attached: {root.attachments.map((a) => a.name).join(', ')}</p>
+                  ) : null}
+                </div>
+              ) : null}
             </>
           )}
           {subtaskId && sub === null && (

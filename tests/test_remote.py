@@ -1002,6 +1002,86 @@ async def test_a_swept_task_mirrors_with_its_creator_and_its_todo_state(bridge, 
     assert doc["state"] == "todo"
 
 
+async def test_the_request_travels_with_every_mirrored_task(bridge, db):
+    """The task card shows the request beside the steps, as it shows the
+    closing summary: every mirrored task document carries its problem, not
+    only the ones sent from the page."""
+    from dex.models import Task
+
+    made, google, manager, _ = bridge
+    local = await manager.tasks.create(Task(problem="Plot the loss curve", title="Fit",
+                                            slug="req-carried", project="ml",
+                                            state=TaskState.SUCCEEDED, created_by="op@x.com"))
+    await made.sweep_tasks("ml")
+    await made.mirror_all()
+    assert google.docs[f"projects/ml/tasks/{local.id}"]["problem"] == "Plot the loss curve"
+
+
+async def test_a_running_task_reaches_the_page_within_a_tick(bridge, db, monkeypatch):
+    """A task running here is mirrored every tick by the live pass, not when
+    the hours-long backfill pass happens to reach the row: its turns land in
+    Firestore within a tick of being written, thoughts never. The mirror pass
+    leaves the row to the live pass while it holds it — one writer per row —
+    and takes it over again once the task is no longer running here."""
+    from dex.models import Task
+
+    made, google, manager, bus = bridge
+    task = await manager.tasks.create(Task(problem="Fit a model", title="Fit", slug="live-one",
+                                           project="ml", state=TaskState.RUNNING,
+                                           created_by="op@x.com"))
+    await made.sweep_tasks("ml")
+    manager.live[task.id] = task  # the queue has claimed it: running from here
+
+    await bus.start()
+    bus.publish(Event(type="thinking_delta", data={"delta": "secret reasoning"},
+                      task_id=task.id, project="ml"))
+    bus.publish(Event(type="tool", data={"name": "Bash", "input": {"command": "python -m pytest -q"}},
+                      task_id=task.id, project="ml"))
+    await bus.stop()
+
+    await made.mirror_live(["ml"])
+    doc = google.docs[f"projects/ml/tasks/{task.id}"]
+    assert doc["problem"] == "Fit a model"
+    events = [d for p, d in google.docs.items() if p.startswith(f"projects/ml/tasks/{task.id}/events/")]
+    assert [e["text"] for e in events] == ["Run tests"]  # the thought never left
+    # Still running: the row is neither done nor settled.
+    row = await db.pool.fetchrow("SELECT done, settled FROM remote_tasks WHERE task_id = $1", task.id)
+    assert row["done"] is False and row["settled"] is False
+
+    # The mirror pass does not write a row the live pass holds.
+    release = asyncio.Event()
+    calls: list[str] = []
+    real = made.mirror
+
+    async def slow_mirror(row):
+        calls.append(row["task_id"])
+        await release.wait()
+        return await real(row)
+
+    monkeypatch.setattr(made, "mirror", slow_mirror)
+    live_pass = asyncio.create_task(made.mirror_live(["ml"]))
+    deadline = time.monotonic() + 5
+    while not made._hot and time.monotonic() < deadline:
+        await asyncio.sleep(0.01)
+    assert made._hot == {task.id}
+    await made.mirror_all()
+    assert calls == [task.id]  # the pass skipped it; only the live pass wrote
+    release.set()
+    await live_pass
+    assert made._hot == set()
+
+    # The task ends and leaves the live set: the live pass has nothing here
+    # any more, and the mirror pass takes the row over for its last events
+    # and settles it.
+    manager.live.pop(task.id)
+    await manager.tasks.set_state(task.id, TaskState.SUCCEEDED)
+    await made.mirror_live(["ml"])
+    await made.mirror_all()
+    await made.mirror_all()
+    assert google.docs[f"projects/ml/tasks/{task.id}"]["state"] == "succeeded"
+    assert await db.pool.fetchval("SELECT settled FROM remote_tasks WHERE task_id = $1", task.id) is True
+
+
 async def test_an_idea_is_approved_or_rejected_from_the_page(bridge, db, config):
     """The decision runs dex's own call, and its outcome -- the badge, or the
     refusal and why -- is written to the task's `todoDecision` document."""

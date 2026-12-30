@@ -961,6 +961,9 @@ class RemoteBridge:
         self._subscribed: set[str] = set()
         #: The number of the last step line written with no local event behind it.
         self._note_seq = 0.0
+        #: Roots the live pass is mirroring right now; the mirror pass leaves
+        #: them alone, so the two never write one row at the same time.
+        self._hot: set[str] = set()
 
     # lifecycle -------------------------------------------------------------
 
@@ -1040,6 +1043,10 @@ class RemoteBridge:
                 await self.mirror_views(project)
             except Exception as exc:  # noqa: BLE001 - the views wait for the next tick
                 log.warning("remote: project views for %s failed: %s", project, exc)
+        # The tasks running here get their turns mirrored now, not when the
+        # backfill pass happens to reach them: the page sees each turn within
+        # a tick of it being written.
+        await self.mirror_live(enabled)
         self.status.last_poll = time.time()
         # Mirroring runs on its own: requests keep being pulled every tick while
         # a long pass is still writing, and the next pass starts once it ends.
@@ -1971,6 +1978,50 @@ class RemoteBridge:
 
     # mirror ------------------------------------------------------------------
 
+    async def mirror_live(self, enabled: list[str]) -> None:
+        """The rows of the tasks this machine is running, every tick: a running
+        task's steps and files reach the page within a tick of each turn being
+        written, instead of whenever the hours-long backfill pass happens to
+        reach the row. A task parked on a question is live too -- its runner is
+        suspended on the answer, not gone -- so the question waits for an
+        answer on the page no longer. The mirror pass skips these rows while
+        the live pass holds them (`_hot`), so one row never has two writers;
+        when the task finishes the row leaves the live set and the pass picks
+        it up for its last events and its settle."""
+        if not enabled:
+            return
+        live = [task.id for task in self.tasks.live.values()]
+        if not live:
+            return
+        # A live task's row is its root's: an attempt travels with its root's
+        # chain, a subtask with its root's subtask list. The recursion stops
+        # at the top of each chain -- the roots of the live tasks.
+        rows = await self.db.pool.fetch(
+            """WITH RECURSIVE up AS (
+                   SELECT id AS node FROM tasks WHERE id = ANY($1::text[])
+                   UNION
+                   SELECT t.parent_id FROM up JOIN tasks t ON t.id = up.node
+                    WHERE t.parent_id IS NOT NULL
+               )
+               SELECT r.task_id, r.project, r.last_seq, r.last_state, r.files, r.done, r.kind,
+                      r.graph_hash, r.graph_settled, r.settled
+                 FROM remote_tasks r
+                WHERE NOT r.settled AND r.project = ANY($2::text[])
+                  AND r.task_id IN (SELECT node FROM up
+                                     WHERE NOT EXISTS (SELECT 1 FROM tasks t
+                                                        WHERE t.id = up.node
+                                                          AND t.parent_id IS NOT NULL))""",
+            live, enabled)
+        for row in rows:
+            root = row["task_id"]
+            self._hot.add(root)
+            try:
+                await self.mirror(dict(row))
+            except Exception as exc:  # noqa: BLE001 - one task must not stop the others
+                log.warning("remote: mirroring live %s failed: %s", root, exc, exc_info=True)
+            finally:
+                self._hot.discard(root)
+
     async def mirror_all(self) -> None:
         """Mirror the unsettled rows: requests and game chats first, every
         cycle, so a task submitted from the page is mirrored within a batch
@@ -1989,6 +2040,8 @@ class RemoteBridge:
                      FROM remote_tasks WHERE NOT settled AND request_id <> task_id
                     ORDER BY created_at DESC"""
             ):
+                if row["task_id"] in self._hot:
+                    continue  # the live pass holds it: one writer per row
                 try:
                     await self.mirror(dict(row))
                 except Exception as exc:  # noqa: BLE001 - one task must not stop the others
@@ -1998,7 +2051,9 @@ class RemoteBridge:
                      FROM remote_tasks WHERE NOT settled AND request_id = task_id
                     ORDER BY created_at DESC"""
             )
-            batch = [r for r in rows if r["task_id"] not in seen and r["task_id"] not in failed][:BACKFILL_BATCH]
+            batch = [r for r in rows
+                     if r["task_id"] not in seen and r["task_id"] not in failed
+                     and r["task_id"] not in self._hot][:BACKFILL_BATCH]
             if not batch:
                 return
             for row in batch:
@@ -2013,12 +2068,12 @@ class RemoteBridge:
         """The root task and every attempt descended from it, oldest first."""
         rows = await self.db.pool.fetch(
             """WITH RECURSIVE chain AS (
-                   SELECT id, state, activity, error, created_at, created_by,
+                   SELECT id, state, activity, error, created_at, created_by, problem,
                           COALESCE((options->>'proposed')::boolean, false) AS proposed,
                           options->>'approval' AS approval
                      FROM tasks WHERE id = $1
                    UNION ALL
-                   SELECT t.id, t.state, t.activity, t.error, t.created_at, t.created_by,
+                   SELECT t.id, t.state, t.activity, t.error, t.created_at, t.created_by, t.problem,
                           COALESCE((t.options->>'proposed')::boolean, false),
                           t.options->>'approval'
                      FROM tasks t JOIN chain c ON t.parent_id = c.id)
@@ -2160,11 +2215,14 @@ class RemoteBridge:
         mask = ["state", "updatedAt", "attempts"]
         # Who asked, and whether this is a proposed todo waiting on a decision:
         # the page's Ideas view decides on those, so it must see them move.
+        # The request itself travels with the task too: the page's task card
+        # shows it beside the steps, as the closing summary does.
         first = chain[0]
         fields["createdBy"] = first.get("created_by")
         fields["proposed"] = bool(first.get("proposed"))
         fields["approval"] = first.get("approval")
-        mask += ["createdBy", "proposed", "approval"]
+        fields["problem"] = first.get("problem")
+        mask += ["createdBy", "proposed", "approval", "problem"]
         if activity:
             fields["activity"] = activity
             mask.append("activity")
