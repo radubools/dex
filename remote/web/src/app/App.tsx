@@ -564,7 +564,7 @@ function KgDetail({ project, nodeId, onClose, pollSeconds }: {
   }, pollSeconds * 4, [project])
   const node = graph?.nodes.find((n) => n.id === nodeId)
   return (
-    <div className="kg-detail-pane">
+    <div className="dex-viewer kg-detail-pane">
       {graph && node ? <NodeDetail node={node} graph={graph} onClose={onClose} />
         : <p className="muted small" style={{ padding: 12 }}>Loading…</p>}
     </div>
