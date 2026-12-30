@@ -21,6 +21,17 @@ the tests", the closing summary -- never the agent's prose, thinking or code,
 and uploads its package's files to the bucket, marking each one available once
 it is there. The page polls Firestore every 15 seconds; nothing streams.
 
+Every root task of a served project is mirrored, not only those submitted from
+the page (`sweep_tasks`): tasks created in local dex, by ideation, by a power
+task or by another machine all reach the page the same way, each through the
+same thin one-liners. The project's page views that are not one task's are
+mirrored beside them (`mirror_views`): the task graph in per-day slices, its
+lineage, the library's package list, the ideas and their small documents, the
+guide and the skills' docs, and the costs -- each written only when it changes.
+An idea's approve or reject comes back the way the page's other actions do, as
+a queued message (`todo` in `accept`), and the outcome is written to the task's
+document so the page sees the badge move or the refusal.
+
 Configuration is one file, `~/.config/dex/remote.json` (or `DEX_REMOTE_CONFIG`),
 written by `remote/terraform` (see remote/README.md):
 
@@ -48,7 +59,7 @@ import secrets
 import socket
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -57,6 +68,7 @@ import httpx
 
 from .db import Database
 from . import kg
+from .steps import step_title
 from .store import SettingsStore, ThreadStore
 
 log = logging.getLogger("dex.remote")
@@ -83,6 +95,18 @@ EVENTS_PER_TICK = 200
 #: The one event type whose text is a paragraph: the closing summary.
 SUMMARY_CHARS = 6000
 LINE_CHARS = 200
+
+#: The project views that are not one task's: how often the disk-walking ones
+#: (`mirror_packages`, `mirror_ideas`) run, and how many idea files upload per
+#: pass, so a first backfill spreads out instead of stalling a tick.
+VIEW_EVERY_S = 60.0
+MAX_IDEA_UPLOADS = 40
+#: A day of the task graph, in seconds (UTC days), and the cost documents'
+#: chunk sizes: Firestore caps a document at a megabyte, and usage rows are
+#: many where projects are old.
+DAY_S = 86400.0
+COST_ROWS_PER_DOC = 700
+COST_TASKS_PER_DOC = 400
 
 TERMINAL = {"succeeded", "failed", "cancelled", "archived"}
 
@@ -119,88 +143,6 @@ def _name(data: dict[str, Any]) -> str:
     return Path(str(path)).name if path else ""
 
 
-#: Bash programs, said as what they are for rather than what was typed.
-_PROGRAMS = {
-    "pytest": "Running tests", "npm": "Running npm", "npx": "Running a Node tool",
-    "node": "Running a Node script", "git": "Using git", "ls": "Listing files",
-    "cat": "Reading a file", "head": "Reading a file", "tail": "Reading a file",
-    "sed": "Reading or editing a file", "grep": "Searching files", "rg": "Searching files",
-    "find": "Finding files", "mkdir": "Creating a directory", "cp": "Copying files",
-    "mv": "Moving files", "rm": "Removing files", "curl": "Fetching a URL",
-    "ffmpeg": "Processing media", "manim": "Rendering an animation",
-    "pip": "Installing packages", "uv": "Managing Python packages",
-    "make": "Building", "tsc": "Type-checking", "playwright": "Running browser tests",
-}
-
-
-def _bash(data: dict[str, Any]) -> str:
-    """A shell step in a few words: the agent's own description when it gave
-    one, else the program it ran -- never the command line itself."""
-    if data.get("description"):
-        return _line(data["description"], 120)
-    command = str(data.get("command") or "")
-    # The first real program: past `cd x &&`, `env`, and `NAME=value` prefixes.
-    words = [w for w in re.split(r"[\s;&|()]+", command) if w and not re.match(r"^\w+=", w)]
-    skip = {"cd", "env", "sudo", "time", "timeout", "exec", "nohup"}
-    for i, word in enumerate(words):
-        program = Path(word).name
-        if program in skip or (i > 0 and Path(words[i - 1]).name == "cd"):
-            continue
-        if program.startswith("python"):
-            rest = words[i + 1:]
-            if len(rest) >= 2 and rest[0] == "-m":
-                return _PROGRAMS.get(rest[1], f"Running {rest[1]}"[:60])
-            script = next((Path(w).name for w in rest if w.endswith(".py")), "")
-            return f"Running {script}" if script else "Running Python"
-        return _PROGRAMS.get(program, f"Running {program}"[:60])
-    return "Running a command"
-
-
-def tool_line(name: str, data: dict[str, Any]) -> str:
-    """One step, as the remote page shows it: "Reading utils.py"."""
-    tool = name.split("__")[-1] if name.startswith("mcp__") else name
-    stem = _name(data)
-    match tool:
-        case "Read":
-            return f"Reading {stem}" if stem else "Reading a file"
-        case "Write":
-            return f"Writing {stem}" if stem else "Writing a file"
-        case "Edit" | "MultiEdit" | "NotebookEdit":
-            return f"Editing {stem}" if stem else "Editing a file"
-        case "Bash" | "shell" | "exec_command" | "run_command":
-            return _bash(data)
-        case "Glob" | "Grep" | "LS":
-            return "Searching files"
-        case "WebFetch":
-            url = str(data.get("url") or "")
-            host = url.split("://", 1)[-1].split("/", 1)[0]
-            return f"Fetching {host}" if host else "Fetching a page"
-        case "WebSearch":
-            return "Searching the web"
-        case "TodoWrite":
-            return "Updating its plan"
-        case "Task" | "Agent":
-            return "Delegating a subtask"
-        case "Skill":
-            return _line(f"Using the {data.get('skill') or data.get('name') or ''} skill".replace("the  ", "the "), 80)
-        case "ToolSearch":
-            return "Loading tools"
-        case "ask_user":
-            return "Asking the operator a question"
-        case "start_task" | "start_power_task":
-            return "Starting a sub-task"
-        case "continue_task":
-            return "Asking another task for a change"
-        case "wait_for_tasks":
-            return "Waiting on other tasks"
-        case "task_status":
-            return "Checking other tasks"
-        case "render_manim":
-            return "Rendering an animation"
-        case _:
-            return _line(f"Using {tool.replace('_', ' ')}", 60)
-
-
 _STATES = {
     "queued": "Queued",
     "running": "Running",
@@ -215,12 +157,16 @@ _STATES = {
 }
 
 
-def summarize(type_: str, data: dict[str, Any], last_state: str | None = None) -> tuple[str, str] | None:
+def summarize(type_: str, data: dict[str, Any], last_state: str | None = None, *,
+              project: str | None = None, output_dir: str | None = None) -> tuple[str, str] | None:
     """(kind, text) for one local event, or None if the page does not get it.
 
     What goes out is deliberately thin: state changes, one line per tool
     step, errors, and the closing summary. Prose, thinking, diffs, inputs and
-    outputs stay here.
+    outputs stay here. The tool line is dex's own translation of the step
+    (`steps.step_title`, what local dex shows in its Activity): a verb and the
+    paths it names, cut to what tells them apart -- never a file's content,
+    and the command line itself only when nothing else can be said about it.
     """
     if type_ == "task_state":
         state = str(data.get("state") or "")
@@ -235,7 +181,7 @@ def summarize(type_: str, data: dict[str, Any], last_state: str | None = None) -
         title = str(data.get("title") or "")
         if name in ("Read", "Write", "Edit", "MultiEdit") and not _name(tool_input) and " " in title:
             tool_input["file_path"] = title.split(" ", 1)[1]
-        return "step", tool_line(name, tool_input)
+        return "step", step_title(name, tool_input, title, output_dir=output_dir, project=project)
     if type_ == "result":
         summary = str(data.get("summary") or "").strip()
         if not summary:
@@ -861,6 +807,97 @@ def scan_files(root: Path, now: float | None = None) -> dict[str, tuple[int, int
     return found
 
 
+def _read_text(path: Path) -> str | None:
+    """A file's text, or None when there is nothing to read."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _graph_node(n: dict[str, Any]) -> dict[str, Any]:
+    """A task-graph node as the page's boards draw it: the fields they render,
+    with the two prose fields cut short (a graph document holds a whole day's
+    chains, and an activity line is a line)."""
+    node = {k: n.get(k) for k in ("kind", "id", "chain", "slug", "package", "state", "attempt",
+                                  "threadId", "threadTitle", "costUsd", "createdAt", "finishedAt",
+                                  "createdBy", "contextTokens", "tasks", "done")}
+    node["title"] = _line(n.get("title") or "", 140)
+    node["activity"] = _line(n.get("activity") or "", 160)
+    return node
+
+
+def _day_start(day: str) -> float:
+    """Epoch seconds at UTC midnight of a `YYYY-MM-DD` day."""
+    return datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+
+
+def _walk_packages(root: Path, project: str, made_by: dict[str, Any],
+                   indexed: dict[str, list[str]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The library's package list, exactly as /api/packages builds it: every
+    directory under the project's assets, the name and tags its manifest
+    carries, the newest task behind it. A package the tag index has never seen
+    is read once here -- the mirror does not write the watcher's index. Run in
+    a thread: it walks every file of the project."""
+    from .api import _manifest_title, _with_earned  # noqa: PLC0415
+    from .store import read_manifest_tags  # noqa: PLC0415
+
+    if not root.is_dir():
+        return [], []
+    packages: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+    for directory in sorted(p for p in root.iterdir() if p.is_dir()):
+        files = [f for f in directory.rglob("*") if f.is_file() and not f.name.startswith(".")]
+        earned = made_by[directory.name][3] if directory.name in made_by else []
+        tags = _with_earned(indexed.get(directory.name)
+                            or read_manifest_tags(directory / "manifest.json"), earned)
+        for tag in tags:
+            counts[tag] = counts.get(tag, 0) + 1
+        packages.append({
+            "slug": directory.name,
+            "displayName": _manifest_title(directory / "manifest.json")
+            or (made_by[directory.name][1] if directory.name in made_by else None)
+            or directory.name.replace("-", " ").replace("_", " ").title(),
+            "files": len(files),
+            "path": f"{project}/{directory.name}",
+            "tags": tags,
+            "earnedTags": earned,
+            "taskId": made_by[directory.name][0] if directory.name in made_by else None,
+            "lastActivity": made_by[directory.name][2].timestamp() if directory.name in made_by else None,
+        })
+    # What was worked on last comes first; a package with no task goes last.
+    packages.sort(key=lambda p: p["displayName"].lower())
+    packages.sort(key=lambda p: p["lastActivity"] or 0, reverse=True)
+    return packages, [{"name": name, "count": count}
+                      for name, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
+def _walk_ideas(root: Path, project: str, made_by: dict[str, Any]) -> tuple[list[dict[str, Any]], str | None]:
+    """The ideas list and the log's text, as /api/ideas builds them (the Linear
+    issues are attached by the caller, which needs the database)."""
+    from .api import _manifest_title, _with_earned  # noqa: PLC0415
+    from .store import read_manifest_tags  # noqa: PLC0415
+
+    if not root.is_dir():
+        return [], None
+    ideas: list[dict[str, Any]] = []
+    for directory in (p for p in root.iterdir() if p.is_dir()):
+        made = made_by.get(directory.name)
+        ideas.append({
+            "slug": directory.name,
+            "displayName": _manifest_title(directory / "manifest.json") or (made[1] if made else directory.name),
+            "files": sum(1 for f in directory.rglob("*") if f.is_file()),
+            "path": f"ideas/{project}/{directory.name}",
+            "tags": _with_earned(read_manifest_tags(directory / "manifest.json"),
+                                 made[3] if made else ["origin:ideation"]),
+            "taskId": made[0] if made else None,
+            "lastActivity": made[2].timestamp() if made else None,
+        })
+    ideas.sort(key=lambda p: p["lastActivity"] or 0, reverse=True)
+    log_file = root / "IDEAS.md"
+    return ideas, (log_file.read_text(encoding="utf-8") if log_file.is_file() else None)
+
+
 # -------------------------------------------------------------------- bridge
 
 
@@ -978,9 +1015,17 @@ class RemoteBridge:
         for project in enabled:
             await self.poll(project)
             try:
+                await self.sweep_tasks(project)
+            except Exception as exc:  # noqa: BLE001 - the sweep retries next tick
+                log.warning("remote: task sweep for %s failed: %s", project, exc)
+            try:
                 await self.mirror_ontology(project)
             except Exception as exc:  # noqa: BLE001 - the graph waits for the next tick
                 log.warning("remote: ontology mirror for %s failed: %s", project, exc)
+            try:
+                await self.mirror_views(project)
+            except Exception as exc:  # noqa: BLE001 - the views wait for the next tick
+                log.warning("remote: project views for %s failed: %s", project, exc)
         self.status.last_poll = time.time()
         # Mirroring runs on its own: requests keep being pulled every tick while
         # a long pass is still writing, and the next pass starts once it ends.
@@ -990,6 +1035,13 @@ class RemoteBridge:
     async def _mirror_pass(self) -> None:
         try:
             await self.mirror_all()
+            # The heavy view work runs here, beside the task mirror: every day
+            # of the graph, recomputed at most once an hour.
+            for project in await self.enabled_projects():
+                try:
+                    await self.mirror_graph_full(project)
+                except Exception as exc:  # noqa: BLE001 - the next pass tries again
+                    log.warning("remote: full graph mirror for %s failed: %s", project, exc)
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - the next tick starts another pass
@@ -1083,6 +1135,339 @@ class RemoteBridge:
         await self.settings.set(key, digest)
 
 
+    # project views -------------------------------------------------------------
+
+    def _view_key(self, project: str, view: str) -> str:
+        """The settings key holding one view's mirror state: what was last
+        written, and when it was last computed."""
+        return f"remote_views:{project}:{view}"
+
+    async def sweep_tasks(self, project: str) -> None:
+        """Give every root task of a served project a mirror row, so all of
+        them are mirrored -- not only the ones submitted from the page. A task
+        made in local dex, by ideation or on another machine reaches the page
+        the way a request's does: its own id as the request id, its creator as
+        the email, and a game chat mirrored as a conversation. Attempts are
+        not swept -- they are mirrored with their root's chain. A started task
+        is a root here, and also a subtask under whoever started it: the task
+        list and the Subtasks tab each read what they need."""
+        await self.db.pool.execute(
+            """INSERT INTO remote_tasks (task_id, project, request_id, email, kind, created_at)
+               SELECT t.id, $1, t.id, COALESCE(t.created_by, ''),
+                      CASE WHEN t.scope = 'chat' THEN 'chat' ELSE 'task' END, t.created_at
+                 FROM tasks t
+                WHERE t.project = $1 AND t.parent_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM remote_tasks r WHERE r.task_id = t.id)
+               ON CONFLICT DO NOTHING""",
+            project)
+
+    async def mirror_views(self, project: str) -> None:
+        """The project's page views that are not one task's. Each is digest-
+        gated -- computed here, written only when it differs from what was
+        last written -- and one failing must not hold back the others."""
+        for step in (self.mirror_graph_days, self.mirror_lineage, self.mirror_costs,
+                     self.mirror_packages, self.mirror_ideas, self.mirror_guide):
+            try:
+                await step(project)
+            except Exception as exc:  # noqa: BLE001 - the view waits for the next tick
+                log.warning("remote: %s for %s failed: %s", step.__name__, project, exc, exc_info=True)
+
+    async def _graph_day(self, project: str, day: str, hashes: dict[str, str],
+                         writes: list[dict[str, Any]]) -> None:
+        """One day's task-graph document, queued when its digest differs: the
+        chains with an attempt created in that UTC day, the window the page's
+        graph view asks its own server for when it steps back a day."""
+        start = _day_start(day)
+        graph = await self.tasks.graph.store.graph(project, since=start, until=start + DAY_S)
+        digest = hashlib.sha256(json.dumps(graph, sort_keys=True, default=str).encode()).hexdigest()
+        if hashes.get(day) == digest:
+            return
+        hashes[day] = digest
+        writes.append(self.google.update(f"projects/{project}/graph/days/{day}", {
+            "day": day, "since": start, "until": start + DAY_S,
+            "nodes": [_graph_node(n) for n in graph["nodes"]],
+            "edges": graph["edges"], "updatedAt": now_utc(),
+        }))
+
+    async def mirror_graph_days(self, project: str) -> None:
+        """The days that can have changed since the last pass: today's and
+        yesterday's (the page's windows straddle the day line), and the days
+        with an event since it. The rest wait for `mirror_graph_full`."""
+        assert self.google is not None
+        key = self._view_key(project, "graph")
+        state = await self.settings.get(key) or {}
+        hashes: dict[str, str] = state.get("hashes") or {}
+        today = datetime.now(timezone.utc).date()
+        days = {today.isoformat(), (today - timedelta(days=1)).isoformat()}
+        rows = await self.db.pool.fetch(
+            """SELECT DISTINCT to_char(ts AT TIME ZONE 'utc', 'YYYY-MM-DD') AS day
+                 FROM events WHERE project = $1 AND ts > to_timestamp($2)""",
+            project, float(state.get("sweep") or 0))
+        days |= {str(r["day"]) for r in rows}
+        writes: list[dict[str, Any]] = []
+        for day in sorted(days):
+            await self._graph_day(project, day, hashes, writes)
+        if writes:
+            await self.google.commit(writes)
+        state["hashes"] = hashes
+        state["sweep"] = time.time()
+        await self.settings.set(key, state)
+
+    async def mirror_graph_full(self, project: str) -> None:
+        """Every day of the graph recomputed, at most once an hour, beside the
+        task mirror pass: a re-run or a late decision changes an old day's node
+        without an event in that day, which the tick's event-driven days do
+        not see. It shares the graph state with `mirror_graph_days`; a lost
+        race between them only costs a recomputation, never a wrong document
+        (each writes its documents before it writes its state)."""
+        assert self.google is not None
+        key = self._view_key(project, "graphfull")
+        state = await self.settings.get(key) or {}
+        if time.time() - float(state.get("at") or 0) < 3600:
+            return
+        state["at"] = time.time()
+        gkey = self._view_key(project, "graph")
+        gstate = await self.settings.get(gkey) or {}
+        hashes: dict[str, str] = gstate.get("hashes") or {}
+        rows = await self.db.pool.fetch(
+            "SELECT DISTINCT to_char(created_at AT TIME ZONE 'utc', 'YYYY-MM-DD') AS day"
+            " FROM tasks WHERE project = $1", project)
+        writes: list[dict[str, Any]] = []
+        for r in rows:
+            await self._graph_day(project, str(r["day"]), hashes, writes)
+        if writes:
+            await self.google.commit(writes)
+        gstate["hashes"] = hashes
+        await self.settings.set(gkey, gstate)
+        await self.settings.set(key, state)
+
+    async def mirror_lineage(self, project: str) -> None:
+        """The project's lineage graph, as /api/lineage builds it: the tasks a
+        lineage link touches and the links between them, whatever their age."""
+        assert self.google is not None
+        rows = await self.db.pool.fetch(
+            """SELECT l.src_task, l.dst_task, l.note, l.origin_kind
+                 FROM lineage l
+                 JOIN tasks s ON s.id = l.src_task
+                 JOIN tasks d ON d.id = l.dst_task
+                WHERE s.project = $1 OR d.project = $1
+                ORDER BY l.created_at DESC LIMIT 2000""", project)
+        ids = sorted({r["src_task"] for r in rows} | {r["dst_task"] for r in rows})
+        nodes: list[dict[str, Any]] = []
+        if ids:
+            made = await self.db.pool.fetch(
+                """SELECT t.id, t.slug, t.title, t.state, t.activity, t.attempt, t.thread_id, t.cost_usd,
+                          extract(epoch from t.created_at)::float8 AS created_at,
+                          extract(epoch from t.finished_at)::float8 AS finished_at,
+                          t.output_slug, t.created_by, t.context_tokens,
+                          (SELECT th.title FROM threads th WHERE th.id = t.thread_id) AS thread_title
+                     FROM tasks t WHERE t.id = ANY($1::text[])""", ids)
+            nodes = [_graph_node({
+                "kind": "task", "id": r["id"], "chain": r["id"], "slug": r["slug"],
+                "package": r["output_slug"] or r["slug"], "title": r["title"], "state": r["state"],
+                "activity": r["activity"], "attempt": r["attempt"], "threadId": r["thread_id"],
+                "threadTitle": r["thread_title"], "costUsd": r["cost_usd"], "createdAt": r["created_at"],
+                "finishedAt": r["finished_at"], "createdBy": r["created_by"],
+                "contextTokens": r["context_tokens"],
+            }) for r in made]
+        edges = [{"from": r["src_task"], "to": r["dst_task"], "kind": "lineage",
+                  "note": r["note"], "origin": r["origin_kind"]} for r in rows]
+        key = self._view_key(project, "lineage")
+        state = await self.settings.get(key) or {}
+        digest = hashlib.sha256(json.dumps([nodes, edges], sort_keys=True, default=str).encode()).hexdigest()
+        if digest == state.get("hash"):
+            return
+        await self.google.commit([self.google.update(f"projects/{project}/lineage", {
+            "nodes": nodes, "edges": edges, "updatedAt": now_utc()})])
+        state["hash"] = digest
+        await self.settings.set(key, state)
+
+    async def mirror_packages(self, project: str) -> None:
+        """The library's list: every package in the project's assets, as
+        /api/packages builds it. The disk walk runs in a thread; the write is
+        digest-gated, so an idle project costs one walk a minute."""
+        assert self.google is not None
+        key = self._view_key(project, "packages")
+        state = await self.settings.get(key) or {}
+        if time.time() - float(state.get("at") or 0) < VIEW_EVERY_S:
+            return
+        state["at"] = time.time()
+        made_by = await self.tasks.tasks.latest_by_package(project)
+        from .store import PackageTagStore  # noqa: PLC0415
+        indexed = await PackageTagStore(self.db).for_project(project)
+        root = (self.config.assets_dir / project).resolve()
+        packages, tags = await asyncio.to_thread(_walk_packages, root, project, made_by, indexed)
+        digest = hashlib.sha256(json.dumps([packages, tags], sort_keys=True, default=str).encode()).hexdigest()
+        if digest == state.get("hash"):
+            await self.settings.set(key, state)
+            return
+        state["hash"] = digest
+        await self.google.commit([self.google.update(f"projects/{project}/packages", {
+            "packages": packages, "tags": tags, "updatedAt": now_utc()})])
+        await self.settings.set(key, state)
+
+    async def mirror_ideas(self, project: str) -> None:
+        """The ideas list, the log's text, and each idea's small documents:
+        what /api/ideas builds, plus the files under `ideas/<slug>/` uploaded
+        to the bucket the way a task's package is, so the page's idea detail
+        reads its explanation and SPEC from there. Uploads are budgeted per
+        pass (`MAX_IDEA_UPLOADS`), so a first backfill spreads out."""
+        assert self.google is not None
+        key = self._view_key(project, "ideas")
+        state = await self.settings.get(key) or {}
+        if time.time() - float(state.get("at") or 0) < VIEW_EVERY_S:
+            return
+        state["at"] = time.time()
+        root = self.config.ideas_dir / project
+        made_by = await self.tasks.tasks.latest_by_package(project)
+        entries, log_text = await asyncio.to_thread(_walk_ideas, root, project, made_by)
+        if entries:
+            from .linear import LinearStore  # noqa: PLC0415
+            issues = await LinearStore(self.db).issues_for([e["taskId"] for e in entries if e["taskId"]])
+            for e in entries:
+                e["linear"] = issues.get(e["taskId"] or "")
+        records: dict[str, dict[str, Any]] = state.get("files") or {}
+        budget = MAX_IDEA_UPLOADS
+        for entry in entries:
+            directory = root / entry["slug"]
+            found = await asyncio.to_thread(scan_files, directory)
+            current: dict[str, Any] = records.get(entry["slug"]) or {}
+            listing: list[dict[str, Any]] = []
+            prefix = f"projects/{project}/ideas/{entry['slug']}/files"
+            for p in sorted(found):
+                size, mtime = found[p]
+                rec = current.get(p)
+                if rec and rec[0] == size and rec[1] == mtime and rec[2]:
+                    listing.append({"path": p, "size": size, "available": True,
+                                    "object": f"{prefix}/{p}", "url": rec[2]})
+                    continue
+                if budget <= 0:
+                    listing.append({"path": p, "size": size, "available": False,
+                                    "object": f"{prefix}/{p}"})
+                    continue
+                budget -= 1
+                name = f"{prefix}/{p}"
+                try:
+                    await self.google.upload(name, directory / p)
+                    url = await self.google.set_token(name, new_token())
+                except Exception as exc:  # noqa: BLE001 - it goes again next pass
+                    log.warning("remote: idea file %s upload failed: %s", name, exc)
+                    listing.append({"path": p, "size": size, "available": False, "object": name})
+                    continue
+                current[p] = [size, mtime, url]
+                listing.append({"path": p, "size": size, "available": True, "object": name, "url": url})
+            records[entry["slug"]] = {p: v for p, v in current.items() if p in found}
+            entry["files"] = listing
+        digest = hashlib.sha256(json.dumps([entries, log_text], sort_keys=True, default=str).encode()).hexdigest()
+        if digest != state.get("hash"):
+            await self.google.commit([self.google.update(f"projects/{project}/ideas", {
+                "log": f"ideas/{project}/IDEAS.md" if log_text is not None else None,
+                "logText": log_text, "ideas": entries, "updatedAt": now_utc()})])
+            state["hash"] = digest
+        state["files"] = records
+        await self.settings.set(key, state)
+
+    async def mirror_guide(self, project: str) -> None:
+        """The project's guide (its AGENTS.md) and the skills it has on, with
+        each skill's SKILL.md -- what the page's Guide view reads. Read-only
+        there: editing stays in dex."""
+        assert self.google is not None
+        key = self._view_key(project, "guide")
+        state = await self.settings.get(key) or {}
+        writes: list[dict[str, Any]] = []
+
+        text = await asyncio.to_thread(_read_text, self.config.guide_path(project)) or ""
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        if digest != state.get("guide"):
+            state["guide"] = digest
+            writes.append(self.google.update(f"projects/{project}/guide", {
+                "text": text, "updatedAt": now_utc()}))
+
+        from . import skills as skills_mod  # noqa: PLC0415
+        on = skills_mod.read_enabled(self.config.project_dir(project)).skills
+        entries: list[dict[str, Any]] = []
+        docs: dict[str, str] = state.get("docs") or {}
+        for skill in skills_mod.all_skills(self.config.workspace):
+            if on.get(skill.name) != skill.version:
+                continue
+            doc = skill.path / "SKILL.md"
+            entries.append({**skill.to_json(), "doc": doc.is_file()})
+            if not doc.is_file():
+                continue
+            body = await asyncio.to_thread(_read_text, doc) or ""
+            name = f"{skill.name}@{skill.version}"
+            h = hashlib.sha256(body.encode()).hexdigest()
+            if docs.get(name) == h:
+                continue
+            docs[name] = h
+            writes.append(self.google.update(f"projects/{project}/skilldocs/{name}", {
+                "name": skill.name, "version": skill.version, "text": body, "updatedAt": now_utc()}))
+        digest = hashlib.sha256(json.dumps(entries, sort_keys=True, default=str).encode()).hexdigest()
+        if digest != state.get("skills"):
+            state["skills"] = digest
+            writes.append(self.google.update(f"projects/{project}/skills", {
+                "skills": entries, "updatedAt": now_utc()}))
+        state["docs"] = docs
+        if writes:
+            await self.google.commit(writes)
+        await self.settings.set(key, state)
+
+    async def mirror_costs(self, project: str) -> None:
+        """The costs behind the dashboard, as raw usage rows and the task
+        fields the drill-down lists: nothing is rolled up here, so the page
+        answers any period, granularity or grouping from what it holds. The
+        rows are chunked (Firestore caps a document at a megabyte, and old
+        projects have many), keyed by index; a reader reads only the chunks
+        the main document names, and stale ones are never looked at."""
+        assert self.google is not None
+        key = self._view_key(project, "costs")
+        state = await self.settings.get(key) or {}
+        check = await self.db.pool.fetchrow(
+            """SELECT count(*) AS n, COALESCE(sum(u.cost_usd), 0) AS c,
+                      COALESCE(extract(epoch from max(u.hour)), 0) AS h
+                 FROM task_usage u JOIN tasks t ON t.id = u.task_id WHERE t.project = $1""", project)
+        stamp = f"{check['n']}:{round(check['c'], 6)}:{check['h']}"
+        if stamp == state.get("stamp"):
+            return
+        rows = await self.db.pool.fetch(
+            """SELECT u.task_id, extract(epoch from u.hour)::float8 AS hour, u.skill, u.cost_usd,
+                      u.input_tokens, u.cache_read_tokens, u.cache_write_tokens,
+                      u.output_tokens, u.thinking_tokens, u.inferred
+                 FROM task_usage u JOIN tasks t ON t.id = u.task_id
+                WHERE t.project = $1 ORDER BY u.task_id, u.hour""", project)
+        task_ids = sorted({r["task_id"] for r in rows})
+        tasks = await self.db.pool.fetch(
+            """SELECT t.id, t.title, t.slug, t.model, t.state,
+                      extract(epoch from t.created_at)::float8 AS created_at,
+                      extract(epoch from t.started_at)::float8 AS started_at,
+                      extract(epoch from t.finished_at)::float8 AS finished_at,
+                      (SELECT th.title FROM threads th WHERE th.id = t.thread_id) AS thread_title,
+                      c.code_lines, c.asset_lines
+                 FROM tasks t LEFT JOIN task_changes c ON c.task_id = t.id
+                WHERE t.id = ANY($1::text[])""", task_ids)
+        writes: list[dict[str, Any]] = []
+        chunks = [rows[i:i + COST_ROWS_PER_DOC] for i in range(0, len(rows), COST_ROWS_PER_DOC)]
+        for i, chunk in enumerate(chunks):
+            writes.append(self.google.update(f"projects/{project}/costs/rows/{i}", {"rows": [
+                {"t": r["task_id"], "h": r["hour"], "s": r["skill"], "c": r["cost_usd"],
+                 "i": r["input_tokens"], "cr": r["cache_read_tokens"], "cw": r["cache_write_tokens"],
+                 "o": r["output_tokens"], "th": r["thinking_tokens"], "f": bool(r["inferred"])}
+                for r in chunk]}))
+        tchunks = [tasks[i:i + COST_TASKS_PER_DOC] for i in range(0, len(tasks), COST_TASKS_PER_DOC)]
+        for i, chunk in enumerate(tchunks):
+            writes.append(self.google.update(f"projects/{project}/costs/tasks/{i}", {"tasks": {
+                t["id"]: {"title": _line(t["title"] or "", 140), "slug": t["slug"], "model": t["model"],
+                          "state": t["state"], "createdAt": t["created_at"], "startedAt": t["started_at"],
+                          "finishedAt": t["finished_at"], "threadTitle": t["thread_title"],
+                          "code": t["code_lines"] or 0, "asset": t["asset_lines"] or 0}
+                for t in chunk}}))
+        writes.append(self.google.update(f"projects/{project}/costs", {
+            "rowChunks": len(chunks), "taskChunks": len(tchunks), "updatedAt": now_utc()}))
+        await self.google.commit(writes)
+        state["stamp"] = stamp
+        await self.settings.set(key, state)
+
+
     # queue -------------------------------------------------------------------
 
     async def poll(self, project: str) -> None:
@@ -1139,6 +1524,9 @@ class RemoteBridge:
             return
         if body.get("kind") == "stop":
             await self.stop_task(project, message, body)
+            return
+        if body.get("kind") == "todo":
+            await self.todo_decision(project, message, body)
             return
         chat = body.get("kind") == "chat"
         request_id = str(body.get("requestId") or "")
@@ -1385,6 +1773,47 @@ class RemoteBridge:
                              else f"{who} asked to stop it, but it had already finished", sub=target)
         log.info("remote: %s stopped %s (%s)", email, root, "cancelled" if stopped else "already finished")
 
+    async def todo_decision(self, project: str, message: dict[str, Any], body: dict[str, Any]) -> None:
+        """An idea's approve or reject, from the page: `taskId` is the proposed
+        todo as listed, `decision` approved or rejected. Dex decides -- the
+        same call its own Ideas view makes (`todos.decide`, which refuses
+        anything that is not a proposed todo still waiting) -- and the outcome
+        is written to the task's `todoDecision` document, so the page sees the
+        badge move on its next poll, or the refusal and why."""
+        assert self.google is not None
+        published = _rfc3339(message.get("publishTime")) or time.time()
+        task_id = str(body.get("taskId") or "")
+        decision = str(body.get("decision") or "")
+        if decision not in ("approved", "rejected"):
+            log.info("remote: todo decision without a decision: %s", task_id)
+            return
+        try:
+            claims = await self.verifier.verify(str(body.get("idToken") or ""), at=published)
+        except ValueError as exc:
+            log.info("remote: todo decision on %s refused: %s", task_id, exc)
+            return
+        email = str(claims.get("email") or "").lower()
+        await self.owned(project, task_id)
+        # The outcome is a field of the task document, not a document of its
+        # own: a path under a document names a collection, and the page already
+        # reads the task -- it sees the badge move, or the refusal, on its poll.
+        path = f"projects/{project}/tasks/{task_id}"
+
+        async def outcome(value: dict[str, Any]) -> None:
+            await self.google.commit([self.google.update(path, {"todoDecision": value}, ["todoDecision"])])
+
+        if not await self.authorized(email, project):
+            await outcome({"ok": False, "at": now_utc(), "error": "its sender is not authorised for this project"})
+            return
+        try:
+            await self.tasks.todos.decide(task_id, decision, by=email)
+        except Exception as exc:  # noqa: BLE001 - a refusal is an outcome, not a failure
+            log.info("remote: decision on %s refused: %s", task_id, exc)
+            await outcome({"ok": False, "at": now_utc(), "error": _line(str(exc), 300)})
+            return
+        await outcome({"ok": True, "decision": decision, "by": email, "at": now_utc()})
+        log.info("remote: %s %s %s", email, decision, task_id)
+
     async def target(self, root: str, body: dict[str, Any]) -> str | None:
         """The chain a message acts on: the root, or the subtask it names
         (`subtaskId`), which must be one mirrored under that root."""
@@ -1530,9 +1959,14 @@ class RemoteBridge:
         """The root task and every attempt descended from it, oldest first."""
         rows = await self.db.pool.fetch(
             """WITH RECURSIVE chain AS (
-                   SELECT id, state, activity, error, created_at FROM tasks WHERE id = $1
+                   SELECT id, state, activity, error, created_at, created_by,
+                          COALESCE((options->>'proposed')::boolean, false) AS proposed,
+                          options->>'approval' AS approval
+                     FROM tasks WHERE id = $1
                    UNION ALL
-                   SELECT t.id, t.state, t.activity, t.error, t.created_at
+                   SELECT t.id, t.state, t.activity, t.error, t.created_at, t.created_by,
+                          COALESCE((t.options->>'proposed')::boolean, false),
+                          t.options->>'approval'
                      FROM tasks t JOIN chain c ON t.parent_id = c.id)
                SELECT * FROM chain ORDER BY created_at""",
             root,
@@ -1617,6 +2051,16 @@ class RemoteBridge:
         )
         latest = chain[-1]
         state = str(latest["state"])
+        # Step lines cut paths to the task's own directory, as local dex's
+        # Activity does (`steps.step_title`); a task nobody can load still gets
+        # its lines, just with longer paths.
+        out_dir = None
+        mirror_task = await self.tasks.tasks.get(latest["id"])
+        if mirror_task is not None:
+            try:
+                out_dir = str(mirror_task.output_dir(self.config.assets_dir))
+            except Exception:  # noqa: BLE001 - the line stays long, nothing else
+                out_dir = None
         if row["done"] and not events and state in TERMINAL:
             return True
 
@@ -1632,7 +2076,8 @@ class RemoteBridge:
             if event["type"] == "text":
                 said = said_to_player(data or {})
             else:
-                said = summarize(event["type"], data or {}, last_state)
+                said = summarize(event["type"], data or {}, last_state,
+                                 project=project, output_dir=out_dir)
             if event["type"] == "task_state":
                 last_state = str((data or {}).get("state") or last_state)
             elif event["type"] == "question":
@@ -1659,6 +2104,13 @@ class RemoteBridge:
         stamp = now_utc()
         fields: dict[str, Any] = {"state": state, "updatedAt": stamp, "attempts": len(chain)}
         mask = ["state", "updatedAt", "attempts"]
+        # Who asked, and whether this is a proposed todo waiting on a decision:
+        # the page's Ideas view decides on those, so it must see them move.
+        first = chain[0]
+        fields["createdBy"] = first.get("created_by")
+        fields["proposed"] = bool(first.get("proposed"))
+        fields["approval"] = first.get("approval")
+        mask += ["createdBy", "proposed", "approval"]
         if activity:
             fields["activity"] = activity
             mask.append("activity")

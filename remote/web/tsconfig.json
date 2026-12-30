@@ -10,7 +10,19 @@
     "noEmit": true,
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
-    "isolatedModules": true
+    "isolatedModules": true,
+    // One React, as the app build enforces (vite.app.config.ts resolves every
+    // `react` import of the local components to this package): the local
+    // sources reached by relative path would otherwise resolve the repository
+    // root's copy, and two @types/react cannot share a prop. The mappings point
+    // at the type packages: this config is typechecking only (noEmit), and the
+    // build resolves the real modules itself.
+    "paths": {
+      "react": ["./node_modules/@types/react"],
+      "react/*": ["./node_modules/@types/react/*"],
+      "react-dom": ["./node_modules/@types/react-dom"],
+      "react-dom/*": ["./node_modules/@types/react-dom/*"]
+    }
   },
   "include": ["src/**/*.ts", "src/**/*.tsx", "dev/**/*.ts", "dev/**/*.tsx", "vite.config.ts", "vite.app.config.ts"]
 }

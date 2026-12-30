@@ -44,20 +44,84 @@ tests point that at nothing (`tests/conftest.py`).
      just after the latest event).
    - `kind: stop` (`taskId`): same checks, then `TaskManager.cancel` on every
      unfinished attempt of the chain, and a `stop` line on the page.
-   - An answer, follow-up or stop naming a task this machine did not accept
-     raises `NotHere` and is nacked: machines serving a project share its
-     subscription, and Pub/Sub redelivers it to the one that has the task.
-3. For each `remote_tasks` row that is not `settled`: read new events of the
+   - `kind: todo` (`taskId`, `decision` approved or rejected): same checks,
+     then `Todos.decide` — the call the local Ideas view makes, which refuses
+     anything that is not a proposed todo still waiting — with the sender's
+     email as who decided. The outcome goes to the task document's
+     `todoDecision` field (`ok`, the decision or the refusal and why, when):
+     the page polls the task and sees the badge move, or why it could not.
+   - An answer, follow-up, stop or decision naming a task this machine did not
+     accept raises `NotHere` and is nacked: machines serving a project share
+     its subscription, and Pub/Sub redelivers it to the one that has the task.
+3. For each project switched on, `sweep_tasks` gives every root task of it a
+   `remote_tasks` row — its own id as the `request_id`, its creator as the
+   `email`, a game chat mirrored as a conversation — so every task reaches the
+   page, not only the ones submitted from it. Attempts are not swept: they
+   travel with their root's chain. A started task is a root here and also a
+   subtask under whoever started it (step 4); the task list and the Subtasks
+   tab each read what they need.
+4. For each `remote_tasks` row that is not `settled`: read new events of the
    task's chain and write them as one-liners (`summarize`: state changes, one
-   line per tool step, questions and answers, errors, the closing summary — no
-   prose, thinking, inputs or outputs); upload changed package files and list
-   them as available once uploaded. Nothing is written when nothing changed, so
-   the page's incremental poll costs one read. Once a task, everything under
-   it, and its graph are all done and mirrored, the row is marked `settled`
-   and the mirror pass skips it — a finished remote task costs no query per
-   tick, whatever the age of the rest. A task under it going live again (a new
-   attempt, or a resume or restart in place) clears the flag (`TaskStore`), so
-   a continued task is mirrored again.
+   line per tool step — `steps.step_title`, what local Activity shows —
+   questions and answers, errors, the closing summary — no prose, thinking,
+   inputs or outputs); upload changed package files and list them as available
+   once uploaded. Nothing is written when nothing changed, so the page's
+   incremental poll costs one read. Once a task, everything under it, and its
+   graph are all done and mirrored, the row is marked `settled` and the mirror
+   pass skips it — a finished task costs no query per tick, whatever the age of
+   the rest. A task under it going live again (a new attempt, or a resume or
+   restart in place) clears the flag (`TaskStore`), so a continued task is
+   mirrored again.
+5. `mirror_views`, for each project switched on: the views that are not one
+   task's (below), each written only when it changed. The mirror pass finishes
+   with `mirror_graph_full`: every day of the graph, recomputed at most once
+   an hour.
+
+## Every task, and the project's other views
+
+The sweep makes the first pass a backfill: rows carry the task's own
+`created_at`, so the mirror pass works newest-first, drains each task's events
+`EVENTS_PER_TICK` at a time, and uploads each package's files once (`scan_files`
+caps a file at 200 MB and a package at 1,000 files). On an established project
+it runs for hours in the background while requests keep being pulled every
+tick; a task's state, title and file list arrive on its first pass, its older
+steps fill in over the passes after.
+
+`mirror_views` mirrors, per served project, each digest-gated in a
+`remote_views:<slug>:<view>` setting:
+
+- **The task graph, a day at a time** (`graph/days/<YYYY-MM-DD>`, UTC days):
+  the chains with an attempt created in that day — the window the page's graph
+  view asks its own server for, stepped back a day. Today's and yesterday's
+  days recompute every tick (the page's windows straddle the day line), the
+  days with an event since the last pass, and — at most once an hour — every
+  day, for a re-run that changes an old day's node without an event in it. A
+  window straddling two days merges both: a superset of the local sliding
+  24-hour window.
+- **The lineage** (`lineage`): the tasks a lineage link touches and the links
+  between them, whatever their age, as `/api/lineage` builds them.
+- **The library** (`packages`): every package in the project's assets, as
+  `/api/packages` builds it — the disk walk in a thread, at most once a minute.
+  A package's files are the task's mirrored files: the row carries the task
+  that made it.
+- **The ideas** (`ideas`): the list and the log's text, as `/api/ideas` builds
+  them, plus each idea's small documents uploaded to the bucket the way a
+  package's are — the page's idea detail reads its explanation and SPEC from
+  there. Uploads are budgeted at 40 a pass, so a first backfill spreads out.
+- **The guide and the skills** (`guide`, `skills`, `skilldocs/<name>@<version>`):
+  the project's AGENTS.md and the skills it has on, each with its SKILL.md —
+  read-only on the page; editing stays in dex, where a skill's doc is published
+  as a new version.
+- **The costs** (`costs`, `costs/rows/<i>`, `costs/tasks/<i>`): the raw usage
+  rows and the task fields the drill-down lists, chunked (Firestore caps a
+  document at a megabyte; old projects have many rows). Nothing is rolled up
+  here: the page's dashboard — dex's own `CostDashboard` — builds its totals,
+  series, lines, coverage and slices from them, on the same windows the
+  server's SQL cuts. The throughput sums are not mirrored, and the dashboard's
+  rates degrade to none.
+
+The task documents carry `createdBy`, `proposed` and `approval` beside the
+state, so the page's idea decisions know what they may decide on.
 
 ## Table
 
@@ -65,16 +129,25 @@ tests point that at nothing (`tests/conftest.py`).
 last_state, files, done)`: `request_id` keeps a redelivered message from
 queueing twice; `last_seq` is how far the events are mirrored; `files` is what
 was uploaded (`path → [size, mtime_ns]`); `settled` marks a row the mirror
-pass no longer polls (see above).
+pass no longer polls (see above). A swept local task sits in the same table:
+its `request_id` is its own id, its `email` the creator's (empty when there is
+none), so the mirror treats every task alike whatever put it there.
 
 ## Viewers
 
-The page shows files with dex's own viewers. `remote/web/vite.app.config.ts`
-imports `web/src/components/Viewer.tsx`, `FamilyGraph.tsx` and
-`KnowledgeGraph.tsx` (and what they import) into the app bundle, redirecting
-their `../api` and `../assetChanges` to `remote/web/src/app/viewers/` and
-building their CSS from `web/src/styles.css` (rules naming a class those files
-use, scoped under `.dex-viewer`). Files sit under a made-up root `pkg/`.
+The page shows files with dex's own viewers, and its six views with dex's own
+components. `remote/web/vite.app.config.ts` imports `web/src/components/` —
+`Viewer.tsx`, `FamilyGraph.tsx`, `KnowledgeGraph.tsx`, `TaskGraph.tsx`,
+`LineageView.tsx`, `PackageLibrary.tsx`, `CostDashboard.tsx`, `Markdown.tsx`
+(and what they import) into the app bundle, redirecting their `../api` and
+`../assetChanges` to `remote/web/src/app/viewers/` and building their CSS from
+`web/src/styles.css` (rules naming a class those files use, scoped under
+`.dex-viewer`). The shim answers the views' calls from the mirrored documents
+(`graph/days`, `lineage`, `packages`, `ideas`, `costs`, and the task
+documents), with the shapes api.ts's own, so the components are unchanged;
+the viewers' file calls are answered from the bucket. Files sit under a
+made-up root `pkg/` — the shim's file map is per root now, so an overlay's
+package (`lib/`) or idea's documents (`idea/`) do not clobber the open task's.
 `sync_files` supplies what dex's server answers on request: a Firebase download
 token per object (the URL is in the task's `files` list, readable only by
 people granted the project), the widget per file (`widgets.resolve_many` on the
@@ -83,7 +156,11 @@ real asset path; the bundle uploaded once per build, remembered in the
 rows a sheet, 8 MB) and animation info (`animation.describe`; a GIF gets no
 sections and one speed, as re-timing is server-side). Mermaid loads from
 jsDelivr at dex's version, because the bundle is one module imported from a
-blob URL and cannot load chunks of its own.
+blob URL and cannot load chunks of its own. The page itself is three panes —
+an always-visible side menu, the master view, and a right pane that holds only
+a task's detail — with draggable dividers (`web/src/split.ts`, imported as it
+is); a phone stacks them, the menu a strip across the top and the task pane
+covering the page while a task is open.
 
 ## Knowledge graph
 
@@ -116,7 +193,16 @@ multi-select of the usernames that added edges.
   is mirrored, and so is a task it asked for a change (`continue_task`), but
   only that task's attempts from the request on: its history, and tasks it
   merely waited on, stay local. A change taken live by a running attempt (no
-  new attempt) does not appear.
+  new attempt) does not appear. The page's Task graph view draws the mirrored
+  days — every task of the project, a day at a time — so the whole project is
+  there; what a single task's tree omits is its own history before the request.
+- **The costs carry no throughput.** The usage rows are mirrored, the timed
+  model calls are not: the dashboard's bars and drills are exact, its rates
+  read none.
+- **The idea decisions are as fresh as the mirror.** A decision is taken by
+  whichever machine pulls the message, and its outcome is written at once; the
+  badge beside it moves when the mirror carries the new state, up to a tick
+  later.
 - **The ID token check has a horizon.** A request is believed if its token was
   valid at `publishTime`, which needs the signing key; Google stops publishing
   old keys after some days, so a request that waited longer than that in the

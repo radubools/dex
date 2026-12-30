@@ -7,6 +7,7 @@ import base64
 import json
 import os
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -24,28 +25,32 @@ from dex.remote import (
     setting_key,
     summarize,
     to_value,
-    tool_line,
 )
 from dex.store import SettingsStore, ThreadStore
 
 # ------------------------------------------------------------------ one-liners
 
+#: A task's own package, as the bridge hands it to the translation: paths
+#: under it are cut to what tells them apart, as in local dex's Activity.
+PKG = "/x/dex/assets/ml/mypkg"
+
 
 @pytest.mark.parametrize(("name", "data", "line"), [
-    ("Read", {"file_path": "/a/b/utils.py"}, "Reading utils.py"),
-    ("Write", {"file_path": "/a/SPEC.md", "content": "secret code"}, "Writing SPEC.md"),
-    ("Edit", {"file_path": "x/y.ts", "old_string": "a", "new_string": "b"}, "Editing y.ts"),
+    ("Read", {"file_path": PKG + "/utils.py"}, "Read utils.py"),
+    ("Write", {"file_path": PKG + "/SPEC.md", "content": "secret code"}, "Write SPEC.md"),
+    ("Edit", {"file_path": "x/y.ts", "old_string": "a", "new_string": "b"}, "Edit x/y.ts"),
     ("Bash", {"command": "rm -rf /tmp/x", "description": "Clean the scratch dir"}, "Clean the scratch dir"),
-    ("Bash", {"command": "cd /x && FOO=1 .venv/bin/python -m pytest tests -q"}, "Running tests"),
-    ("Bash", {"command": ".venv/bin/python scripts/build.py --fast"}, "Running build.py"),
-    ("Bash", {"command": "ffmpeg -i a.mp4 -c copy b.mp4"}, "Processing media"),
-    ("Bash", {"command": "jq '.x' secret.json"}, "Running jq"),
-    ("Grep", {"pattern": "password"}, "Searching files"),
-    ("WebFetch", {"url": "https://example.com/a/b?q=1"}, "Fetching example.com"),
-    ("mcp__dex__start_task", {"title": "x"}, "Starting a sub-task"),
+    ("Bash", {"command": f"cd {PKG} && FOO=1 .venv/bin/python -m pytest tests -q"}, "Run tests"),
+    ("Bash", {"command": "ffmpeg -i a.mp4 -c copy b.mp4"}, "Convert a.mp4 to b.mp4"),
+    ("Grep", {"pattern": "password"}, "Search for password"),
+    ("mcp__dex__start_task", {"title": "x"}, "Start a task: x"),
 ])
 def test_tool_lines_name_the_step_not_its_content(name, data, line):
-    assert tool_line(name, data) == line
+    """The line the page gets for one tool call: dex's own translation of the
+    step (`steps.step_title`, what local Activity shows) -- a verb and the
+    paths it names, never a file's content."""
+    assert summarize("tool", {"name": name, "input": data}, None,
+                     project="ml", output_dir=PKG) == ("step", line)
 
 
 def test_summaries_drop_prose_and_dedupe_states():
@@ -59,7 +64,7 @@ def test_summaries_drop_prose_and_dedupe_states():
     assert summarize("error", {"message": "boom\nTraceback..."})[0] == "error"
     assert summarize("approval", {"auto": True}) is None
     assert summarize("tool", {"name": "Write", "input": {}, "title": "Write solutions.py"}) == (
-        "step", "Writing solutions.py")
+        "step", "Write solutions.py")
 
 
 def test_firestore_values_round_trip():
@@ -346,7 +351,7 @@ async def test_mirror_sends_one_liners_and_files(bridge, db, config):
     await made.mirror_all()
     doc = google.docs[f"projects/ml/tasks/{task_id}"]
     events = sorted((p, d) for p, d in google.docs.items() if p.startswith(f"projects/ml/tasks/{task_id}/events/"))
-    assert [d["text"] for _, d in events] == ["Running", "Running tests", "Asked: Which loss?", "Answered: mse",
+    assert [d["text"] for _, d in events] == ["Running", "Run tests", "Asked: Which loss?", "Answered: mse",
                                               "Fitted the model.", "Succeeded"]
     assert doc["state"] == "succeeded" and doc["summary"] == "Fitted the model."
     assert doc.get("question") is None
@@ -931,3 +936,202 @@ async def test_a_task_asked_for_a_change_joins_the_graph_from_that_attempt(bridg
     assert {(e["from"], e["to"], e["kind"]) for e in doc["graph"]["edges"]} == {(root, redo.id, "continued")}
     assert doc["subtasks"] == [redo.id]
     assert google.docs[f"projects/ml/tasks/{root}/subtasks/{redo.id}"]["parent"] == root
+
+
+# ------------------------------------------------- every task, and the views
+
+
+async def test_every_root_task_of_a_project_is_swept_for_mirroring(bridge, db):
+    """Not only the requests: a task made in local dex, by ideation or on
+    another machine gets a mirror row too -- its own id as the request id,
+    its creator as the email, a game chat mirrored as a conversation.
+    Attempts are not swept; they travel with their root's chain."""
+    from dex.models import Task
+
+    made, google, manager, _ = bridge
+    await db.pool.execute("INSERT INTO projects (slug, name) VALUES ('romans', 'Romans')")
+    local = await manager.tasks.create(Task(problem="p", title="Local", slug="local-one", project="ml",
+                                            state=TaskState.SUCCEEDED, created_by="op@x.com"))
+    await manager.tasks.create(Task(problem="p", title="Local", slug="local-two", project="ml",
+                                    state=TaskState.SUCCEEDED, attempt=2, parent_id=local.id))
+    chat = await manager.tasks.create(Task(problem="p", title="Chat", slug="chat-one", project="ml",
+                                           state=TaskState.SUCCEEDED, scope="chat"))
+    await manager.tasks.create(Task(problem="p", title="Elsewhere", slug="elsewhere-one", project="romans",
+                                    state=TaskState.SUCCEEDED))
+    await manager.tasks.create(Task(problem="p", title="No project", slug="no-project-one",
+                                    state=TaskState.SUCCEEDED))
+
+    await made.sweep_tasks("ml")
+    rows = {r["task_id"]: r for r in await db.pool.fetch("SELECT * FROM remote_tasks")}
+    assert set(rows) == {local.id, chat.id}
+    assert rows[local.id]["request_id"] == local.id
+    assert rows[local.id]["email"] == "op@x.com"
+    assert rows[chat.id]["kind"] == "chat"
+    # A task submitted from the page keeps its row: the sweep adds nothing over it.
+    await made.sweep_tasks("ml")
+    assert len(rows) == await db.pool.fetchval("SELECT count(*) FROM remote_tasks")
+
+
+async def test_a_swept_task_mirrors_with_its_creator_and_its_todo_state(bridge, db):
+    from dex.models import Task
+
+    made, google, manager, _ = bridge
+    todo = await manager.tasks.create(Task(problem="p", title="A proposal", slug="proposal", project="ml",
+                                           state=TaskState.TODO,
+                                           options={"proposed": True, "approval": "pending"}))
+    await made.sweep_tasks("ml")
+    await made.mirror_all()
+    doc = google.docs[f"projects/ml/tasks/{todo.id}"]
+    assert doc.get("createdBy") is None       # made locally, by no one in particular
+    assert doc["proposed"] is True
+    assert doc["approval"] == "pending"
+    assert doc["state"] == "todo"
+
+
+async def test_an_idea_is_approved_or_rejected_from_the_page(bridge, db, config):
+    """The decision runs dex's own call, and its outcome -- the badge, or the
+    refusal and why -- is written to the task's `todoDecision` document."""
+    from dex.models import Task
+
+    made, google, manager, _ = bridge
+    _authorise(google, "op@x.com", "user", "ml")
+    _authorise(google, "elsewhere@x.com", "user", "romans")
+    reject = await manager.tasks.create(Task(problem="p", title="Reject me", slug="reject-me", project="ml",
+                                             state=TaskState.TODO,
+                                             options={"proposed": True, "approval": "pending"}))
+    approve = await manager.tasks.create(Task(problem="p", title="Approve me", slug="approve-me", project="ml",
+                                              state=TaskState.TODO,
+                                              options={"proposed": True, "approval": "pending"}))
+    stranger = await manager.tasks.create(Task(problem="p", title="Not yours", slug="not-yours",
+                                               project="ml", state=TaskState.TODO,
+                                               options={"proposed": True, "approval": "pending"}))
+    await made.sweep_tasks("ml")
+
+    google.request("ml", "req-0070", token="op@x.com|u1", kind="todo", taskId=reject.id, decision="rejected")
+    google.request("ml", "req-0071", token="op@x.com|u1", kind="todo", taskId=approve.id, decision="approved")
+    google.request("ml", "req-0072", token="elsewhere@x.com|u2", kind="todo", taskId=stranger.id,
+                   decision="approved")
+    await made.poll("ml")
+
+    done = google.docs[f"projects/ml/tasks/{reject.id}"]["todoDecision"]
+    assert done["ok"] is True and done["decision"] == "rejected" and done["by"] == "op@x.com"
+    assert (await manager.tasks.get(reject.id)).options.get("approval") == "rejected"
+    # Approving needs a SPEC.md to approve: without one, dex refuses, and the
+    # page sees the refusal instead of a badge that never moved.
+    refused = google.docs[f"projects/ml/tasks/{approve.id}"]["todoDecision"]
+    assert refused["ok"] is False and "SPEC.md" in refused["error"]
+    assert (await manager.tasks.get(approve.id)).options.get("approval") == "pending"
+    # Not this project's people: refused, and nothing decided.
+    barred = google.docs[f"projects/ml/tasks/{stranger.id}"]["todoDecision"]
+    assert barred["ok"] is False and "authorised" in barred["error"]
+    assert (await manager.tasks.get(stranger.id)).options.get("approval") == "pending"
+
+
+async def test_costs_mirror_as_raw_rows_and_the_tasks_they_belong_to(bridge, db):
+    from dex.models import Task
+
+    made, google, manager, _ = bridge
+    task = await manager.tasks.create(Task(problem="p", title="Fit", slug="fit", project="ml",
+                                           state=TaskState.SUCCEEDED, model="opus"))
+    await db.pool.execute(
+        """INSERT INTO task_usage (task_id, hour, skill, cost_usd, input_tokens, output_tokens)
+           VALUES ($1, now() - interval '1 hour', '', 0.25, 1000, 200)""", task.id)
+    await made.mirror_costs("ml")
+    doc = google.docs["projects/ml/costs"]
+    assert doc["rowChunks"] == 1 and doc["taskChunks"] == 1
+    [row] = google.docs["projects/ml/costs/rows/0"]["rows"]
+    assert (row["t"], row["c"], row["i"], row["o"]) == (task.id, 0.25, 1000, 200)
+    listed = google.docs["projects/ml/costs/tasks/0"]["tasks"][task.id]
+    assert listed["title"] == "Fit" and listed["model"] == "opus" and listed["state"] == "succeeded"
+    # Nothing changed: nothing recomputed.
+    before = len(google.commits)
+    await made.mirror_costs("ml")
+    assert len(google.commits) == before
+
+
+async def test_the_guide_and_the_skills_list_are_mirrored(bridge, db, config):
+    made, google, *_ = bridge
+    guide = config.assets_dir / "ml" / "AGENTS.md"
+    guide.parent.mkdir(parents=True, exist_ok=True)
+    guide.write_text("# The guide\n\nRead me.\n")
+    await made.mirror_guide("ml")
+    assert google.docs["projects/ml/guide"]["text"] == "# The guide\n\nRead me.\n"
+    assert google.docs["projects/ml/skills"]["skills"] == []    # no skills on in the test workspace
+    before = len(google.commits)
+    await made.mirror_guide("ml")
+    assert len(google.commits) == before                        # unchanged: nothing written
+
+
+async def test_the_library_mirror_lists_the_packages_on_disk(bridge, db, config):
+    made, google, *_ = bridge
+    pkg = config.assets_dir / "ml" / "wave-form"
+    pkg.mkdir(parents=True)
+    (pkg / "manifest.json").write_text(json.dumps({"title": "Wave form", "tags": ["type:animation"]}))
+    (pkg / "a.py").write_text("x")
+    await made.mirror_packages("ml")
+    doc = google.docs["projects/ml/packages"]
+    [entry] = doc["packages"]
+    assert entry["slug"] == "wave-form" and entry["displayName"] == "Wave form"
+    assert entry["files"] == 2 and entry["taskId"] is None and entry["path"] == "ml/wave-form"
+    assert {"name": "type:animation", "count": 1} in doc["tags"]
+
+
+async def test_the_ideas_mirror_carries_the_list_the_log_and_the_files(bridge, db, config):
+    made, google, *_ = bridge
+    idea = config.ideas_dir / "ml" / "wave-problem"
+    idea.mkdir(parents=True)
+    (idea / "explanation.md").write_text("Why.\n")
+    old = time.time() - 60
+    os.utime(idea / "explanation.md", (old, old))
+    (config.ideas_dir / "ml" / "IDEAS.md").write_text("# Ideas\n")
+    await made.mirror_ideas("ml")
+    doc = google.docs["projects/ml/ideas"]
+    [entry] = doc["ideas"]
+    assert entry["slug"] == "wave-problem" and entry["displayName"] == "wave-problem"
+    assert entry["tags"] == ["origin:ideation"] and entry["path"] == "ideas/ml/wave-problem"
+    assert doc["log"] == "ideas/ml/IDEAS.md" and doc["logText"] == "# Ideas\n"
+    [f] = entry["files"]
+    assert f["path"] == "explanation.md" and f["available"] is True and f["url"]
+    assert google.objects["projects/ml/ideas/wave-problem/files/explanation.md"] == b"Why.\n"
+
+
+async def test_the_task_graph_is_mirrored_a_day_at_a_time(bridge, db):
+    from dex.models import Task
+
+    made, google, manager, _ = bridge
+    task = await manager.tasks.create(Task(problem="p", title="Fit", slug="fit", project="ml",
+                                           state=TaskState.SUCCEEDED))
+    await made.mirror_graph_days("ml")
+    day = datetime.now(timezone.utc).date().isoformat()
+    doc = google.docs[f"projects/ml/graph/days/{day}"]
+    assert any(n["id"] == task.id and n["title"] == "Fit" for n in doc["nodes"])
+    # Nothing changed: nothing rewritten.
+    before = len(google.commits)
+    await made.mirror_graph_days("ml")
+    assert len(google.commits) == before
+
+
+async def test_swept_tasks_mirror_no_thoughts_and_no_file_content(bridge, db):
+    """The boundary the whole mirror keeps: thinking never reaches Firestore
+    at all, and a tool event's input -- a file's content -- is translated to a
+    line that names the file and nothing more."""
+    from dex.models import Task
+
+    made, google, manager, bus = bridge
+    task = await manager.tasks.create(Task(problem="p", title="Fit", slug="fit", project="ml",
+                                           state=TaskState.SUCCEEDED))
+    await made.sweep_tasks("ml")
+    await bus.start()
+    bus.publish(Event(type="thinking", data={"text": "the secret reasoning"}, task_id=task.id, project="ml"))
+    bus.publish(Event(type="thinking_delta", data={"delta": "more secret"}, task_id=task.id, project="ml"))
+    bus.publish(Event(type="tool", data={
+        "name": "Write", "input": {"file_path": "a.py", "content": "SECRET FILE BODY"},
+        "title": "Write a.py"}, task_id=task.id, project="ml"))
+    await bus.stop()
+    await made.mirror_all()
+    mirrored = str([d for p, d in google.docs.items() if p.startswith(f"projects/ml/tasks/{task.id}")])
+    assert "secret reasoning" not in mirrored and "more secret" not in mirrored
+    assert "SECRET FILE BODY" not in mirrored
+    steps = [d for p, d in google.docs.items()
+             if p.startswith(f"projects/ml/tasks/{task.id}/events/") and d.get("kind") == "step"]
+    assert [d["text"] for d in steps] == ["Write a.py"]

@@ -1,20 +1,36 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AssetView, FileGroups, WidgetSlideshow } from '../../../../web/src/components/Viewer'
 import { FamilyGraph } from '../../../../web/src/components/FamilyGraph'
 import { KnowledgeGraph } from '../../../../web/src/components/KnowledgeGraph'
-import type { KgGraph, TaskGraph as DexGraph } from '../../../../web/src/types'
-import { ROOT, setFiles } from './viewers/api'
+import { useSplit, useViewport } from '../../../../web/src/split'
+import type { KgGraph, TaskGraph as DexGraph, TaskGraphNode } from '../../../../web/src/types'
+import type { ViewerTarget } from '../../../../web/src/components/Viewer'
+import { ROOT, setFiles, setCostProjects, setProject } from './viewers/api'
 import type React from 'react'
 import type { User } from 'firebase/auth'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import type { Profile } from '../firebase'
 import {
-  answer, eventsOf, fetchFile, followUp, myProjects, stopTask, myRequests, ontologyOf, served, signOutNow,
-  submit, subtaskEventsOf, subtaskOf, subtasksOf, tasksOf, uploadAttachment,
-  type Attachment, type GraphNode, type Project, type Question, type Request, type Subtask, type Task, type TaskEvent,
-  type TaskFile,
+  answer, decideTodoRemote, eventsOf, fetchFile, followUp, guideOf, ideasOf, myProjects, ontologyOf,
+  packagesOf, served, signOutNow, skillsOf, stopTask, myRequests, skillDocOf, submit, subtaskEventsOf,
+  subtaskOf, subtasksOf, taskDocOf, tasksOf, uploadAttachment,
+  type Attachment, type GraphNode, type Project, type Question, type Request, type Subtask, type Task,
+  type TaskEvent, type TaskFile,
 } from './data'
+import { GuideView } from './GuideView'
+
+// The views local dex draws, imported straight from its sources so the two
+// never drift; their `../api` is answered from the mirrored documents
+// (viewers/api.ts), as the viewers' is from the bucket.
+const TaskGraph = lazy(() =>
+  import('../../../../web/src/components/TaskGraph').then((m) => ({ default: m.TaskGraph })))
+const LineageView = lazy(() =>
+  import('../../../../web/src/components/LineageView').then((m) => ({ default: m.LineageView })))
+const PackageLibrary = lazy(() =>
+  import('../../../../web/src/components/PackageLibrary').then((m) => ({ default: m.PackageLibrary })))
+const CostDashboard = lazy(() =>
+  import('../../../../web/src/components/CostDashboard').then((m) => ({ default: m.CostDashboard })))
 
 const ACTIVE = new Set(['queued', 'running', 'awaiting_input', 'paused', 'blocked', 'todo'])
 
@@ -54,6 +70,23 @@ function size(bytes: number): string {
   return `${(bytes / 1024 ** 2).toFixed(1)} MB`
 }
 
+/** The views in the side menu. The default is always Chat: the composer and
+ *  the list of tasks, as they have always been. */
+const VIEWS = [
+  { key: 'chat', icon: '💬', label: 'Chat' },
+  { key: 'library', icon: '📚', label: 'Library' },
+  { key: 'ideas', icon: '💡', label: 'Ideas' },
+  { key: 'graph', icon: '🕸', label: 'Task graph' },
+  { key: 'lineage', icon: '🧬', label: 'Lineage' },
+  { key: 'costs', icon: '💰', label: 'Costs' },
+  { key: 'guide', icon: '📖', label: 'Guide' },
+  { key: 'kg', icon: '🧠', label: 'Knowledge graph' },
+] as const
+
+type View = (typeof VIEWS)[number]['key']
+
+const VIEW_KEY = 'dex-remote-view'
+
 /** Mounted by the shell once it has checked this person is authorised. */
 export function App({ user, profile, pollSeconds }: { user: User; profile: Profile; pollSeconds: number }) {
   return <Signed user={user} profile={profile} pollSeconds={pollSeconds} />
@@ -67,6 +100,18 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
   /** The task under the open one being looked at (its chain id), if any. */
   const [subtaskId, setSubtaskId] = useState<string | null>(null)
   const setTaskId = useCallback((id: string | null) => { setOpenTask(id); setSubtaskId(null) }, [])
+  const [view, setViewState] = useState<View>(() => {
+    try {
+      const saved = localStorage.getItem(VIEW_KEY)
+      return VIEWS.some((v) => v.key === saved) ? (saved as View) : 'chat'
+    } catch {
+      return 'chat'
+    }
+  })
+  const setView = useCallback((v: View) => {
+    setViewState(v)
+    try { localStorage.setItem(VIEW_KEY, v) } catch { /* fine */ }
+  }, [])
 
   usePoll(async () => {
     try {
@@ -81,6 +126,12 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
   useEffect(() => {
     if (project) try { localStorage.setItem('dex-remote-project', project.slug) } catch { /* fine */ }
   }, [project?.slug])
+
+  // The views answered from the mirrored documents: the page tells them which
+  // project it is on (a skill's doc is mirrored per project), and which
+  // projects it may see (the costs dashboard merges their rows).
+  useEffect(() => { if (project) setProject(project.slug) }, [project?.slug])
+  useEffect(() => { if (projects) setCostProjects(projects.map((p) => p.slug)) }, [projects])
 
   return (
     <div className="shell">
@@ -117,24 +168,30 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
         <ProjectView
           key={project.slug} project={project} user={user} pollSeconds={pollSeconds}
           taskId={taskId} setTaskId={setTaskId} subtaskId={subtaskId} setSubtaskId={setSubtaskId}
+          view={view} setView={setView}
         />
       )}
     </div>
   )
 }
 
-function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId, setSubtaskId }: {
+function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId, setSubtaskId, view, setView }: {
   project: Project; user: User; pollSeconds: number
   taskId: string | null; setTaskId: (id: string | null) => void
   subtaskId: string | null; setSubtaskId: (id: string | null) => void
+  view: View; setView: (v: View) => void
 }) {
   const [tasks, setTasks] = useState<Task[] | null>(null)
   const [requests, setRequests] = useState<Request[]>([])
   /** Sent from this page and not yet seen by any dex. */
   const [sent, setSent] = useState<{ id: string; title: string; at: number }[]>([])
   const [error, setError] = useState('')
-  /** The project's two views: its tasks (the default), or its knowledge graph. */
-  const [kgMode, setKgMode] = useState(false)
+  /** Bumped on every poll, so the task graph refetches what changed. */
+  const [graphChanges, setGraphChanges] = useState(0)
+  /** A library package or an idea's documents, open over the master view. */
+  const [overlay, setOverlay] = useState<Overlay | null>(null)
+  /** Whether the project has ideation on: Ideas is in the menu only then. */
+  const [hasIdeas, setHasIdeas] = useState(true)
 
   const newest = useRef<Task['updatedAt']>(undefined)
   const polls = useRef(0)
@@ -159,82 +216,300 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId,
         const added = t.filter((x) => !old.some((o) => o.id === x.id))
         return [...added, ...kept].sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0))
       })
-      if (!r) return
-      setRequests(r)
-      setSent((s) => s.filter((x) => !r.some((q) => q.id === x.id)))
+      if (r) {
+        setRequests(r)
+        setSent((s) => s.filter((x) => !r.some((q) => q.id === x.id)))
+      }
       setError('')
+      setGraphChanges((c) => c + 1)
     } catch (e) {
       setError(String((e as Error).message ?? e))
     }
   }, [project.slug, user, sent.length])
   usePoll(refresh, pollSeconds, [refresh])
 
+  usePoll(async () => {
+    try {
+      const skills = await skillsOf(project.slug)
+      setHasIdeas(skills.length === 0 || skills.some((s) => s.name === 'power'))
+    } catch {
+      setHasIdeas(true)   // a failed read must not hide the view
+    }
+  }, pollSeconds * 8, [project.slug])
+
   const machines = served(project)
   const task = tasks?.find((t) => t.id === taskId) ?? null
   const rejected = requests.filter((r) => r.status === 'rejected')
-  const columns = useRef<HTMLDivElement>(null)
-  const [split, setSplit] = useSplit()
+  const { wide } = useViewport(900)
+  const nav = useSplit({ key: 'remote-sidenav', defaultSize: 200, min: 150, max: 340, label: 'Menu width' })
+  const taskPane = useSplit({ key: 'remote-taskpane', defaultSize: 430, min: 330, max: 760, after: true, label: 'Task width' })
+  const views = VIEWS.filter((v) => v.key !== 'ideas' || hasIdeas)
+
+  /** A graph node's task, opened in the task pane: the chain's root, which is
+   *  what its document is keyed by. A request or an entity has none. */
+  const openNode = (node: TaskGraphNode) => {
+    if (node.kind !== 'task') return
+    setTaskId(node.chain || node.id)
+  }
+
+  /** A library package or an idea: its documents open over the master view, from
+   *  the task that made them (a package) or the mirror's own upload (an idea). */
+  const openAsset = async (target: ViewerTarget) => {
+    try {
+      if (target.kind === 'source') return   // sources live in dex, not here
+      const path = target.path
+      if (target.kind === 'asset' && /IDEAS\.md$/.test(path)) {
+        const got = await ideasOf(project.slug)
+        setOverlay({ kind: 'log', title: 'Ideas log', text: got.logText ?? 'No log yet.' })
+        return
+      }
+      const slug = path.split('/').pop() ?? ''
+      const title = target.kind === 'package' ? target.title : slug
+      if (path.startsWith('ideas/')) {
+        const got = await ideasOf(project.slug)
+        const entry = got.ideas.find((i) => i.slug === slug)
+        setOverlay({
+          kind: 'package', title: title || entry?.displayName || slug, path, root: 'idea',
+          files: (entry?.files ?? []) as TaskFile[], taskId: entry?.taskId ?? null, idea: true,
+        })
+        return
+      }
+      const got = await packagesOf(project.slug)
+      const entry = got.packages.find((p) => p.slug === slug)
+      const doc = entry?.taskId ? await taskDocOf(project.slug, entry.taskId) : null
+      setOverlay({
+        kind: 'package', title: title || entry?.displayName || slug, path, root: 'lib',
+        files: (doc?.files ?? []) as TaskFile[], taskId: entry?.taskId ?? null,
+      })
+    } catch (e) {
+      setError(String((e as Error).message ?? e))
+    }
+  }
+
+  const loading = <p className="muted" style={{ padding: 16 }}>Loading…</p>
 
   return (
-    <div ref={columns} className={`columns ${task || kgMode ? 'has-detail' : ''}`} style={{ '--split': split } as React.CSSProperties}>
-      <section className="list">
-        <div className="view-mode" role="group" aria-label="What to show">
-          <button type="button" className={kgMode ? '' : 'on'} onClick={() => setKgMode(false)}>Tasks</button>
-          <button type="button" className={kgMode ? 'on' : ''} onClick={() => setKgMode(true)}>Knowledge graph</button>
-        </div>
-        <div className="served small">
-          <span className={`dot ${machines ? 'on' : ''}`} />
-          {machines ? <>Served by {machines}</> : <>No dex is polling this project right now; requests wait in the queue for up to 7 days.</>}
-        </div>
-        {project.description && <p className="muted small">{project.description}</p>}
-        <Composer key={project.slug} project={project} user={user} onSent={(id, title) => { setSent((s) => [{ id, title, at: Date.now() }, ...s]); void refresh() }} />
-        {error && <p className="error small">{error}</p>}
-        <ul className="tasks">
-          {sent.map((s) => (
-            <li key={s.id} className="task pending">
-              <div className="task-title">{s.title || 'Untitled'}</div>
-              <div className="task-meta small muted"><span className="chip">sent</span> waiting for a dex to pick it up · {ago(s.at)}</div>
-            </li>
-          ))}
-          {rejected.map((r) => (
-            <li key={r.id} className="task rejected">
-              <div className="task-title">{r.title || 'Untitled'}</div>
-              <div className="task-meta small"><span className="chip failed">refused</span> <span className="muted">{r.reason}</span></div>
-            </li>
-          ))}
-          {tasks?.map((t) => (
-            <li key={t.id} className={`task ${t.id === taskId ? 'on' : ''}`}>
-              <button className="task-btn" onClick={() => setTaskId(t.id === taskId ? null : t.id)}>
-                <div className="task-title">{t.title}</div>
-                <div className="task-meta small muted">
-                  <span className={`chip ${t.state}`}>{STATE_LABEL[t.state] ?? t.state}</span>
-                  {ACTIVE.has(t.state) && t.activity ? <span className="activity">{t.activity}</span> : null}
-                  <span>{t.email.split('@')[0]} · {ago(t.createdAt?.toMillis())}</span>
-                  {t.files?.length ? <span>{t.files.length} file{t.files.length === 1 ? '' : 's'}</span> : null}
-                </div>
-              </button>
-            </li>
-          ))}
-          {tasks?.length === 0 && sent.length === 0 && <li className="muted small empty">No tasks yet. Describe one above.</li>}
-        </ul>
-      </section>
-      {kgMode && <Divider split={split} onSplit={setSplit} columns={columns} />}
-      {kgMode ? (
-        <section className="detail kg-detail-section">
-          <header className="detail-bar">
-            <span className="detail-title">Knowledge graph</span>
-            <button className="ghost" onClick={() => setKgMode(false)} aria-label="Close" title="Back to the tasks">✕</button>
-          </header>
-          <div className="detail-pane dex-viewer">
+    <div className={`panes ${wide ? 'wide' : ''}`}>
+      <nav className="sidenav" style={wide ? { width: nav.size } : undefined} aria-label="Views">
+        {views.map((v) => (
+          <button key={v.key} type="button" className={`navbtn ${view === v.key ? 'on' : ''}`}
+            onClick={() => setView(v.key)} title={v.label}>
+            <span className="nav-ico" aria-hidden="true">{v.icon}</span>
+            <span className="nav-label">{v.label}</span>
+          </button>
+        ))}
+      </nav>
+      {wide && <div className="split-handle" {...nav.handle} />}
+      <main className="master">
+        {view === 'chat' && (
+          <section className="list">
+            <div className="served small">
+              <span className={`dot ${machines ? 'on' : ''}`} />
+              {machines ? <>Served by {machines}</> : <>No dex is polling this project right now; requests wait in the queue for up to 7 days.</>}
+            </div>
+            {project.description && <p className="muted small">{project.description}</p>}
+            <Composer key={project.slug} project={project} user={user} onSent={(id, title) => { setSent((s) => [{ id, title, at: Date.now() }, ...s]); void refresh() }} />
+            {error && <p className="error small">{error}</p>}
+            <ul className="tasks">
+              {sent.map((s) => (
+                <li key={s.id} className="task pending">
+                  <div className="task-title">{s.title || 'Untitled'}</div>
+                  <div className="task-meta small muted"><span className="chip">sent</span> waiting for a dex to pick it up · {ago(s.at)}</div>
+                </li>
+              ))}
+              {rejected.map((r) => (
+                <li key={r.id} className="task rejected">
+                  <div className="task-title">{r.title || 'Untitled'}</div>
+                  <div className="task-meta small"><span className="chip failed">refused</span> <span className="muted">{r.reason}</span></div>
+                </li>
+              ))}
+              {tasks?.map((t) => (
+                <li key={t.id} className={`task ${t.id === taskId ? 'on' : ''}`}>
+                  <button className="task-btn" onClick={() => setTaskId(t.id === taskId ? null : t.id)}>
+                    <div className="task-title">{t.title}</div>
+                    <div className="task-meta small muted">
+                      <span className={`chip ${t.state}`}>{STATE_LABEL[t.state] ?? t.state}</span>
+                      {ACTIVE.has(t.state) && t.activity ? <span className="activity">{t.activity}</span> : null}
+                      <span>{(t.createdBy || t.email || '').split('@')[0]} · {ago(t.createdAt?.toMillis())}</span>
+                      {t.files?.length ? <span>{t.files.length} file{t.files.length === 1 ? '' : 's'}</span> : null}
+                    </div>
+                  </button>
+                </li>
+              ))}
+              {tasks?.length === 0 && sent.length === 0 && <li className="muted small empty">No tasks yet. Describe one above.</li>}
+            </ul>
+          </section>
+        )}
+        {view === 'library' && (
+          <Suspense fallback={loading}>
+            <div className="dex-viewer master-view">
+              <PackageLibrary project={project.slug} side="assets" onOpen={(t) => void openAsset(t)}
+                openPath={overlay?.kind === 'package' ? overlay.path : undefined} />
+            </div>
+          </Suspense>
+        )}
+        {view === 'ideas' && hasIdeas && (
+          <Suspense fallback={loading}>
+            <div className="dex-viewer master-view">
+              <PackageLibrary project={project.slug} side="ideas" onOpen={(t) => void openAsset(t)}
+                openPath={overlay?.kind === 'package' ? overlay.path : undefined} />
+            </div>
+          </Suspense>
+        )}
+        {view === 'graph' && (
+          <Suspense fallback={loading}>
+            <div className="dex-viewer master-view">
+              <TaskGraph project={project.slug} changes={graphChanges} activeTaskId={task?.id ?? null}
+                onOpenTask={openNode} />
+            </div>
+          </Suspense>
+        )}
+        {view === 'lineage' && (
+          <Suspense fallback={loading}>
+            <div className="dex-viewer master-view">
+              <LineageView project={project.slug} onOpenTask={openNode} />
+            </div>
+          </Suspense>
+        )}
+        {view === 'costs' && (
+          <Suspense fallback={loading}>
+            <div className="dex-viewer master-view">
+              <CostDashboard onClose={() => setView('chat')} onOpenTask={(id) => setTaskId(id)} />
+            </div>
+          </Suspense>
+        )}
+        {view === 'guide' && <GuideView project={project.slug} pollSeconds={pollSeconds * 4} />}
+        {view === 'kg' && (
+          <div className="dex-viewer master-view">
             <KnowledgeGraph project={project.slug} load={loadOntology} refreshMs={pollSeconds * 1000} />
           </div>
-        </section>
-      ) : task && (
-        <>
-          <Divider split={split} onSplit={setSplit} columns={columns} />
+        )}
+        {overlay && (
+          <PackageOverlay overlay={overlay} slug={project.slug} pollSeconds={pollSeconds}
+            onClose={() => setOverlay(null)}
+            onOpenTask={(id) => { setTaskId(id); setOverlay(null) }} />
+        )}
+      </main>
+      {wide && <div className="split-handle end" {...taskPane.handle} />}
+      <aside className={`taskpane ${task ? 'open' : ''}`} style={wide ? { width: taskPane.size } : undefined} aria-label="Task">
+        {task ? (
           <TaskView key={task.id} task={task} pollSeconds={pollSeconds} onClose={() => setTaskId(null)}
             subtaskId={subtaskId} onSubtask={setSubtaskId} />
-        </>
+        ) : (
+          <div className="taskpane-empty">
+            <p className="muted small">
+              Pick a task — from the list, the task graph, the library or the costs — to see its steps,
+              files and questions here.
+            </p>
+          </div>
+        )}
+      </aside>
+    </div>
+  )
+}
+
+/** What a library row or an idea opens over the master view. */
+type Overlay =
+  | { kind: 'log'; title: string; text: string }
+  | { kind: 'package'; title: string; path?: string; root: string; files: TaskFile[]; taskId: string | null; idea?: boolean }
+
+/** A library package or an idea's documents, open over the master view: its
+ *  files in dex's own viewer (under their own root, so the open task's files
+ *  are not disturbed), and — for an idea — the decision. */
+function PackageOverlay({ overlay, slug, pollSeconds, onClose, onOpenTask }: {
+  overlay: Overlay; slug: string; pollSeconds: number
+  onClose: () => void; onOpenTask: (id: string) => void
+}) {
+  const [tab, setTab] = useState<'preview' | 'files'>('preview')
+  useLayoutEffect(() => {
+    if (overlay.kind === 'package') setFiles(overlay.files, overlay.root)
+    return () => { if (overlay.kind === 'package') setFiles([], overlay.root) }
+  }, [overlay])
+  const previewable = overlay.kind === 'package'
+    && overlay.files.some((f) => f.available && (EXPLANATION.test(f.path) || f.widget))
+  useEffect(() => setTab(previewable ? 'preview' : 'files'), [previewable])
+  return (
+    <div className="overlay-back" onClick={onClose}>
+      <section className="overlay" onClick={(e) => e.stopPropagation()} aria-label={overlay.title}>
+        <header className="detail-bar">
+          <span className="detail-title" title={overlay.title}>{overlay.title}</span>
+          {overlay.kind === 'package' && overlay.idea && overlay.taskId && (
+            <button className="ghost small" onClick={() => onOpenTask(overlay.taskId!)}>Open the task</button>
+          )}
+          <button className="ghost" onClick={onClose} aria-label="Close">✕</button>
+        </header>
+        {overlay.kind === 'log' ? (
+          <div className="overlay-body">
+            <div className="said-text prose"
+              dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(marked.parse(overlay.text, { async: false }) as string) }} />
+          </div>
+        ) : (
+          <>
+            {overlay.idea && overlay.taskId && <IdeaDecision slug={slug} taskId={overlay.taskId} pollSeconds={pollSeconds} />}
+            {previewable && (
+              <nav className="detail-tabs" role="tablist">
+                <button role="tab" aria-selected={tab === 'preview'} className={tab === 'preview' ? 'on' : ''}
+                  onClick={() => setTab('preview')}>Preview</button>
+                <button role="tab" aria-selected={tab === 'files'} className={tab === 'files' ? 'on' : ''}
+                  onClick={() => setTab('files')}>Files{overlay.files.length ? ` (${overlay.files.length})` : ''}</button>
+              </nav>
+            )}
+            <div className="overlay-body dex-viewer">
+              {tab === 'preview' && previewable
+                ? <Preview files={overlay.files} root={overlay.root} />
+                : <FileBrowser files={overlay.files} root={overlay.root} />}
+            </div>
+          </>
+        )}
+      </section>
+    </div>
+  )
+}
+
+/** An idea's decision, as local dex's own is: the badge, the two buttons, and
+ *  the refusal if dex says no. The decision is published like any other
+ *  action; the outcome arrives in the task document, and the next poll shows
+ *  the badge moved -- or why it could not. */
+function IdeaDecision({ slug, taskId, pollSeconds }: { slug: string; taskId: string; pollSeconds: number }) {
+  const [doc, setDoc] = useState<Task | null | undefined>(undefined)
+  const [busy, setBusy] = useState('')
+  usePoll(async () => {
+    try {
+      setDoc(await taskDocOf(slug, taskId))
+    } catch { /* keep what we have */ }
+  }, pollSeconds, [slug, taskId])
+  const decide = async (decision: 'approved' | 'rejected') => {
+    setBusy(decision)
+    try {
+      await decideTodoRemote(slug, taskId, decision)
+      setDoc(await taskDocOf(slug, taskId))
+    } catch { /* the poll carries the outcome or the refusal */ }
+    finally { setBusy('') }
+  }
+  if (doc === undefined) return <div className="decision muted small">Loading the proposal…</div>
+  if (doc === null) return <div className="decision muted small">The proposal's task has not been mirrored yet.</div>
+  if (!doc.proposed || doc.state !== 'todo') {
+    return (
+      <div className="decision muted small">
+        {doc.state === 'todo' ? 'Not a proposal — nothing to decide.' : 'This proposal has started; a decision closes before it runs.'}
+      </div>
+    )
+  }
+  const decision = doc.todoDecision
+  return (
+    <div className="decision">
+      <span className={`chip ${doc.approval === 'approved' ? 'succeeded' : doc.approval === 'rejected' ? 'failed' : 'queued'}`}>
+        {doc.approval === 'approved' ? 'approved' : doc.approval === 'rejected' ? 'rejected' : 'needs a decision'}
+      </span>
+      <button className="ghost small" disabled={!!busy} onClick={() => decide('approved')}>
+        ✓ Approve{busy === 'approved' ? '…' : ''}
+      </button>
+      <button className="ghost small" disabled={!!busy} onClick={() => decide('rejected')}>
+        ✕ Reject{busy === 'rejected' ? '…' : ''}
+      </button>
+      {decision && !decision.ok && <span className="error small">{decision.error}</span>}
+      {decision?.ok && decision.by && (
+        <span className="muted small">{decision.decision} by {decision.by.split('@')[0]}</span>
       )}
     </div>
   )
@@ -248,74 +523,6 @@ const loadOntology = async (slug: string): Promise<KgGraph> => {
     project: slug, nodes: [], edges: [],
     message: 'No knowledge graph mirrored yet — it appears once a dex has written to the project’s graph.',
   }
-}
-
-const SPLIT_KEY = 'dex-remote-split'
-const clampSplit = (x: number) => Math.min(0.8, Math.max(0.2, x))
-
-/** Where the list/task divider was left, remembered in this browser only. */
-function useSplit(): [number, (x: number) => void] {
-  const [split, set] = useState(() => {
-    try {
-      const saved = Number(localStorage.getItem(SPLIT_KEY))
-      return saved ? clampSplit(saved) : 0.5
-    } catch {
-      return 0.5
-    }
-  })
-  const update = useCallback((x: number) => {
-    const next = clampSplit(x)
-    set(next)
-    try { localStorage.setItem(SPLIT_KEY, String(next)) } catch { /* private window: just not remembered */ }
-  }, [])
-  return [split, update]
-}
-
-/** The line between the task list and the open task, on a wide screen: drag
- *  it, or focus it and use the arrow keys; a double click puts it back in the
- *  middle. Pointer capture keeps the drag going over a widget's frame. */
-function Divider({ split, onSplit, columns }: {
-  split: number; onSplit: (x: number) => void; columns: React.RefObject<HTMLDivElement | null>
-}) {
-  // The latest value, for key repeats that arrive before a re-render.
-  const current = useRef(split)
-  current.current = split
-  const nudge = (step: number) => {
-    current.current = clampSplit(current.current + step)
-    onSplit(current.current)
-  }
-  const move = (clientX: number) => {
-    const box = columns.current?.getBoundingClientRect()
-    if (box && box.width) onSplit((clientX - box.left) / box.width)
-  }
-  return (
-    <div
-      className="divider"
-      role="separator"
-      aria-orientation="vertical"
-      aria-valuemin={20}
-      aria-valuemax={80}
-      aria-valuenow={Math.round(split * 100)}
-      aria-label="Resize the task list"
-      tabIndex={0}
-      onPointerDown={(e) => {
-        e.preventDefault()
-        e.currentTarget.setPointerCapture(e.pointerId)
-        document.body.classList.add('resizing')
-      }}
-      onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) move(e.clientX) }}
-      onPointerUp={(e) => {
-        e.currentTarget.releasePointerCapture(e.pointerId)
-        document.body.classList.remove('resizing')
-      }}
-      onLostPointerCapture={() => document.body.classList.remove('resizing')}
-      onDoubleClick={() => onSplit(0.5)}
-      onKeyDown={(e) => {
-        if (e.key === 'ArrowLeft') { e.preventDefault(); nudge(-0.02) }
-        if (e.key === 'ArrowRight') { e.preventDefault(); nudge(0.02) }
-      }}
-    />
-  )
 }
 
 /** A file picked in the composer: uploaded at once, sent by id. */
@@ -935,20 +1142,20 @@ function usePackage(files: TaskFile[] | undefined): boolean {
   return ready
 }
 
-const inPackage = (files: TaskFile[]) => files.filter((f) => f.available).map((f) => `${ROOT}/${f.path}`)
-const shortName = (path: string) => path.slice(ROOT.length + 1)
+const inPackage = (files: TaskFile[], root = ROOT) => files.filter((f) => f.available).map((f) => `${root}/${f.path}`)
+const shortName = (path: string, root = ROOT) => path.slice(root.length + 1)
 const EXPLANATION = /(^|\/)(explanation|SPEC|IDEAS)\.md$/
 
 /** What the package is for, at a glance: every file a project widget opens,
  *  one at a time (dex's own slideshow), then its explanation. */
-function Preview({ files }: { files: TaskFile[] }) {
-  const paths = inPackage(files)
+function Preview({ files, root = ROOT }: { files: TaskFile[]; root?: string }) {
+  const paths = inPackage(files, root)
   const [slides, setSlides] = useState(0)
-  const explanation = paths.find((p) => EXPLANATION.test(shortName(p)))
+  const explanation = paths.find((p) => EXPLANATION.test(shortName(p, root)))
   return (
     <div className="dex-viewer remote-viewer preview">
       <div className="viewer-body">
-        <WidgetSlideshow paths={paths} label={shortName} onCount={setSlides} />
+        <WidgetSlideshow paths={paths} label={(p) => shortName(p, root)} onCount={setSlides} />
         {explanation && <AssetView key={explanation} path={explanation} />}
         {!slides && !explanation && (
           <p className="muted small">
@@ -962,11 +1169,11 @@ function Preview({ files }: { files: TaskFile[] }) {
 
 /** The package's files by kind (dex's own list), and the one opened, in dex's
  *  own viewer, with a button to download it. */
-function FileBrowser({ files }: { files: TaskFile[] }) {
+function FileBrowser({ files, root = ROOT }: { files: TaskFile[]; root?: string }) {
   const [opened, setOpened] = useState<string | null>(null)
-  const paths = inPackage(files)
+  const paths = inPackage(files, root)
   const waiting = files.length - paths.length
-  const file = opened ? files.find((f) => `${ROOT}/${f.path}` === opened) : undefined
+  const file = opened ? files.find((f) => `${root}/${f.path}` === opened) : undefined
   if (opened && file) {
     return (
       <div className="dex-viewer remote-viewer opened">
@@ -984,7 +1191,7 @@ function FileBrowser({ files }: { files: TaskFile[] }) {
   return (
     <div className="dex-viewer remote-viewer files-list">
       <div className="viewer-body">
-        {paths.length > 0 && <FileGroups files={paths} label={shortName} onOpen={setOpened} />}
+        {paths.length > 0 && <FileGroups files={paths} label={(p) => shortName(p, root)} onOpen={setOpened} />}
         {waiting > 0 && <p className="muted small">{waiting} more file{waiting === 1 ? '' : 's'} still uploading.</p>}
         {files.length === 0 && <p className="muted small">No files yet.</p>}
       </div>

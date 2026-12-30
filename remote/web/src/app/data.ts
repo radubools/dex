@@ -64,6 +64,15 @@ export type Task = {
   graph?: RemoteGraph
   /** Chain ids of every mirrored subtask (`subtasksOf`), oldest first. */
   subtasks?: string[]
+  /** What an idea's approve/reject from the page came to, once dex has taken
+   *  the decision (`decideTodoRemote`): the badge, or the refusal and why. */
+  todoDecision?: TodoDecision
+  /** Whether this is a proposed todo waiting on a decision, and what its
+   *  approval stands at (`null` while none was made). */
+  proposed?: boolean
+  approval?: string | null
+  /** Who asked for it: the page's sender, or the creator in local dex. */
+  createdBy?: string | null
 }
 
 /** One attempt in a root's `graph`: the shape of local dex's
@@ -353,4 +362,172 @@ export function served(p: Project): string | null {
     .filter(([, m]) => m.seen && now - m.seen.toMillis() < 180_000)
     .map(([name]) => name)
   return live.length ? live.join(', ') : null
+}
+
+// ------------------------------------------------------------- project views
+//
+// What local dex mirrors beside the tasks (src/dex/remote.py, `mirror_views`):
+// the library's package list, the ideas and their small documents, the task
+// graph a day at a time, the lineage, the costs, and the guide with the
+// skills' docs. All read-only here. An idea's decision is published like any
+// other action, and its outcome comes back in the task document.
+
+import type { PackageEntry, SkillVersion, TagCount, TaskGraph } from '../../../../web/src/types'
+
+/** One mirrored usage row, as `mirror_costs` writes it (short keys: there are
+ *  many, and this page is the only reader). */
+export type UsageRow = {
+  t: string
+  h: number
+  s: string
+  c: number
+  i: number
+  cr: number
+  cw: number
+  o: number
+  th: number
+  /** Rebuilt from stored events by a backfill, not measured. */
+  f: boolean
+}
+
+/** A task's fields the cost dashboard lists. */
+export type CostTaskInfo = {
+  title: string
+  slug: string
+  model: string | null
+  state: string
+  createdAt: number | null
+  startedAt: number | null
+  finishedAt: number | null
+  threadTitle: string | null
+  code: number
+  asset: number
+}
+
+/** One day of the task graph: the chains with an attempt created in it. */
+export type GraphDay = {
+  day: string
+  since: number
+  until: number
+  nodes: TaskGraph['nodes']
+  edges: TaskGraph['edges']
+}
+
+/** What one idea's decision came to, as the task document carries it. */
+export type TodoDecision = {
+  ok: boolean
+  decision?: string
+  by?: string
+  error?: string
+  at?: Timestamp
+}
+
+export async function packagesOf(slug: string): Promise<{ packages: PackageEntry[]; tags: TagCount[] }> {
+  const { f, db } = fb
+  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'packages'))).data()
+  return {
+    packages: (data?.packages ?? []) as PackageEntry[],
+    tags: (data?.tags ?? []) as TagCount[],
+  }
+}
+
+export async function ideasOf(
+  slug: string,
+): Promise<{ log: string | null; logText: string | null; ideas: PackageEntry[] }> {
+  const { f, db } = fb
+  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'ideas'))).data()
+  return {
+    // The row in the list is the log's path, as local dex names it; the text
+    // beside it is what this page renders when the row is opened.
+    log: data?.logText == null ? null : `ideas/${slug}/IDEAS.md`,
+    logText: (data?.logText as string | undefined) ?? null,
+    ideas: (data?.ideas ?? []) as PackageEntry[],
+  }
+}
+
+export async function lineageOf(slug: string): Promise<TaskGraph> {
+  const { f, db } = fb
+  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'lineage'))).data()
+  return {
+    project: slug,
+    nodes: (data?.nodes ?? []) as TaskGraph['nodes'],
+    edges: (data?.edges ?? []) as TaskGraph['edges'],
+  }
+}
+
+/** The skills this project has on, with whether each has a doc. */
+export async function skillsOf(slug: string): Promise<SkillVersion[]> {
+  const { f, db } = fb
+  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'skills'))).data()
+  return (data?.skills ?? []) as SkillVersion[]
+}
+
+/** The project's guide (its AGENTS.md), as mirrored; null until it is. */
+export async function guideOf(slug: string): Promise<string | null> {
+  const { f, db } = fb
+  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'guide'))).data()
+  return typeof data?.text === 'string' ? data.text : null
+}
+
+/** One skill's SKILL.md, as mirrored; null until it is. */
+export async function skillDocOf(slug: string, name: string, version: string): Promise<string | null> {
+  const { f, db } = fb
+  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'skilldocs', `${name}@${version}`))).data()
+  return typeof data?.text === 'string' ? data.text : null
+}
+
+/** The days of the task graph a window touches, oldest first: the graph view
+ *  steps back a day at a time, and each day is its own document. Days are UTC
+ *  days, and the documents tile the timeline, so a window that straddles two
+ *  of them merges both. */
+export async function graphDaysOf(slug: string, since: number, until: number): Promise<GraphDay[]> {
+  const { f, db } = fb
+  const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+  const days: string[] = []
+  for (let at = Date.parse(`${dayOf(since * 1000)}T00:00:00Z`); at < until * 1000; at += 86_400_000) {
+    days.push(dayOf(at))
+  }
+  const docs = await Promise.all(
+    days.map((d) => f.getDoc(f.doc(db, 'projects', slug, 'graph', 'days', d))),
+  )
+  return docs.filter((d) => d.exists()).map((d) => d.data() as GraphDay)
+}
+
+/** The project's costs: every usage row and every task they belong to, as
+ *  the dashboard's own aggregations are built here from what local dex
+ *  mirrors. Null until there is any spend to mirror. */
+export async function costsOf(
+  slug: string,
+): Promise<{ rows: UsageRow[]; tasks: Record<string, CostTaskInfo> } | null> {
+  const { f, db } = fb
+  const main = (await f.getDoc(f.doc(db, 'projects', slug, 'costs'))).data()
+  if (!main) return null
+  const rows: UsageRow[] = []
+  const tasks: Record<string, CostTaskInfo> = {}
+  const [rowDocs, taskDocs] = await Promise.all([
+    Promise.all(Array.from({ length: (main.rowChunks as number) || 0 }, (_, i) =>
+      f.getDoc(f.doc(db, 'projects', slug, 'costs', 'rows', String(i))))),
+    Promise.all(Array.from({ length: (main.taskChunks as number) || 0 }, (_, i) =>
+      f.getDoc(f.doc(db, 'projects', slug, 'costs', 'tasks', String(i))))),
+  ])
+  for (const d of rowDocs) rows.push(...((d.data()?.rows ?? []) as UsageRow[]))
+  for (const d of taskDocs) Object.assign(tasks, (d.data()?.tasks ?? {}) as Record<string, CostTaskInfo>)
+  return { rows, tasks }
+}
+
+/** One task's mirrored document, with its idea decision if one was made. */
+export async function taskDocOf(slug: string, id: string): Promise<Task | null> {
+  const { f, db } = fb
+  const snap = await f.getDoc(f.doc(db, 'projects', slug, 'tasks', id))
+  const data = snap.data()
+  return data ? ({ files: [], ...data, id: snap.id } as unknown as Task) : null
+}
+
+/** An idea's approve or reject, queued like the page's other actions: dex
+ *  decides, and writes the outcome -- the badge, or the refusal and why --
+ *  to the task's `todoDecision`, which the caller polls for. */
+export async function decideTodoRemote(
+  slug: string, taskId: string, decision: 'approved' | 'rejected',
+): Promise<void> {
+  await publish(slug, { kind: 'todo', taskId, decision })
 }
