@@ -34,6 +34,15 @@ const thread = {
   createdAt: now, updatedAt: now, messageCount: 0, taskIds: [],
 }
 
+// What the fixture serves: a test empties the graph or makes the fetch fail.
+let kgFixture: unknown = kg
+let kgFails = false
+
+test.beforeEach(() => {
+  kgFixture = kg
+  kgFails = false
+})
+
 function answer(url: URL): unknown {
   const p = url.pathname
   if (p === '/api/auth/me') return { state: 'open', user: null, googleEnabled: false, passwordEnabled: false }
@@ -43,7 +52,7 @@ function answer(url: URL): unknown {
   if (p === '/api/threads') return { threads: [thread] }
   if (p === '/api/threads/t1') return { thread: { ...thread, messages: [] }, tasks: [] }
   if (p === '/api/tasks') return { tasks: [] }
-  if (p === '/api/kg') return kg
+  if (p === '/api/kg') return kgFixture
   return { ok: true }
 }
 
@@ -51,6 +60,9 @@ async function open(page: Page) {
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url())
     if (url.pathname === '/api/events') return route.fulfill({ status: 200, contentType: 'text/event-stream', body: '' })
+    if (url.pathname === '/api/kg' && kgFails) {
+      return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ detail: 'boom' }) })
+    }
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(answer(url)) })
   })
   await page.goto('/?project=alpha&thread=t1&view=kg')
@@ -72,6 +84,25 @@ test('the graph draws its entities and relations', async ({ page }) => {
   const over = await page.locator('.kg-view .graph-node').first().evaluate(
     (el) => Number(getComputedStyle(el).zIndex))
   expect(under).toBeLessThan(over)
+  // With entities on the board the description is gone, and with the board
+  // up nothing says error — a failed poll must not bury it either.
+  await expect(page.locator('.kg-about')).toHaveCount(0)
+  await expect(page.locator('.error-note')).toHaveCount(0)
+})
+
+test('an empty graph explains itself', async ({ page }) => {
+  kgFixture = { project: 'alpha', nodes: [], edges: [] }
+  await open(page)
+  await expect(page.locator('.graph-node')).toHaveCount(0)
+  await expect(page.locator('section.kg-view')).toContainText('The knowledge graph is empty')
+  await expect(page.locator('.kg-about')).toBeVisible()
+})
+
+test('a load that fails says so, while there is no graph', async ({ page }) => {
+  kgFails = true
+  await open(page)
+  await expect(page.locator('.error-note')).toBeVisible()
+  await expect(page.locator('.kg-about')).toHaveCount(0)
 })
 
 test('clicking an entity reads it beside the graph', async ({ page }) => {

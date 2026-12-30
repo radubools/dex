@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-29
 
+- The Knowledge graph view keeps its guidance for an empty graph only: the description ("The project's knowledge graph: its constructs as boxes…") shows when the graph is loaded and empty — with entities on the board it is noise — and the error note shows only while there is no graph to display, so a failed poll (or any load error) can never bury a loaded board. The e2e covers the three states: items → no description, no error; empty → the empty message and the description; a failed load → the error, and nothing else. The remote app bundle is rebuilt and uploaded with the change.
+  Files: `web/src/components/KnowledgeGraph.tsx`, `web/e2e/knowledge-graph.spec.ts`
+
 - In the Knowledge graph view the arrows run under the entity boxes: relations cross and come back, and an arrow over a box buries its text — the board's svg sits at `z-index: 1` under the boxes' `z-index: 2`, scoped to `.kg-view` so the task graph and the family boards keep their arrows over the boxes (there an arrowhead is drawn to the border and meant to be seen). The e2e asserts the stacking, and the remote app bundle is rebuilt and uploaded with the same rule (the viewer CSS scopes it under `.dex-viewer` like the rest).
   Files: `web/src/styles.css`, `web/e2e/knowledge-graph.spec.ts`
 

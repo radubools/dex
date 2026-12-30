@@ -275,7 +275,7 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000 }: {
             {' '}Click an entity to read it beside the graph.
           </p>
         )}
-        {error && <p className="error-note">{error}</p>}
+        {error && !graph && <p className="error-note">{error}</p>}
         {graph && !graph.nodes.length && !graph.edges.length && (
           <p className="muted">{graph.message || 'The knowledge graph is empty — it fills as tasks write to it.'}</p>
         )}
@@ -294,14 +294,20 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000 }: {
             <NodeDetail node={selectedNode} graph={graph} onClose={() => setSelected(null)} />
           )}
         </div>
-        <p className="muted small">
-          The project's knowledge graph: its constructs as boxes, their
-          relations as arrows. The period control shows only what was added
-          in the window it names — ‹ and › step it back or forward — and the
-          author filter keeps only the edges the chosen usernames added.
-          Every row says who added it: dex for its own runs, a person's name
-          otherwise.
-        </p>
+        {/* The description is guidance for an empty graph; with entities on
+            the board it is noise, and a failed poll must not bury the board
+            under an error note either (the error shows only while there is
+            no graph to show). */}
+        {graph && !graph.nodes.length && !graph.edges.length && (
+          <p className="muted small kg-about">
+            The project's knowledge graph: its constructs as boxes, their
+            relations as arrows. The period control shows only what was added
+            in the window it names — ‹ and › step it back or forward — and the
+            author filter keeps only the edges the chosen usernames added.
+            Every row says who added it: dex for its own runs, a person's name
+            otherwise.
+          </p>
+        )}
       </div>
     </section>
   )
