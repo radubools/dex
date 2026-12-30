@@ -2112,6 +2112,12 @@ td.clipped:hover { color: var(--accent); }
 /* The Knowledge graph view: the graph beside the entity's detail pane. */
 .kg-main { display: flex; gap: 14px; align-items: flex-start; min-height: 0; }
 .kg-main > .task-graph-canvas { flex: 1; min-width: 0; }
+/* Here the arrows run under the entity boxes: relations cross and come
+   back, and an arrow over a box buries its text. The task graph and the
+   family boards keep their arrows over the boxes — there an arrowhead is
+   drawn to the border and meant to be seen. */
+.kg-view .task-graph-board svg { z-index: 1; }
+.kg-view .graph-node { z-index: 2; }
 .kg-detail {
   flex: none; width: 280px; box-sizing: border-box;
   border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2);

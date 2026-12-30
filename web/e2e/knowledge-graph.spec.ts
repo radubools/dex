@@ -65,6 +65,13 @@ test('the graph draws its entities and relations', async ({ page }) => {
   await expect(page.locator('.graph-node', { hasText: 'Augustus' })).toBeVisible()
   await expect(page.locator('.task-graph-label', { hasText: 'ruled' })).toBeVisible()
   await expect(counts(page)).toHaveText('4 of 4 entities, 3 of 3 relations. Click an entity to read it beside the graph.')
+  // The arrows run under the boxes, never over them: a relation crossing
+  // the graph must not bury an entity's text.
+  const under = await page.locator('.kg-view .task-graph-board svg').evaluate(
+    (el) => Number(getComputedStyle(el).zIndex))
+  const over = await page.locator('.kg-view .graph-node').first().evaluate(
+    (el) => Number(getComputedStyle(el).zIndex))
+  expect(under).toBeLessThan(over)
 })
 
 test('clicking an entity reads it beside the graph', async ({ page }) => {
