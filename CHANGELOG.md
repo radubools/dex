@@ -4,6 +4,11 @@ Changes to dex itself, newest first: one line per feature or change, then the
 files it touched. No line numbers or code. This is the list for porting the same
 changes to destiny, the other dex instance.
 
+## 2026-12-30
+
+- **The knowledge graph filters by entity type, and types carry an emoji and are one spelling.** The ontology skill keeps a library of types now (`kg.entity_types`): every type carries an emoji committed once, and an entity's `type` is stored as `emoji name`. Every write goes through the library — a type it knows is stored in its form whatever casing or emoji the write brought (`FIGURE`, `figure`, `👤 figure` are one type); a type it has never seen is registered by the write that first uses it — the emoji the write brings, the map's for the common constructs, or one the name always draws — and committed, so it never forks. `types` lists the library with counts and what is stray; `ids --type` normalises without registering (a read must not write). The Knowledge graph view — local and dex-remote, the one component — gains the type filter beside period, epoch and author: the entities of the chosen types and the relations between them. `scripts/backfill_kg_entity_types.py` gave the types that existed their emoji — 13 types, 168 rows across civilizations and Earth-1999, all from the curated map — and is rerunnable, `--dry-run`, `--undo`; run it once on destiny. The remote mirrors followed on their own (the bridge mirrors a graph when its digest changes). The skill published as `e16f38`; Civilizations and Earth-1999 moved onto it. Eight tests: the library table, registration, reuse, committed emoji, the palette fallback, the modify and read paths, the listing.
+  Files: `skills/ontology/e16f38/`, `scripts/backfill_kg_entity_types.py`, `web/src/components/KnowledgeGraph.tsx`, `tests/test_ontology_kg.py`
+
 ## 2026-12-29
 
 - **The live mirror beats on its own fifteen seconds, beside the bridge loop.** The loop's other work — the pulls, the sweeps, the views and the costs recomputations — can take longer than a tick (measured: a 36–38 s cycle while the backfill ran), and the live mirror sat at the end of it, so a running task's turns waited up to that for the page. It is a loop of its own now (`_live_loop`), mirroring the running tasks' rows every `TICK_S` whatever the bridge loop costs, and `stop()` takes it down with the rest.

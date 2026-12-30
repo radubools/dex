@@ -4,10 +4,10 @@ import { GroupBoard, createdOf, groups, layout, triggerOf, useRoom, useZoom, Zoo
 
 /**
  * A project's knowledge graph: the ontology skill's entities as boxes and
- * their relations as arrows, drawn on the task graph's own board. Two
+ * their relations as arrows, drawn on the task graph's own board. Three
  * controls narrow it: a time period — only the nodes and edges added in it —
- * and a multi-select of the usernames that added edges. Click a box to read
- * it beside the graph.
+ * a multi-select of the entity types, and a multi-select of the usernames
+ * that added edges. Click a box to read it beside the graph.
  *
  * Pure: the caller hands it the graph — the app fetches `/api/kg`, the
  * dex-remote page reads the copy the bridge mirrors — so both draw the same
@@ -59,14 +59,15 @@ const edgeText = (e: KgGraph['edges'][number], byId: Map<string, TaskGraphNode>)
 
 /**
  * What the controls leave: nodes and edges added in the window (both by
- * their own `createdAt`), the ones in the chosen epochs, the edges the
- * chosen usernames added, and — with a search — the nodes and edges whose
- * words match, keeping the endpoints of a matching edge so the edge is
- * never left hanging. Entities are not filtered by author: the control is
- * about who drew the arrows.
+ * their own `createdAt`), the ones in the chosen epochs, the entities of the
+ * chosen types with the relations between them, the edges the chosen
+ * usernames added, and — with a search — the nodes and edges whose words
+ * match, keeping the endpoints of a matching edge so the edge is never left
+ * hanging. Entities are not filtered by author: the control is about who
+ * drew the arrows.
  */
 function narrowed(g: KgGraph, period: PeriodId, back: number, authors: string[],
-                  query: string, epochs: string[]): KgGraph {
+                  query: string, epochs: string[], types: string[]): KgGraph {
   const { since, until } = windowOf(period, back)
   let nodes = g.nodes
   let edges = g.edges
@@ -77,6 +78,14 @@ function narrowed(g: KgGraph, period: PeriodId, back: number, authors: string[],
   if (epochs.length > 0) {
     nodes = nodes.filter((n) => n.epoch != null && epochs.includes(n.epoch))
     edges = edges.filter((e) => e.epoch != null && epochs.includes(e.epoch))
+  }
+  if (types.length > 0) {
+    // The entities of the chosen types — and the relations between them: an
+    // edge to an entity the filter drops is not one the view shows.
+    const kept = nodes.filter((n) => n.entityType != null && types.includes(n.entityType))
+    const keptIds = new Set(kept.map((n) => n.id))
+    nodes = kept
+    edges = edges.filter((e) => keptIds.has(e.from) && keptIds.has(e.to))
   }
   if (authors.length > 0) edges = edges.filter((e) => e.createdBy != null && authors.includes(e.createdBy))
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -260,6 +269,60 @@ function EpochFilter({ graph, chosen, onChange }: {
   )
 }
 
+/** The entity types the graph uses, and how many entities each — the type
+ *  filter's options. */
+function typeCounts(g: KgGraph): [string, number][] {
+  const counts = new Map<string, number>()
+  for (const n of g.nodes) if (n.entityType) counts.set(n.entityType, (counts.get(n.entityType) ?? 0) + 1)
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+}
+
+/** Which entity types the graph shows, any number of them; none chosen is all. */
+function TypeFilter({ graph, chosen, onChange }: {
+  graph: KgGraph
+  chosen: string[]
+  onChange: (next: string[]) => void
+}) {
+  const box = useRef<HTMLDetailsElement>(null)
+
+  useEffect(() => {
+    const away = (e: PointerEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) box.current.open = false
+    }
+    document.addEventListener('pointerdown', away)
+    return () => document.removeEventListener('pointerdown', away)
+  }, [])
+
+  const counts = new Map(typeCounts(graph))
+  const all = [...new Set([...counts.keys(), ...chosen])].sort()
+  const label = chosen.length === 0 ? 'All types'
+    : chosen.length === 1 ? chosen[0]
+    : `${chosen.length} types`
+
+  return (
+    <details className="cost-filter" ref={box}>
+      <summary aria-label="Filter by entity type">{label}</summary>
+      <div className="cost-filter-menu">
+        {chosen.length > 0 && (
+          <button className="ghost-btn" onClick={() => onChange([])}>All types</button>
+        )}
+        {all.map((type) => (
+          <label key={type}>
+            <input
+              type="checkbox"
+              checked={chosen.includes(type)}
+              onChange={(e) => onChange(e.target.checked ? [...chosen, type] : chosen.filter((x) => x !== type))}
+            />
+            {type}
+            <span className="tag-count">{counts.get(type) ?? 0}</span>
+          </label>
+        ))}
+        {all.length === 0 && <p className="muted small">No types yet.</p>}
+      </div>
+    </details>
+  )
+}
+
 /** What one entity is, beside the graph: its fields, and its relations one by one. */
 export function NodeDetail({ node, graph, onClose }: {
   node: TaskGraphNode
@@ -323,6 +386,7 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000, selected, on
   const [back, setBack] = useState(0)
   const [authors, setAuthors] = useState<string[]>([])
   const [epochs, setEpochs] = useState<string[]>([])
+  const [types, setTypes] = useState<string[]>([])
   const [query, setQuery] = useState('')
   const [innerSelected, setInnerSelected] = useState<string | null>(null)
   const controlled = selected !== undefined
@@ -353,8 +417,8 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000, selected, on
   }, [project, refreshMs])
 
   const shown = useMemo(
-    () => (graph ? oneArrowPerPair(narrowed(graph, period, back, authors, query, epochs)) : null),
-    [graph, period, back, authors, query, epochs],
+    () => (graph ? oneArrowPerPair(narrowed(graph, period, back, authors, query, epochs, types)) : null),
+    [graph, period, back, authors, query, epochs, types],
   )
   const boards = useMemo(
     () => (shown ? groups(shown).map((group) => layout(shown, group)) : []),
@@ -385,6 +449,9 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000, selected, on
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery('') } }}
           />
+          {graph && typeCounts(graph).length > 0 && (
+            <TypeFilter graph={graph} chosen={types} onChange={setTypes} />
+          )}
           {graph && epochCounts(graph).length > 0 && (
             <EpochFilter graph={graph} chosen={epochs} onChange={setEpochs} />
           )}
@@ -403,7 +470,7 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000, selected, on
           <p className="muted">{graph.message || 'The knowledge graph is empty — it fills as tasks write to it.'}</p>
         )}
         {graph && (graph.nodes.length > 0 || graph.edges.length > 0) && shown && !shown.nodes.length && (
-          <p className="muted">Nothing was added in this period by these authors.</p>
+          <p className="muted">Nothing matches these filters.</p>
         )}
         {!graph && !error && <p className="muted">Loading…</p>}
         <div className="kg-main">
@@ -426,9 +493,9 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000, selected, on
             The project's knowledge graph: its constructs as boxes, their
             relations as arrows. The period control shows only what was added
             in the window it names — ‹ and › step it back or forward — and the
-            author filter keeps only the edges the chosen usernames added.
-            Every row says who added it: dex for its own runs, a person's name
-            otherwise.
+            type and author filters keep only the entities of the chosen types
+            and the edges the chosen usernames added. Every row says who added
+            it: dex for its own runs, a person's name otherwise.
           </p>
         )}
       </div>

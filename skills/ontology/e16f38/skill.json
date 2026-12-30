@@ -1,0 +1,8 @@
+{
+  "name": "ontology",
+  "description": "Extract the entities and relations a project's guide defines its constructs as \u2014 from what a task finds or is asked \u2014 and keep them in the project's persistent knowledge graph. Entities and relations carry an epoch label \u2014 the project's named time periods \u2014 for the graph to be organized and filtered by them. Every add, modify and remove is attributed: dex for its own runs, the maker's username or email otherwise.",
+  "version": "e16f38",
+  "updated": 1798653137.618318,
+  "requires": [],
+  "thread": "Ontology"
+}

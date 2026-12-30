@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -156,7 +157,7 @@ def test_entity_add_is_attributed(generic_kg_path, monkeypatch):
     captured = _capture(kg, monkeypatch)
     kg.cmd_entity(_ns(type="client", name="Firma X", desc="client vechi",
                       epoch="Ancient", id="", remove=""))
-    (sql,) = captured
+    (sql,) = [s for s in captured if "INSERT INTO kg.entities" in s]
     assert "INSERT INTO kg.entities" in sql
     assert "created_by" in sql and "'ada'" in sql
     assert "epoch" in sql and "'Ancient'" in sql
@@ -238,8 +239,8 @@ def test_a_hidden_row_can_come_back(generic_kg_path, monkeypatch):
     kg.cmd_relation(_ns(src="1", dst="2", relation="depends on", confidence=0.8,
                         note="", epoch="", id="", remove=""))
     for sql in captured:
-        if "kg.meta" in sql:
-            continue   # the default-epoch read, not a write
+        if "kg.meta" in sql or "kg.entity_types" in sql:
+            continue   # the default-epoch read and the type library, not graph writes
         assert "removed_by = NULL" in sql and "removed_at = NULL" in sql
 
 
@@ -310,3 +311,113 @@ def test_a_graph_without_the_meta_table_adds_without_a_default(generic_kg_path, 
     insert = captured[-1]
     assert "INSERT INTO kg.entities" in insert
     assert "COALESCE(NULL, kg.entities.epoch, NULL)" in insert
+
+
+# ----------------------------------------------------------- the type library
+
+
+def _library_psql(kg, monkeypatch, registered: dict[str, str]):
+    """psql that answers the library lookups from `registered` — normalised
+    name to the display form the library holds — and captures everything."""
+    captured: list[str] = []
+
+    def fake_psql(sql: str) -> str:
+        captured.append(sql)
+        if sql.strip().upper().startswith("SELECT") and "kg.entity_types" in sql:
+            hit = re.search(r"normal_name = '([^']*)'", sql)
+            return registered.get(hit.group(1), "") if hit else ""
+        return "1"
+
+    monkeypatch.setattr(kg, "psql", fake_psql)
+    return captured
+
+
+def test_init_creates_the_type_library(generic_kg_path, monkeypatch):
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="dex")
+    captured = _capture(kg, monkeypatch)
+    kg.cmd_init(_ns())
+    (sql,) = captured
+    assert "CREATE TABLE IF NOT EXISTS kg.entity_types" in sql
+    head = sql.split("kg.entity_types", 1)[1].split(");", 1)[0]
+    for column in ("normal_name", "name", "emoji", "created_by"):
+        assert column in head
+
+
+def test_a_new_type_is_registered_with_the_map_s_emoji(generic_kg_path, monkeypatch):
+    """The graph has never seen `figure`: the write registers it — the map's
+    emoji, signed — and the entity lands under the library's form."""
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
+    captured = _library_psql(kg, monkeypatch, {})
+    kg.cmd_entity(_ns(type="figure", name="Constantine", desc="", epoch="", id="", remove=""))
+    (register,) = [s for s in captured if "INSERT INTO kg.entity_types" in s]
+    assert "'figure'" in register and "'👤'" in register and "'ada'" in register
+    (insert,) = [s for s in captured if "INSERT INTO kg.entities" in s]
+    assert "'👤 figure'" in insert
+
+
+def test_a_known_type_is_reused_whatever_the_write_brought(generic_kg_path, monkeypatch):
+    """`FIGURE` and `👤 figure` are the type the library holds: the entities
+    land under its form, and the library is not touched again."""
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
+    captured = _library_psql(kg, monkeypatch, {"figure": "👤 figure"})
+    kg.cmd_entity(_ns(type="FIGURE", name="Theodora", desc="", epoch="", id="", remove=""))
+    kg.cmd_entity(_ns(type="👤 figure", name="Basil I", desc="", epoch="", id="", remove=""))
+    assert not any("INSERT INTO kg.entity_types" in s for s in captured)
+    inserts = [s for s in captured if "INSERT INTO kg.entities" in s]
+    assert len(inserts) == 2 and all("'👤 figure'" in s for s in inserts)
+
+
+def test_a_new_type_brings_its_own_emoji(generic_kg_path, monkeypatch):
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
+    captured = _library_psql(kg, monkeypatch, {})
+    kg.cmd_entity(_ns(type="🏰 fortress", name="Deva", desc="", epoch="", id="", remove=""))
+    (register,) = [s for s in captured if "INSERT INTO kg.entity_types" in s]
+    assert "'fortress'" in register and "'🏰'" in register
+    (insert,) = [s for s in captured if "INSERT INTO kg.entities" in s]
+    assert "'🏰 fortress'" in insert
+
+
+def test_an_unregistered_type_without_an_emoji_draws_one_it_keeps(generic_kg_path, monkeypatch):
+    """No emoji brought, no map entry: the palette's, the same one every time
+    for the name — and committed, so the next write reuses it."""
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
+    captured = _library_psql(kg, monkeypatch, {})
+    kg.cmd_entity(_ns(type="castle", name="The Keep", desc="", epoch="", id="", remove=""))
+    (register,) = [s for s in captured if "INSERT INTO kg.entity_types" in s]
+    emoji = kg.pick_emoji("castle")
+    assert emoji in kg.PALETTE and emoji not in kg.EMOJI.values()
+    assert f"'{emoji}'" in register
+    assert kg.pick_emoji("castle") == emoji
+    # The library knows it now: the next write reuses the committed form.
+    captured2 = _library_psql(kg, monkeypatch, {"castle": f"{emoji} castle"})
+    kg.cmd_entity(_ns(type="CASTLE", name="The Keep", desc="", epoch="", id="", remove=""))
+    assert not any("INSERT INTO kg.entity_types" in s for s in captured2)
+    assert f"'{emoji} castle'" in captured2[-1]
+
+
+def test_modifying_the_type_goes_through_the_library(generic_kg_path, monkeypatch):
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
+    captured = _library_psql(kg, monkeypatch, {"figure": "👤 figure"})
+    kg.cmd_entity(_ns(type="figure", name="", desc="", epoch="", id="12", remove=""))
+    (update,) = [s for s in captured if s.startswith("UPDATE kg.entities")]
+    assert "'👤 figure'" in update
+
+
+def test_the_type_filter_normalises_without_registering(generic_kg_path, monkeypatch):
+    """`ids --type` goes through the library like every type does — but a
+    read must not write: the filter uses the library's form, and an unknown
+    type does not register itself."""
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
+    captured = _library_psql(kg, monkeypatch, {"figure": "👤 figure"})
+    kg.cmd_ids(_ns(name="Constantine", type="FIGURE", exact=False))
+    assert any("e.type = '👤 figure'" in s for s in captured)
+    assert not any("INSERT INTO kg.entity_types" in s for s in captured)
+
+
+def test_types_lists_the_library_and_what_is_stray(generic_kg_path, monkeypatch):
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
+    captured = _capture(kg, monkeypatch)
+    kg.cmd_types(_ns())
+    assert len(captured) == 2
+    assert "kg.entity_types" in captured[0] and "count(e.id)" in captured[0]
+    assert "not in the library" in captured[1]
