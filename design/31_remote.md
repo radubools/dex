@@ -80,12 +80,15 @@ tests point that at nothing (`tests/conftest.py`).
 ## Every task, and the project's other views
 
 The sweep makes the first pass a backfill: rows carry the task's own
-`created_at`, so the mirror pass works newest-first, drains each task's events
+`created_at`, so the backfill works newest-first, drains each task's events
 `EVENTS_PER_TICK` at a time, and uploads each package's files once (`scan_files`
 caps a file at 200 MB and a package at 1,000 files). On an established project
-it runs for hours in the background while requests keep being pulled every
-tick; a task's state, title and file list arrive on its first pass, its older
-steps fill in over the passes after.
+it runs for hours — but it never gets ahead of the page: `mirror_all` takes the
+request and chat rows first, every cycle, then a batch of the backfilled rows
+(`BACKFILL_BATCH`), re-reading the queue between batches, so a request submitted
+mid-backfill is mirrored within a batch, not when the pass ends; a row that
+fails is left for the next pass. A task's state, title and file list arrive on
+its first pass, its older steps fill in over the passes after.
 
 `mirror_views` mirrors, per served project, each digest-gated in a
 `remote_views:<slug>:<view>` setting:
