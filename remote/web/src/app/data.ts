@@ -279,7 +279,7 @@ async function publish(slug: string, body: Record<string, unknown>): Promise<voi
       throw new Error(NO_PUBSUB)
     }
     throw new Error(
-      'You may not send to this queue yet: a dex grants that within a couple of minutes of your being authorised. ' +
+      'You may not send to this queue yet: dex grants that within a couple of minutes of your being authorised. ' +
       `(Google said: ${detail.replace(/\s+/g, ' ').slice(0, 200)})`,
     )
   }

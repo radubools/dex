@@ -216,7 +216,7 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
             <h2>No projects yet</h2>
             <p className="muted">
               You are authorised as <b>{user.email}</b>, but no project has been given to this account yet,
-              or none is served by a dex at the moment. Ask the operator.
+              or none is served by dex at the moment. Ask the operator.
             </p>
           </div>
         </div>
@@ -336,7 +336,7 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
           <section className="list">
             <div className="served small">
               <span className={`dot ${machines ? 'on' : ''}`} />
-              {machines ? <>Served by {machines}</> : <>No dex is polling this project right now; requests wait in the queue for up to 7 days.</>}
+              {machines ? <>Served by {machines}</> : <>dex isn't polling this project right now; requests wait in the queue for up to 7 days.</>}
             </div>
             {project.description && <p className="muted small">{project.description}</p>}
             <Composer key={project.slug} project={project} user={user} onSent={(id, title) => { setSent((s) => [{ id, title, at: Date.now() }, ...s]); void refresh() }} />
@@ -345,7 +345,7 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
               {sent.map((s) => (
                 <li key={s.id} className="task pending">
                   <div className="task-title">{s.title || 'Untitled'}</div>
-                  <div className="task-meta small muted"><span className="chip">sent</span> waiting for a dex to pick it up · {ago(s.at)}</div>
+                  <div className="task-meta small muted"><span className="chip">sent</span> waiting for dex to pick it up · {ago(s.at)}</div>
                 </li>
               ))}
               {rejected.map((r) => (
@@ -479,7 +479,7 @@ function TaskPane({ project, id, subtaskId, listed, pollSeconds, onSubtask, onCl
       <div className="taskpane-empty">
         <p className="muted small">
           {fetched === null
-            ? 'That task has not been mirrored yet; it appears here once a dex has.'
+            ? 'That task has not been mirrored yet; it appears here once dex has.'
             : 'Loading…'}
         </p>
       </div>
@@ -655,7 +655,7 @@ const loadOntology = async (slug: string): Promise<KgGraph> => {
   const got = await ontologyOf(slug)
   return got ?? {
     project: slug, nodes: [], edges: [],
-    message: 'No knowledge graph mirrored yet — it appears once a dex has written to the project’s graph.',
+    message: 'No knowledge graph mirrored yet — it appears once dex has written to the project’s graph.',
   }
 }
 
@@ -893,7 +893,7 @@ function FollowUp({ task }: { task: Target }) {
   const running = ACTIVE.has(task.state)
   return (
     <footer className="follow-up">
-      {sent && <p className="muted small">Sent. It shows in Activity once a dex takes it (within about 15 s).</p>}
+      {sent && <p className="muted small">Sent. It shows in Activity once dex takes it (within about 15 s).</p>}
       <MessageBox
         chat
         slug={task.project}
