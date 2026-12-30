@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-30
 
+- **The right pane is gone when there is nothing to read in it.** The detail pane was always there — on a wide screen an empty column with a hint, on a phone a hidden overlay — so with nothing selected it took its width and gave nothing back. It is rendered only with a selection now: a task, a library item, a graph entity, the ideas log. Select one and it appears at the width it was left at, the drag handle with it; close it (or pick nothing) and the view takes the width back. The pane's own "loading / not mirrored yet" message is untouched — that is a selection waiting on dex.
+  Files: `remote/web/src/app/App.tsx`
+
 - **The remote page's project switcher wears the local app's picker.** The header carried a native `<select>` with its "Project" label outside it; it is the local `ProjectPicker`'s shape now — the `Project:` label inside the trigger, the current project's name, a ▾ — opening a dropdown of the projects this person is authorised for, the current one marked, each with its description. No run dots and no new-project field: the page knows neither what runs nor may create. The phone rule keeps the label at any width — the name gives way first. And the dev fixture, broken since the Chat list's pagination landed, pages again: its Firebase stand-in carries the field getter and the `startAfter` cursor the paged reads use.
   Files: `remote/web/src/app/App.tsx`, `remote/web/src/app/styles.css`, `remote/web/dev/fixture.tsx`
 

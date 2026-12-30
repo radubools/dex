@@ -572,32 +572,30 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
           </div>
         )}
       </main>
-      {wide && <div className="split-handle end" {...taskPane.handle} />}
-      <aside className={`taskpane ${item ? 'open' : ''}`} style={wide ? { width: taskPane.size } : undefined} aria-label="Detail">
-        {item?.kind === 'task' ? (
-          <TaskPane project={project.slug} id={item.id} subtaskId={item.subtaskId}
-            listed={allTasks.find((t) => t.id === taskRootOf(item.id))} pollSeconds={pollSeconds}
-            onSubtask={(chain) => onNavigate({ ...place, item: { ...item, subtaskId: chain } })}
-            onClose={() => onNavigate({ ...place, item: null })} />
-        ) : item?.kind === 'package' ? (
-          <PkgDetail project={project.slug} slug={item.slug} idea={item.idea}
-            onClose={() => onNavigate({ ...place, item: null })}
-            onOpenTask={(id) => onNavigate({ ...place, item: { kind: 'task', id: taskRootOf(id), subtaskId: null } })}
-            pollSeconds={pollSeconds} />
-        ) : item?.kind === 'node' ? (
-          <KgDetail project={project.slug} nodeId={item.id}
-            onClose={() => onNavigate({ ...place, item: null })} pollSeconds={pollSeconds} />
-        ) : item?.kind === 'log' ? (
-          <LogDetail project={project.slug} onClose={() => onNavigate({ ...place, item: null })} pollSeconds={pollSeconds} />
-        ) : (
-          <div className="taskpane-empty">
-            <p className="muted small">
-              Pick a task, an entity, a library item — anything in the views — to read it here:
-              a task's steps, files and questions; an entity's relations; a package's documents.
-            </p>
-          </div>
-        )}
-      </aside>
+      {wide && item && <div className="split-handle end" {...taskPane.handle} />}
+      {/* The pane exists to hold what is selected: with nothing selected it is
+          not rendered at all, and the view takes the width back — an empty
+          pane beside a full view is a border and a guess. */}
+      {item && (
+        <aside className="taskpane open" style={wide ? { width: taskPane.size } : undefined} aria-label="Detail">
+          {item.kind === 'task' ? (
+            <TaskPane project={project.slug} id={item.id} subtaskId={item.subtaskId}
+              listed={allTasks.find((t) => t.id === taskRootOf(item.id))} pollSeconds={pollSeconds}
+              onSubtask={(chain) => onNavigate({ ...place, item: { ...item, subtaskId: chain } })}
+              onClose={() => onNavigate({ ...place, item: null })} />
+          ) : item.kind === 'package' ? (
+            <PkgDetail project={project.slug} slug={item.slug} idea={item.idea}
+              onClose={() => onNavigate({ ...place, item: null })}
+              onOpenTask={(id) => onNavigate({ ...place, item: { kind: 'task', id: taskRootOf(id), subtaskId: null } })}
+              pollSeconds={pollSeconds} />
+          ) : item.kind === 'node' ? (
+            <KgDetail project={project.slug} nodeId={item.id}
+              onClose={() => onNavigate({ ...place, item: null })} pollSeconds={pollSeconds} />
+          ) : (
+            <LogDetail project={project.slug} onClose={() => onNavigate({ ...place, item: null })} pollSeconds={pollSeconds} />
+          )}
+        </aside>
+      )}
     </div>
   )
 }
