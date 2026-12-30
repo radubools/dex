@@ -127,8 +127,11 @@ function pathOf(place: Place): string {
   const i = place.item
   if (!i) return base
   if (i.kind === 'task') return `${base}/task/${encodeURIComponent(i.id)}${i.subtaskId ? `?sub=${encodeURIComponent(i.subtaskId)}` : ''}`
-  if (i.kind === 'package') return `${base}/${i.idea ? 'ideas' : 'library'}/${encodeURIComponent(i.slug)}`
-  if (i.kind === 'node') return `${base}/kg/${encodeURIComponent(i.id)}`
+  // The item's own segment is the view's: a library package is `/<p>/library/<slug>`,
+  // an idea `/<p>/ideas/<slug>`, a graph entity `/<p>/kg/<id>` -- the view already
+  // names them, and the parser reads the slug right after it.
+  if (i.kind === 'package') return `${base}/${encodeURIComponent(i.slug)}`
+  if (i.kind === 'node') return `${base}/${encodeURIComponent(i.id)}`
   return `${base}/log`
 }
 
