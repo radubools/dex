@@ -23,22 +23,23 @@ from tests.conftest import kg_server
 
 async def _seed(conn) -> None:
     """Two entities (one hidden), an alias, and three relations: one plain,
-    one hidden, one pointing at the hidden entity."""
+    one hidden, one pointing at the hidden entity. Rome and its relation
+    carry an epoch; Augustus carries none."""
     await conn.execute(
-        """INSERT INTO kg.entities (id, type, name, normal_name, description, created_by)
-           VALUES (1, 'civilization', 'Rome', 'rome', 'the city of seven hills', 'dex'),
-                  (2, 'figure', 'Augustus', 'augustus', '', 'stefana'),
-                  (3, 'place', 'Carthage', 'carthage', '', 'dex')""")
+        """INSERT INTO kg.entities (id, type, name, normal_name, description, epoch, created_by)
+           VALUES (1, 'civilization', 'Rome', 'rome', 'the city of seven hills', 'Ancient', 'dex'),
+                  (2, 'figure', 'Augustus', 'augustus', '', NULL, 'stefana'),
+                  (3, 'place', 'Carthage', 'carthage', '', 'Ancient', 'dex')""")
     await conn.execute(
         "UPDATE kg.entities SET removed_by = 'dex', removed_at = now() WHERE id = 3")
     await conn.execute(
         """INSERT INTO kg.aliases (entity_id, alias, normal_alias, created_by)
            VALUES (1, 'ROMA', 'roma', 'dex'), (1, 'the eternal city', 'the eternal city', 'dex')""")
     await conn.execute(
-        """INSERT INTO kg.relations (id, src, dst, relation, confidence, note, created_by)
-           VALUES (1, 1, 2, 'ruled', 0.9, 'the first emperor', 'dex'),
-                  (2, 1, 2, 'founded', 0.7, '', 'stefana'),
-                  (3, 1, 3, 'fought', 0.8, '', 'dex')""")
+        """INSERT INTO kg.relations (id, src, dst, relation, confidence, note, epoch, created_by)
+           VALUES (1, 1, 2, 'ruled', 0.9, 'the first emperor', 'Ancient', 'dex'),
+                  (2, 1, 2, 'founded', 0.7, '', 'Ancient', 'stefana'),
+                  (3, 1, 3, 'fought', 0.8, '', 'Ancient', 'dex')""")
     await conn.execute(
         "UPDATE kg.relations SET removed_by = 'dex', removed_at = now() WHERE id = 2")
 
@@ -80,7 +81,9 @@ async def test_the_graph_reads_through_the_dsn(kg_dsn, graph_db):
     assert rome["entityType"] == "civilization"
     assert rome["aliases"] == ["ROMA", "the eternal city"]
     assert rome["description"] == "the city of seven hills"
+    assert rome["epoch"] == "Ancient"
     assert nodes[1]["description"] is None
+    assert nodes[1]["epoch"] is None
     assert isinstance(rome["createdAt"], float) and rome["createdAt"] > 0
     assert rome["createdBy"] == "dex"
     # The hidden relation is not here; the plain ones are, with their labels.
@@ -88,6 +91,7 @@ async def test_the_graph_reads_through_the_dsn(kg_dsn, graph_db):
     assert edges[0]["kind"] == "relation" and edges[0]["id"] == "1"
     assert edges[0]["confidence"] == pytest.approx(0.9)
     assert edges[0]["note"] == "the first emperor"
+    assert edges[0]["epoch"] == "Ancient"
     assert edges[0]["createdBy"] == "dex"
 
 

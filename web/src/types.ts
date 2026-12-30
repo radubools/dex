@@ -659,6 +659,7 @@ export type TaskGraphNode = {
   entityType?: string | null
   aliases?: string[]
   description?: string | null
+  epoch?: string | null
   updatedAt?: number | null
   updatedBy?: string | null
 }
@@ -672,7 +673,7 @@ export type TaskGraphNode = {
 export type TaskGraph = {
   project: string
   nodes: TaskGraphNode[]
-  edges: { from: string; to: string; kind: 'started' | 'continued' | 'waited' | 'planned' | 'attempt' | 'lineage' | 'relation'; note?: string; origin?: string; id?: string; relation?: string; confidence?: number; createdAt?: number | null; createdBy?: string | null }[]
+  edges: { from: string; to: string; kind: 'started' | 'continued' | 'waited' | 'planned' | 'attempt' | 'lineage' | 'relation'; note?: string; origin?: string; id?: string; relation?: string; confidence?: number; epoch?: string | null; createdAt?: number | null; createdBy?: string | null }[]
 }
 
 /**

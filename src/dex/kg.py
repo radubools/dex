@@ -60,7 +60,7 @@ async def graph(dsn: str, *, timeout: float = READ_TIMEOUT_S) -> dict[str, Any] 
     try:
         try:
             entities = await conn.fetch(
-                """SELECT id, type, name, description, created_by,
+                """SELECT id, type, name, description, epoch, created_by,
                           extract(epoch FROM created_at)::float8 AS created_at,
                           updated_by, extract(epoch FROM updated_at)::float8 AS updated_at
                      FROM kg.entities WHERE removed_at IS NULL ORDER BY id"""
@@ -69,7 +69,7 @@ async def graph(dsn: str, *, timeout: float = READ_TIMEOUT_S) -> dict[str, Any] 
                 "SELECT entity_id, alias FROM kg.aliases WHERE removed_at IS NULL ORDER BY id"
             )
             relations = await conn.fetch(
-                """SELECT r.id, r.src, r.dst, r.relation, r.confidence, r.note,
+                """SELECT r.id, r.src, r.dst, r.relation, r.confidence, r.note, r.epoch,
                           r.created_by, extract(epoch FROM r.created_at)::float8 AS created_at
                      FROM kg.relations r
                      JOIN kg.entities s ON s.id = r.src AND s.removed_at IS NULL
@@ -91,6 +91,7 @@ async def graph(dsn: str, *, timeout: float = READ_TIMEOUT_S) -> dict[str, Any] 
             "entityType": row["type"],
             "aliases": aka.get(row["id"], []),
             "description": row["description"] or None,
+            "epoch": row["epoch"],
             "createdAt": row["created_at"],
             "createdBy": row["created_by"],
             "updatedAt": row["updated_at"],
@@ -110,6 +111,7 @@ async def graph(dsn: str, *, timeout: float = READ_TIMEOUT_S) -> dict[str, Any] 
             "relation": row["relation"],
             "confidence": row["confidence"],
             "note": row["note"] or None,
+            "epoch": row["epoch"],
             "createdAt": row["created_at"],
             "createdBy": row["created_by"],
         } for row in relations]

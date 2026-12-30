@@ -43,13 +43,30 @@ const windowOf = (period: PeriodId, back: number) => {
   return { since: until - span, until, label }
 }
 
+/** What a node says when searched: its name, construct, aliases, description. */
+const nodeText = (n: TaskGraphNode) =>
+  [n.title, n.entityType ?? '', ...(n.aliases ?? []), n.description ?? ''].join(' ').toLowerCase()
+
+/** What an edge says: its label and note, and the names and aliases of the
+ *  entities it joins — searching "Rome" finds the edges Rome stands in. */
+const edgeText = (e: KgGraph['edges'][number], byId: Map<string, TaskGraphNode>) => {
+  const s = byId.get(e.from)
+  const t = byId.get(e.to)
+  return [e.relation ?? '', e.note ?? '',
+    s?.title ?? '', ...(s?.aliases ?? []), t?.title ?? '', ...(t?.aliases ?? [])]
+    .join(' ').toLowerCase()
+}
+
 /**
  * What the controls leave: nodes and edges added in the window (both by
- * their own `createdAt`), and — when usernames are chosen — only the edges
- * those usernames added. Entities are not filtered by author: the control is
+ * their own `createdAt`), the ones in the chosen epochs, the edges the
+ * chosen usernames added, and — with a search — the nodes and edges whose
+ * words match, keeping the endpoints of a matching edge so the edge is
+ * never left hanging. Entities are not filtered by author: the control is
  * about who drew the arrows.
  */
-function narrowed(g: KgGraph, period: PeriodId, back: number, authors: string[]): KgGraph {
+function narrowed(g: KgGraph, period: PeriodId, back: number, authors: string[],
+                  query: string, epochs: string[]): KgGraph {
   const { since, until } = windowOf(period, back)
   let nodes = g.nodes
   let edges = g.edges
@@ -57,7 +74,28 @@ function narrowed(g: KgGraph, period: PeriodId, back: number, authors: string[])
     nodes = nodes.filter((n) => n.createdAt !== null && n.createdAt >= since && n.createdAt <= until)
     edges = edges.filter((e) => e.createdAt != null && e.createdAt >= since && e.createdAt <= until)
   }
+  if (epochs.length > 0) {
+    nodes = nodes.filter((n) => n.epoch != null && epochs.includes(n.epoch))
+    edges = edges.filter((e) => e.epoch != null && epochs.includes(e.epoch))
+  }
   if (authors.length > 0) edges = edges.filter((e) => e.createdBy != null && authors.includes(e.createdBy))
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (words.length > 0) {
+    const byId = new Map(nodes.map((n) => [n.id, n]))
+    const has = (text: string) => words.some((w) => text.includes(w))
+    const kept = nodes.filter((n) => has(nodeText(n)))
+    const keptIds = new Set(kept.map((n) => n.id))
+    const matching = edges.filter((e) => has(edgeText(e, byId)))
+    for (const e of matching) {
+      for (const id of [e.from, e.to]) {
+        if (keptIds.has(id)) continue
+        const n = byId.get(id)
+        if (n) { kept.push(n); keptIds.add(id) }
+      }
+    }
+    nodes = kept
+    edges = matching
+  }
   return { ...g, nodes, edges }
 }
 
@@ -167,6 +205,61 @@ function AuthorFilter({ graph, chosen, onChange }: {
   )
 }
 
+/** The epochs the graph names, and how many entities each — the epoch
+ *  filter's options. An epoch only an edge carries counts 0 entities. */
+function epochCounts(g: KgGraph): [string, number][] {
+  const counts = new Map<string, number>()
+  for (const n of g.nodes) if (n.epoch) counts.set(n.epoch, (counts.get(n.epoch) ?? 0) + 1)
+  for (const e of g.edges) if (e.epoch && !counts.has(e.epoch)) counts.set(e.epoch, 0)
+  return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+}
+
+/** Which epochs the graph shows, any number of them; none chosen is all. */
+function EpochFilter({ graph, chosen, onChange }: {
+  graph: KgGraph
+  chosen: string[]
+  onChange: (next: string[]) => void
+}) {
+  const box = useRef<HTMLDetailsElement>(null)
+
+  useEffect(() => {
+    const away = (e: PointerEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) box.current.open = false
+    }
+    document.addEventListener('pointerdown', away)
+    return () => document.removeEventListener('pointerdown', away)
+  }, [])
+
+  const counts = new Map(epochCounts(graph))
+  const all = [...new Set([...counts.keys(), ...chosen])].sort()
+  const label = chosen.length === 0 ? 'All epochs'
+    : chosen.length === 1 ? chosen[0]
+    : `${chosen.length} epochs`
+
+  return (
+    <details className="cost-filter" ref={box}>
+      <summary aria-label="Filter by epoch">{label}</summary>
+      <div className="cost-filter-menu">
+        {chosen.length > 0 && (
+          <button className="ghost-btn" onClick={() => onChange([])}>All epochs</button>
+        )}
+        {all.map((epoch) => (
+          <label key={epoch}>
+            <input
+              type="checkbox"
+              checked={chosen.includes(epoch)}
+              onChange={(e) => onChange(e.target.checked ? [...chosen, epoch] : chosen.filter((x) => x !== epoch))}
+            />
+            {epoch}
+            <span className="tag-count">{counts.get(epoch) ?? 0}</span>
+          </label>
+        ))}
+        {all.length === 0 && <p className="muted small">No epochs yet.</p>}
+      </div>
+    </details>
+  )
+}
+
 /** What one entity is, beside the graph: its fields, and its relations one by one. */
 function NodeDetail({ node, graph, onClose }: {
   node: TaskGraphNode
@@ -182,6 +275,9 @@ function NodeDetail({ node, graph, onClose }: {
         <button className="ghost-btn small" onClick={onClose} aria-label="Close" title="Close">✕</button>
       </div>
       <small className="kv"><span className="k">type</span><span className="v">{node.entityType ?? ''}</span></small>
+      {node.epoch && (
+        <small className="kv"><span className="k">epoch</span><span className="v">{node.epoch}</span></small>
+      )}
       {node.aliases && node.aliases.length > 0 && (
         <small className="kv"><span className="k">aka</span><span className="v">{node.aliases.join(', ')}</span></small>
       )}
@@ -221,6 +317,8 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000 }: {
   const [period, setPeriod] = useState<PeriodId>('all')
   const [back, setBack] = useState(0)
   const [authors, setAuthors] = useState<string[]>([])
+  const [epochs, setEpochs] = useState<string[]>([])
+  const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<string | null>(null)
   const [host, room] = useRoom()
   // The caller's loader changes identity on every render; read it at fetch
@@ -244,14 +342,16 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000 }: {
   }, [project, refreshMs])
 
   const shown = useMemo(
-    () => (graph ? oneArrowPerPair(narrowed(graph, period, back, authors)) : null),
-    [graph, period, back, authors],
+    () => (graph ? oneArrowPerPair(narrowed(graph, period, back, authors, query, epochs)) : null),
+    [graph, period, back, authors, query, epochs],
   )
   const boards = useMemo(
     () => (shown ? groups(shown).map((group) => layout(shown, group)) : []),
     [shown],
   )
-  const zoom = useZoom(boards, room)
+  // 100% to begin with: a fit can shrink a graph to unreadable, and the
+  // reader's own zoom and the fit button are there when they want them.
+  const zoom = useZoom(boards, room, 1)
 
   const selectedNode = graph?.nodes.find((n) => n.id === selected) ?? null
   const open = useCallback((node: TaskGraphNode) => {
@@ -265,6 +365,18 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000 }: {
         <div className="task-graph-filters">
           <PeriodControl period={period} back={back}
                          onPeriod={(p) => { setPeriod(p); setBack(0) }} onBack={setBack} />
+          <input
+            type="search"
+            className="file-filter-query"
+            placeholder="Search entities and relations"
+            aria-label="Search entities and relations"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery('') } }}
+          />
+          {graph && epochCounts(graph).length > 0 && (
+            <EpochFilter graph={graph} chosen={epochs} onChange={setEpochs} />
+          )}
           {graph && graph.edges.length > 0 && (
             <AuthorFilter graph={graph} chosen={authors} onChange={setAuthors} />
           )}

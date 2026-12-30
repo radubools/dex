@@ -171,13 +171,21 @@ def kg_server(dsn: str) -> str:
 
 def skill_schema() -> str:
     """The generic ontology skill's own `init` DDL — the newest `kg.py` on
-    disk that has one — so a test graph is built exactly as a task builds it."""
+    disk that has one, by its manifest's time (directory names hash-sort,
+    they do not order) — so a test graph is built exactly as a task builds
+    it."""
     import importlib.util
+    import json
     import sys
-    aware = [p for p in sorted((REPO / "skills" / "ontology").glob("*/utils/kg.py"))
-             if "def cmd_init" in p.read_text(encoding="utf-8")]
-    assert aware, "no generic ontology kg.py with an init on disk"
-    spec = importlib.util.spec_from_file_location("kg_skill_for_fixtures", aware[-1])
+    found: list[tuple[float, Path]] = []
+    for manifest in (REPO / "skills" / "ontology").glob("*/skill.json"):
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        kg_path = manifest.parent / "utils" / "kg.py"
+        if kg_path.is_file() and "def cmd_init" in kg_path.read_text(encoding="utf-8"):
+            found.append((float(data.get("updated") or 0.0), kg_path))
+    assert found, "no generic ontology kg.py with an init on disk"
+    path = max(found)[1]
+    spec = importlib.util.spec_from_file_location("kg_skill_for_fixtures", path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
     try:

@@ -143,15 +143,23 @@ def test_init_builds_the_schema_with_attribution_columns(generic_kg_path, monkey
         head = sql.split(table, 1)[1]
         for column in ("created_by", "updated_by", "removed_by"):
             assert column in head.split(");", 1)[0], f"{table} has no {column}"
+    # The epoch column: in the create for a graph built now, and added by
+    # ALTER for a graph that predates it.
+    assert "epoch TEXT" in sql.split("kg.entities", 1)[1].split(");", 1)[0]
+    assert "epoch TEXT" in sql.split("kg.relations", 1)[1].split(");", 1)[0]
+    assert "ALTER TABLE kg.entities ADD COLUMN IF NOT EXISTS epoch TEXT" in sql
+    assert "ALTER TABLE kg.relations ADD COLUMN IF NOT EXISTS epoch TEXT" in sql
 
 
 def test_entity_add_is_attributed(generic_kg_path, monkeypatch):
     kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
     captured = _capture(kg, monkeypatch)
-    kg.cmd_entity(_ns(type="client", name="Firma X", desc="client vechi", id="", remove=False))
+    kg.cmd_entity(_ns(type="client", name="Firma X", desc="client vechi",
+                      epoch="Ancient", id="", remove=""))
     (sql,) = captured
     assert "INSERT INTO kg.entities" in sql
     assert "created_by" in sql and "'ada'" in sql
+    assert "epoch" in sql and "'Ancient'" in sql
     # What is already there is updated, not twinned — and the update says who.
     assert "ON CONFLICT" in sql and "updated_by" in sql
 
@@ -159,11 +167,12 @@ def test_entity_add_is_attributed(generic_kg_path, monkeypatch):
 def test_entity_modify_and_remove_are_attributed(generic_kg_path, monkeypatch):
     kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="op@x.com")
     captured = _capture(kg, monkeypatch)
-    kg.cmd_entity(_ns(type="", name="", desc="richer", id="12", remove=""))
-    kg.cmd_entity(_ns(type="", name="", desc="", id="", remove="12"))
+    kg.cmd_entity(_ns(type="", name="", desc="richer", epoch="Medieval", id="12", remove=""))
+    kg.cmd_entity(_ns(type="", name="", desc="", epoch="", id="", remove="12"))
     modify, remove = captured
     assert modify.startswith("UPDATE kg.entities")
-    assert "description" in modify and "updated_by" in modify and "'op@x.com'" in modify
+    assert "description" in modify and "epoch" in modify
+    assert "updated_by" in modify and "'op@x.com'" in modify
     assert remove.startswith("UPDATE kg.entities")
     assert "removed_by" in remove and "removed_at" in remove and "'op@x.com'" in remove
 
@@ -183,18 +192,28 @@ def test_relation_add_modify_remove_are_attributed(generic_kg_path, monkeypatch)
     kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
     captured = _capture(kg, monkeypatch)
     kg.cmd_relation(_ns(src="1", dst="2", relation="depends on", confidence=0.8,
-                        note="din cerere", id="", remove=""))
+                        note="din cerere", epoch="Ancient", id="", remove=""))
     kg.cmd_relation(_ns(src="", dst="", relation="", confidence=None,
-                        note="mai clar", id="7", remove=""))
+                        note="mai clar", epoch="", id="7", remove=""))
     kg.cmd_relation(_ns(src="", dst="", relation="", confidence=None,
-                        note="", id="", remove="7"))
+                        note="", epoch="", id="", remove="7"))
     add, modify, remove = captured
     assert "INSERT INTO kg.relations" in add
     assert "created_by" in add and "'ada'" in add
+    assert "epoch" in add and "'Ancient'" in add
     assert modify.startswith("UPDATE kg.relations")
     assert "note" in modify and "updated_by" in modify and "'ada'" in modify
     assert remove.startswith("UPDATE kg.relations")
     assert "removed_by" in remove and "'ada'" in remove
+
+
+def test_reads_show_the_epoch(generic_kg_path, monkeypatch):
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="dex")
+    captured = _capture(kg, monkeypatch)
+    kg.cmd_ids(_ns(name="Firma", type="", exact=False))
+    kg.cmd_dump(_ns(limit=200))  # two queries: entities, relations
+    assert "epoch" in captured[0], "ids does not show the epoch"
+    assert "epoch" in captured[1] and "epoch" in captured[2], "dump does not show the epoch"
 
 
 def test_no_read_ever_shows_a_hidden_row(generic_kg_path, monkeypatch):
@@ -215,8 +234,8 @@ def test_a_hidden_row_can_come_back(generic_kg_path, monkeypatch):
     brings it back instead of making a twin."""
     kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
     captured = _capture(kg, monkeypatch)
-    kg.cmd_entity(_ns(type="client", name="Firma X", desc="", id="", remove=False))
+    kg.cmd_entity(_ns(type="client", name="Firma X", desc="", epoch="", id="", remove=""))
     kg.cmd_relation(_ns(src="1", dst="2", relation="depends on", confidence=0.8,
-                        note="", id="", remove=False))
+                        note="", epoch="", id="", remove=""))
     for sql in captured:
         assert "removed_by = NULL" in sql and "removed_at = NULL" in sql

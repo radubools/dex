@@ -12,21 +12,25 @@ import { expect, test, type Page } from '@playwright/test'
 const now = Math.floor(Date.now() / 1000)
 const old = now - 10 * 24 * 3600
 
-const entity = (id: string, title: string, type: string, createdAt = now) => ({
+const entity = (id: string, title: string, type: string, createdAt = now, epoch = 'Ancient') => ({
   kind: 'entity', id, chain: id, slug: '', package: '', title,
-  entityType: type, aliases: [], description: `about ${title}`, createdAt,
+  entityType: type, aliases: [], description: `about ${title}`, createdAt, epoch,
   createdBy: 'dex', updatedAt: null, updatedBy: null, attempt: 1, activity: null,
   threadId: null, threadTitle: null, costUsd: null, finishedAt: null,
 })
-const relation = (id: string, from: string, to: string, label: string, by: string, createdAt = now) =>
-  ({ from, to, kind: 'relation', id, relation: label, confidence: 0.9, note: null, createdAt, createdBy: by })
+const relation = (id: string, from: string, to: string, label: string, by: string,
+                  createdAt = now, epoch = 'Ancient') =>
+  ({ from, to, kind: 'relation', id, relation: label, confidence: 0.9, note: null,
+     createdAt, epoch, createdBy: by })
 
+// Crete and its arrow sit in the other epoch and outside the short windows,
+// so the period and epoch controls each have something to take away.
 const kg = {
   project: 'alpha',
   nodes: [entity('1', 'Rome', 'civilization'), entity('2', 'Augustus', 'figure'),
-    entity('3', 'Carthage', 'civilization'), entity('4', 'Crete', 'civilization', old)],
+    entity('3', 'Carthage', 'civilization'), entity('4', 'Crete', 'civilization', old, 'Medieval')],
   edges: [relation('1', '1', '2', 'ruled', 'dex'), relation('2', '1', '3', 'fought', 'stefana'),
-    relation('3', '3', '4', 'traded_with', 'patrick', old)],
+    relation('3', '3', '4', 'traded_with', 'patrick', old, 'Medieval')],
 }
 
 const thread = {
@@ -90,6 +94,42 @@ test('the graph draws its entities and relations', async ({ page }) => {
   await expect(page.locator('.error-note')).toHaveCount(0)
 })
 
+test('the graph opens at 100%, not shrunk to fit', async ({ page }) => {
+  await open(page)
+  await expect(page.locator('.zoom-pct')).toHaveText('100%')
+})
+
+test('search shows the nodes and edges whose words match', async ({ page }) => {
+  await open(page)
+  const search = page.locator('.kg-view input[type="search"]')
+  await search.fill('Augustus')
+  // Augustus matches by name; the edge to him matches through its endpoint,
+  // and the entities it joins stay so the edge is not left hanging.
+  await expect(page.locator('.graph-node', { hasText: 'Augustus' })).toBeVisible()
+  await expect(page.locator('.graph-node', { hasText: 'Rome' })).toBeVisible()
+  await expect(page.locator('.graph-node', { hasText: 'Carthage' })).toHaveCount(0)
+  await expect(page.locator('.task-graph-label', { hasText: 'ruled' })).toBeVisible()
+  await expect(page.locator('.task-graph-label', { hasText: 'fought' })).toHaveCount(0)
+  await expect(counts(page)).toContainText('2 of 4 entities, 1 of 3 relations')
+  // Any word: "rome augustus" also brings the Rome edges.
+  await search.fill('rome augustus')
+  await expect(page.locator('.graph-node', { hasText: 'Carthage' })).toBeVisible()
+  await expect(counts(page)).toContainText('3 of 4 entities, 2 of 3 relations')
+  // Clearing brings the whole graph back.
+  await search.fill('')
+  await expect(counts(page)).toContainText('4 of 4 entities, 3 of 3 relations')
+})
+
+test('the epoch filter shows one epoch', async ({ page }) => {
+  await open(page)
+  await page.locator('.cost-filter summary', { hasText: 'All epochs' }).click()
+  await page.locator('.cost-filter-menu label', { hasText: 'Ancient' }).click()
+  // Crete and its traded_with arrow are in the other epoch.
+  await expect(page.locator('.graph-node', { hasText: 'Crete' })).toHaveCount(0)
+  await expect(page.locator('.task-graph-label', { hasText: 'traded_with' })).toHaveCount(0)
+  await expect(counts(page)).toContainText('3 of 4 entities, 2 of 3 relations')
+})
+
 test('an empty graph explains itself', async ({ page }) => {
   kgFixture = { project: 'alpha', nodes: [], edges: [] }
   await open(page)
@@ -140,7 +180,7 @@ test('the period control shows only what was added in the window', async ({ page
 
 test('the author filter shows only the edges those usernames added', async ({ page }) => {
   await open(page)
-  await page.locator('.cost-filter summary').click()
+  await page.locator('.cost-filter summary', { hasText: 'All authors' }).click()
   await page.locator('.cost-filter-menu label', { hasText: 'stefana' }).click()
   await expect(page.locator('.task-graph-label', { hasText: 'fought' })).toBeVisible()
   await expect(page.locator('.task-graph-label', { hasText: 'ruled' })).toHaveCount(0)

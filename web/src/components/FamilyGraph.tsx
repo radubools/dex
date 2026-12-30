@@ -325,20 +325,23 @@ export type Zoom = {
 
 /** The reader's own scale on top of the fit: each step multiplies from
  * wherever the graph is, and fit returns to the automatic scale. A manual
- * scale survives a resize; the automatic one follows the room, as always. */
-export function useZoom(boards: { width: number }[], room: number): Zoom {
+ * scale survives a resize; the automatic one follows the room, as always.
+ * `initial` opens the graph at a fixed scale instead of the fit (the
+ * knowledge graph opens at 100%); fit then means the fit again. */
+export function useZoom(boards: { width: number }[], room: number, initial?: number): Zoom {
   const auto = fit(boards, room)
+  const start = initial ?? auto
   const [manual, setManual] = useState<number | null>(null)
   const step = useCallback((dir: 1 | -1) => setManual((m) => {
-    const base = m ?? fit(boards, room)
+    const base = m ?? start
     return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, base * (dir > 0 ? ZOOM_STEP : 1 / ZOOM_STEP)))
-  }), [boards, room])
+  }), [start])
   return {
-    scale: manual ?? auto,
-    manual: manual !== null,
+    scale: manual ?? start,
+    manual: manual !== null || start !== auto,
     zoomIn: () => step(1),
     zoomOut: () => step(-1),
-    fitTo: () => setManual(null),
+    fitTo: () => setManual(initial === undefined ? null : auto),
   }
 }
 
