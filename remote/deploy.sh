@@ -66,6 +66,23 @@ if [ ! -f "${HOME}/.config/dex/remote-sa.json" ]; then
   exit 1
 fi
 cp "$here/web/public/config.json" "$here/web/dist/config.json"
+# Hosting serves the same page at every path — its rewrite sends what it does
+# not find to index.html — so the copy deployed there must not resolve the
+# build's relative URLs against the path: at /ml/chat, ./assets/x.js would be
+# asked at /ml/assets/x.js, the rewrite would answer with index.html, and the
+# browser would try to run HTML as the script — a blank page. A <base> makes
+# the relative URLs (the script, the stylesheet, the shell's config.json
+# fetch) resolve from the root, at any depth. The bucket copy keeps the
+# build's relative paths — terraform uploaded dist/ before this point, and
+# the next build regenerates it; deep links are a Hosting feature, the
+# bucket serves one fixed path.
+python3 - "$here/web/dist/index.html" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text()
+if "<base " not in s:
+    p.write_text(s.replace("<head>", '<head>\n    <base href="/">', 1))
+PY
 (cd "$here/web" && GOOGLE_APPLICATION_CREDENTIALS="${HOME}/.config/dex/remote-sa.json" \
   npx --yes firebase-tools@16 deploy --only hosting --non-interactive --force)
 
