@@ -250,9 +250,9 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
   const polls = useRef(0)
   const refresh = useCallback(async () => {
     try {
-      // Changes only, after the first load; a full reload every 40 polls
+      // Changes only, after the first load; a full reload every 120 polls
       // (10 minutes) picks up anything the incremental reads missed.
-      const full = !newest.current || polls.current++ % 40 === 0
+      const full = !newest.current || polls.current++ % 120 === 0
       const [t, r] = await Promise.all([
         tasksOf(project.slug, full ? undefined : newest.current),
         sent.length || full ? myRequests(project.slug, user) : Promise.resolve(null),

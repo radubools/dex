@@ -86,7 +86,7 @@ resource "google_storage_bucket_object" "config" {
       messagingSenderId = data.google_firebase_web_app_config.remote.messaging_sender_id
     }
     topic       = google_pubsub_topic.tasks.id
-    pollSeconds = 15
+    pollSeconds = 5
   })
 }
 

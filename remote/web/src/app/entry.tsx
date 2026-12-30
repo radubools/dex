@@ -17,7 +17,7 @@ export function mount(el: HTMLElement, ctx: AppContext) {
   const root = createRoot(el)
   root.render(
     <StrictMode>
-      <App user={ctx.user} profile={ctx.profile} pollSeconds={ctx.config.pollSeconds ?? 15} />
+      <App user={ctx.user} profile={ctx.profile} pollSeconds={ctx.config.pollSeconds ?? 5} />
     </StrictMode>,
   )
   return {
