@@ -1,8 +1,8 @@
 // The Knowledge graph view (web/src/components/KnowledgeGraph.tsx): the
-// project's ontology — entities as boxes, relations as arrows — with its two
-// controls: a time period (only what was added in the window) and a
-// multi-select of the usernames that added edges. API answered in the browser
-// from fixtures, as in the other specs.
+// project's ontology — entities as boxes, relations as arrows — with its
+// controls: a time period (only what was added in the window), a multi-select
+// of the entity types, and a multi-select of the usernames that added edges.
+// API answered in the browser from fixtures, as in the other specs.
 //
 //   npx playwright test --config web/playwright.config.ts
 import { expect, test, type Page } from '@playwright/test'
@@ -130,6 +130,30 @@ test('the epoch filter shows one epoch', async ({ page }) => {
   await expect(counts(page)).toContainText('3 of 4 entities, 2 of 3 relations')
 })
 
+test('the type filter shows the entities of the chosen types', async ({ page }) => {
+  await open(page)
+  await page.locator('.cost-filter summary', { hasText: 'All types' }).click()
+  await page.locator('.cost-filter-menu label', { hasText: 'figure' }).click()
+  // Only Augustus is a figure — and the edges he stands in run to
+  // civilizations: an edge to a filtered-out entity is not one the view shows.
+  await expect(page.locator('.graph-node', { hasText: 'Augustus' })).toBeVisible()
+  await expect(page.locator('.graph-node', { hasText: 'Rome' })).toHaveCount(0)
+  await expect(page.locator('.task-graph-label', { hasText: 'ruled' })).toHaveCount(0)
+  await expect(counts(page)).toContainText('1 of 4 entities, 0 of 3 relations')
+  // The three civilizations come back as a set — and the edges between them,
+  // but not the one that ran to the figure.
+  await page.locator('.cost-filter-menu label', { hasText: 'figure' }).click()
+  await page.locator('.cost-filter-menu label', { hasText: 'civilization' }).click()
+  await expect(page.locator('.graph-node', { hasText: 'Rome' })).toBeVisible()
+  await expect(page.locator('.graph-node', { hasText: 'Augustus' })).toHaveCount(0)
+  await expect(page.locator('.task-graph-label', { hasText: 'fought' })).toBeVisible()
+  await expect(page.locator('.task-graph-label', { hasText: 'ruled' })).toHaveCount(0)
+  await expect(counts(page)).toContainText('3 of 4 entities, 2 of 3 relations')
+  // …and "All types" brings the whole graph back.
+  await page.locator('.cost-filter-menu button', { hasText: 'All types' }).click()
+  await expect(counts(page)).toContainText('4 of 4 entities, 3 of 3 relations')
+})
+
 test('an empty graph explains itself', async ({ page }) => {
   kgFixture = { project: 'alpha', nodes: [], edges: [] }
   await open(page)
@@ -172,7 +196,7 @@ test('the period control shows only what was added in the window', async ({ page
   // Stepping back lands on a window nothing was added in.
   await page.locator('.graph-days button', { hasText: '‹' }).click()
   await expect(counts(page)).toContainText('0 of 4 entities, 0 of 3 relations')
-  await expect(page.locator('section.kg-view')).toContainText('Nothing was added in this period')
+  await expect(page.locator('section.kg-view')).toContainText('Nothing matches these filters')
   // …and "Now" steps back to the present window.
   await page.locator('.graph-days button', { hasText: 'Now' }).click()
   await expect(counts(page)).toContainText('4 of 4 entities, 3 of 3 relations')

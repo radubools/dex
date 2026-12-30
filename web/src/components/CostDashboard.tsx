@@ -86,7 +86,11 @@ const remembered: {
 } = {}
 
 export function CostDashboard({ onClose, onBack, onOpenTask, pinned }: {
-  onClose: () => void
+  /** Closes the dashboard as an overlay — the local dex opens it that way —
+   *  and with it comes the viewer bar's ‹ back button: it is the way out.
+   *  Omit it for a top-level master view (dex-remote's Costs view), which has
+   *  no close action, no dialog role and no bar to navigate back from. */
+  onClose?: () => void
   onBack?: () => void
   /** Opens a task's own view, with its activity and files. */
   onOpenTask?: (id: string) => void
@@ -192,11 +196,13 @@ export function CostDashboard({ onClose, onBack, onOpenTask, pinned }: {
   }
 
   return (
-    <section className="viewer costs" role="dialog" aria-label="Cost dashboard">
-      <header className="viewer-bar">
-        <button className="back-btn" onClick={onBack ?? onClose} aria-label="Back">‹</button>
-        <span className="viewer-path">Cost</span>
-      </header>
+    <section className="viewer costs" role={onClose ? 'dialog' : undefined} aria-label="Cost dashboard">
+      {onClose && (
+        <header className="viewer-bar">
+          <button className="back-btn" onClick={onBack ?? onClose} aria-label="Back">‹</button>
+          <span className="viewer-path">Cost</span>
+        </header>
+      )}
 
       <div className="viewer-body">
         {/* When, then what to split it by, then what to measure. */}

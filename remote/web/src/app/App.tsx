@@ -498,7 +498,10 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
         {view === 'costs' && (
           <Suspense fallback={loading}>
             <div className="dex-viewer master-view">
-              <CostDashboard onClose={() => onNavigate({ project: project.slug, view: 'chat', item: null })}
+              {/* A top-level master view, like the ones in the side menu: no
+                  overlay chrome — no ‹ bar to navigate back from, no dialog
+                  role (hence no onClose). */}
+              <CostDashboard
                 pinned={[project.slug]}
                 onOpenTask={(id) => onNavigate({ ...place, item: { kind: 'task', id: taskRootOf(id), subtaskId: null } })} />
             </div>
