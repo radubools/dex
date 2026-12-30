@@ -238,4 +238,75 @@ def test_a_hidden_row_can_come_back(generic_kg_path, monkeypatch):
     kg.cmd_relation(_ns(src="1", dst="2", relation="depends on", confidence=0.8,
                         note="", epoch="", id="", remove=""))
     for sql in captured:
+        if "kg.meta" in sql:
+            continue   # the default-epoch read, not a write
         assert "removed_by = NULL" in sql and "removed_at = NULL" in sql
+
+
+# ------------------------------------------------------ the graph's default epoch
+
+
+def test_init_can_set_a_default_epoch(generic_kg_path, monkeypatch):
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="dex")
+    captured = _capture(kg, monkeypatch)
+    kg.cmd_init(_ns(default_epoch="Modern"))
+    assert "CREATE TABLE IF NOT EXISTS kg.meta" in captured[0]
+    assert "kg.meta" in captured[1] and "'Modern'" in captured[1]
+
+
+def test_an_add_without_an_epoch_lands_in_the_graph_default(generic_kg_path, monkeypatch):
+    """A graph whose default is Modern: a write that names no epoch lands
+    there. An explicit --epoch still wins, and a row that already has an
+    epoch keeps it — the default only fills what is unassigned."""
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
+    captured: list[str] = []
+
+    def fake_psql(sql: str) -> str:
+        captured.append(sql)
+        if sql.strip().upper().startswith("SELECT") and "kg.meta" in sql:
+            return "Modern"
+        return "1"
+
+    monkeypatch.setattr(kg, "psql", fake_psql)
+    kg.cmd_entity(_ns(type="place", name="Cafeneaua", desc="", epoch="", id="", remove=""))
+    insert = captured[-1]
+    assert "INSERT INTO kg.entities" in insert and "'Modern'" in insert
+    assert "COALESCE(NULL, kg.entities.epoch, 'Modern')" in insert
+    kg.cmd_relation(_ns(src="1", dst="2", relation="near", confidence=0.8,
+                        note="", epoch="", id="", remove=""))
+    assert "INSERT INTO kg.relations" in captured[-1] and "'Modern'" in captured[-1]
+
+
+def test_an_explicit_epoch_wins_over_the_default(generic_kg_path, monkeypatch):
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
+    captured: list[str] = []
+
+    def fake_psql(sql: str) -> str:
+        captured.append(sql)
+        if "kg.meta" in sql:
+            return "Modern"
+        return "1"
+
+    monkeypatch.setattr(kg, "psql", fake_psql)
+    kg.cmd_entity(_ns(type="place", name="Curtea Veche", desc="", epoch="Ancient", id="", remove=""))
+    assert "'Ancient'" in captured[-1]
+    assert "COALESCE('Ancient', kg.entities.epoch, 'Ancient')" in captured[-1]
+
+
+def test_a_graph_without_the_meta_table_adds_without_a_default(generic_kg_path, monkeypatch):
+    """A graph init'd before the meta table: the read fails, and the write
+    goes on as it always did — no epoch, no default."""
+    kg = _load(generic_kg_path, monkeypatch, DEX_CREATED_BY="ada")
+    captured: list[str] = []
+
+    def fake_psql(sql: str) -> str:
+        if "kg.meta" in sql:
+            raise SystemExit('relation "kg.meta" does not exist')
+        captured.append(sql)
+        return "1"
+
+    monkeypatch.setattr(kg, "psql", fake_psql)
+    kg.cmd_entity(_ns(type="place", name="Cafeneaua", desc="", epoch="", id="", remove=""))
+    insert = captured[-1]
+    assert "INSERT INTO kg.entities" in insert
+    assert "COALESCE(NULL, kg.entities.epoch, NULL)" in insert
