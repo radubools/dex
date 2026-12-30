@@ -73,8 +73,8 @@ function size(bytes: number): string {
 /** The views in the side menu. The default is always Chat: the composer and
  *  the list of tasks, as they have always been. */
 const VIEWS = [
-  { key: 'kg', icon: '🧠', label: 'Knowledge graph' },
   { key: 'chat', icon: '💬', label: 'Chat' },
+  { key: 'kg', icon: '🧠', label: 'Knowledge graph' },
   { key: 'graph', icon: '🕸', label: 'Task graph' },
   { key: 'library', icon: '📚', label: 'Library' },
   { key: 'ideas', icon: '💡', label: 'Ideas' },
