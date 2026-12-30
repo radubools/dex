@@ -55,7 +55,6 @@ code, pre { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospa
 }
 .brand { font-weight: 700; letter-spacing: -0.02em; font-size: 18px; }
 .project-name { font-weight: 600; }
-.top select { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px; max-width: 40vw; }
 .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .banner { margin: 0; padding: 8px 16px; background: rgba(248, 113, 113, 0.08); }
 
@@ -191,12 +190,50 @@ body.resizing iframe { pointer-events: none; }
 .options { display: flex; flex-wrap: wrap; gap: 6px; }
 .answer-input { flex: 1; min-width: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; }
 
-.project-pick { display: flex; align-items: center; gap: 6px; flex: none; }
+/* The header's project switcher: the local app's picker's shape — the
+   `Project:` label inside the trigger, the current project's name, a ▾ —
+   with a dropdown of the projects this person is authorised for. */
+.project-pick { position: relative; flex: none; }
+.project-pick .project-trigger {
+  display: flex; align-items: center; gap: 6px;
+  min-height: 32px; padding: 0 10px; border-radius: 8px; max-width: 40vw;
+  background: var(--panel-2); border: 1px solid var(--line);
+  color: var(--muted); font-size: 12px; white-space: nowrap;
+}
+.project-pick .project-trigger:hover { border-color: var(--muted); }
+.project-pick .project-label { flex: none; color: var(--muted); }
+.project-pick .project-current {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text);
+}
+.project-pick .project-panel {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 200;
+  width: min(92vw, 300px); padding: 6px;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+.project-pick .project-list {
+  display: flex; flex-direction: column; gap: 2px;
+  max-height: 46vh; overflow-y: auto;
+}
+.project-pick .project-row {
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  padding: 8px 10px; border-radius: 8px;
+  background: none; border: 1px solid transparent; color: var(--text);
+}
+.project-pick .project-row:hover { background: var(--panel); }
+.project-pick .project-row.on { background: var(--panel); border-color: var(--accent); }
+.project-pick .project-name { font-size: 13px; font-weight: 600; }
+.project-pick .project-meta {
+  font-size: 11px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .top button { white-space: nowrap; flex: none; }
-/* A phone has room for the picker and Sign out, not the email as well. */
+/* A phone has room for the picker and Sign out, not the email as well. The
+   label stays inside the trigger at any width — the name gives way first. */
 @media (max-width: 520px) {
-  .top .who, .project-pick > .muted { display: none; }
-  .top select { max-width: 52vw; }
+  .top .who { display: none; }
+  .project-pick .project-trigger { max-width: 52vw; }
 }
 
 /* dex's own viewer (web/src/components/Viewer.tsx), inline in a task rather

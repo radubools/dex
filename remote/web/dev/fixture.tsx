@@ -73,31 +73,45 @@ events(`${P}/tasks/plain1`, [['state', 'running', 120], ['summary', 'Done.', 100
 
 // The Firebase calls data.ts makes, over `store`.
 type Ref = { path: string }
-type Query = Ref & { filters: { field: string; op: string; value: unknown }[]; order?: { field: string; dir: string }; max?: number }
+type Query = Ref & {
+  filters: { field: string; op: string; value: unknown }[]
+  order?: { field: string; dir: string }
+  max?: number
+  /** A `startAfter` cursor: the sort value to resume from. */
+  after?: unknown
+}
 const value = (v: unknown) => (v && typeof v === 'object' && 'toMillis' in v ? (v as { toMillis: () => number }).toMillis() : v) as number
+/** A document as Firestore hands one over: `id`, `data()`, and the field
+ *  getter the paged reads use for their cursors. */
+const asDoc = (path: string, data: unknown) => ({
+  id: path.split('/').pop()!,
+  data: () => data,
+  get: (field: string) => (data ? (data as Record<string, unknown>)[field] : undefined),
+})
 const f = {
   collection: (_db: unknown, ...path: string[]): Query => ({ path: path.join('/'), filters: [] }),
   doc: (_db: unknown, ...path: string[]): Ref => ({ path: path.join('/') }),
   where: (field: string, op: string, v: unknown) => ({ where: { field, op, value: v } }),
   orderBy: (field: string, dir = 'asc') => ({ order: { field, dir } }),
   limit: (n: number) => ({ max: n }),
-  query: (col: Query, ...parts: { where?: Query['filters'][number]; order?: Query['order']; max?: number }[]): Query => {
+  startAfter: (cursor: unknown) => ({ after: cursor }),
+  query: (col: Query, ...parts: {
+    where?: Query['filters'][number]; order?: Query['order']; max?: number; after?: unknown
+  }[]): Query => {
     const q: Query = { ...col, filters: [...col.filters] }
     for (const p of parts) {
       if (p.where) q.filters.push(p.where)
       if (p.order) q.order = p.order
       if (p.max) q.max = p.max
+      if (p.after !== undefined) q.after = p.after
     }
     return q
   },
-  getDoc: async (ref: Ref) => {
-    const data = store.get(ref.path)
-    return { id: ref.path.split('/').pop()!, data: () => data }
-  },
+  getDoc: async (ref: Ref) => asDoc(ref.path, store.get(ref.path)),
   getDocs: async (q: Query) => {
     let docs = [...store.entries()]
       .filter(([path]) => path.startsWith(`${q.path}/`) && !path.slice(q.path.length + 1).includes('/'))
-      .map(([path, data]) => ({ id: path.split('/').pop()!, data: () => data }))
+      .map(([path, data]) => asDoc(path, data))
     for (const { field, op, value: v } of q.filters) {
       docs = docs.filter((d) => {
         const x = value(d.data()[field])
@@ -107,6 +121,18 @@ const f = {
     if (q.order) {
       const { field, dir } = q.order
       docs.sort((a, b) => (value(a.data()[field]) - value(b.data()[field])) * (dir === 'desc' ? -1 : 1))
+    }
+    if (q.after !== undefined) {
+      // Everything past the cursor's place in the sort order — the page the
+      // list is on, and the one `Older ›` asks for.
+      const { field } = q.order ?? { field: 'createdAt', dir: 'asc' }
+      const cv = value(q.after)
+      let past = false
+      docs = docs.filter((d) => {
+        if (past) return true
+        if (value(d.data()[field]) === cv) { past = true; return false }
+        return true
+      })
     }
     return { docs: docs.slice(0, q.max ?? 1e9) }
   },

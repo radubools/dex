@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-30
 
+- **The remote page's project switcher wears the local app's picker.** The header carried a native `<select>` with its "Project" label outside it; it is the local `ProjectPicker`'s shape now — the `Project:` label inside the trigger, the current project's name, a ▾ — opening a dropdown of the projects this person is authorised for, the current one marked, each with its description. No run dots and no new-project field: the page knows neither what runs nor may create. The phone rule keeps the label at any width — the name gives way first. And the dev fixture, broken since the Chat list's pagination landed, pages again: its Firebase stand-in carries the field getter and the `startAfter` cursor the paged reads use.
+  Files: `remote/web/src/app/App.tsx`, `remote/web/src/app/styles.css`, `remote/web/dev/fixture.tsx`
+
 - **The Costs view is out of its navigation shell on dex-remote.** The cost dashboard was built as local dex's overlay — a ‹ back bar and a dialog role, the way out of a view that was opened over the app — and the remote page mounted it that way although Costs is a top-level view in the side menu: a ‹ leading back to Chat, inside a master view that is no dialog. `onClose` is now what carries the chrome: the dashboard renders the bar and the dialog role only when it has a close action, and the remote page mounts it without one — a plain master view, like the rest. Local dex's overlay is untouched. The e2e suite follows: the side-menu labels gain the Lineage and Knowledge graph items, the knowledge graph's period test follows the filter message ("Nothing matches these filters"), and a type-filter test joins the period, epoch and author ones.
   Files: `web/src/components/CostDashboard.tsx`, `remote/web/src/app/App.tsx`, `web/e2e/knowledge-graph.spec.ts`, `web/e2e/ideas.spec.ts`
 

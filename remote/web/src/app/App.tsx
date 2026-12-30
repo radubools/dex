@@ -198,14 +198,9 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
         <span className="brand">dex</span>
         {/* Only the projects this person is authorised for (users/<email> in
             Firebase); the list, the tasks and every request follow the choice. */}
-        {projects && projects.length > 0 && (
-          <label className="project-pick">
-            <span className="muted small">Project</span>
-            <select value={place?.project ?? ''}
-              onChange={(e) => place && navigate({ project: e.target.value, view: place.view, item: null })}>
-              {projects.map((p) => <option key={p.slug} value={p.slug}>{p.name}</option>)}
-            </select>
-          </label>
+        {projects && projects.length > 0 && place && (
+          <ProjectPick projects={projects} current={place.project}
+            onSelect={(slug) => navigate({ project: slug, view: place.view, item: null })} />
         )}
         <span className="spacer" />
         <span className="muted small who">{user.email}</span>
@@ -228,6 +223,67 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
         <ProjectView key={project.slug} project={project} user={user} pollSeconds={pollSeconds}
           place={place} onNavigate={navigate}
         />
+      )}
+    </div>
+  )
+}
+
+/** The header's project switcher, in the local app's picker's shape: the
+ *  `Project:` label inside the trigger, the current project's name, a ▾ —
+ *  and a dropdown of the projects this person is authorised for, the current
+ *  one marked. No run dots and no new-project field: the page knows neither
+ *  what runs nor may create — the operator grants the projects. */
+function ProjectPick({ projects, current, onSelect }: {
+  projects: Project[]
+  current: string
+  onSelect: (slug: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const away = (e: PointerEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false)
+    }
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
+    document.addEventListener('pointerdown', away)
+    document.addEventListener('keydown', key)
+    return () => {
+      document.removeEventListener('pointerdown', away)
+      document.removeEventListener('keydown', key)
+    }
+  }, [open])
+
+  const selected = projects.find((p) => p.slug === current)
+  return (
+    <div className="project-pick" ref={box}>
+      <button
+        className="project-trigger"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        title="Switch project"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className="project-label">Project:</span>
+        <span className="project-current">{selected?.name ?? '…'}</span>
+        <span aria-hidden="true">▾</span>
+      </button>
+      {open && (
+        <div className="project-panel" role="dialog" aria-label="Projects">
+          <div className="project-list">
+            {projects.map((p) => (
+              <button
+                key={p.slug}
+                className={`project-row ${p.slug === current ? 'on' : ''}`}
+                onClick={() => { onSelect(p.slug); setOpen(false) }}
+              >
+                <span className="project-name">{p.name}</span>
+                {p.description ? <span className="project-meta">{p.description}</span> : null}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
     </div>
   )
