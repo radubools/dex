@@ -181,6 +181,29 @@ export async function tasksOf(slug: string, since?: Timestamp): Promise<Task[]> 
   return snap.docs.map((d) => ({ files: [], ...d.data(), id: d.id }) as unknown as Task)
 }
 
+/** One page of the Chat list. */
+export const PAGE_SIZE = 50
+
+export type TaskPage = { tasks: Task[]; cursor: Timestamp | null }
+
+/** One page of a project's tasks, newest first — a page of the walk back in
+ *  time. Firestore has no offsets: a page is read with `startAfter` the
+ *  previous page's last task's `createdAt`, so the pages are walked in order
+ *  (the app caches what it has read). `after` omitted: the newest page. */
+export async function tasksPage(slug: string, after?: Timestamp): Promise<TaskPage> {
+  const { f, db } = fb
+  const docs = (await f.getDocs(
+    f.query(f.collection(db, 'projects', slug, 'tasks'),
+            f.orderBy('createdAt', 'desc'), f.limit(PAGE_SIZE),
+            ...(after ? [f.startAfter(after)] : [])),
+  )).docs
+  const last = docs.length ? docs[docs.length - 1].get('createdAt') : undefined
+  return {
+    tasks: docs.map((d) => ({ files: [], ...d.data(), id: d.id }) as unknown as Task),
+    cursor: (last as Timestamp | undefined) ?? null,
+  }
+}
+
 /** What dex said about this person's requests: accepted (with the task) or rejected (with why). */
 export async function myRequests(slug: string, user: User): Promise<Request[]> {
   const { f, db } = fb

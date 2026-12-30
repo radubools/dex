@@ -125,6 +125,10 @@ body.resizing iframe { pointer-events: none; }
 .attached li { display: flex; gap: 8px; align-items: center; }
 
 .tasks { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+/* The Chat list's pager: a page at a time, newest first; "Older" walks the
+   cursor back through time. */
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0 4px; }
+.pager .muted { font-variant-numeric: tabular-nums; }
 .task { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
 .task.on { border-color: var(--accent); }
 .task.pending, .task.rejected { padding: 10px 12px; }

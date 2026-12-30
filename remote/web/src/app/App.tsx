@@ -14,9 +14,9 @@ import type { Profile } from '../firebase'
 import {
   answer, decideTodoRemote, eventsOf, fetchFile, followUp, guideOf, ideasOf, myProjects, ontologyOf,
   packagesOf, served, signOutNow, skillsOf, stopTask, myRequests, skillDocOf, submit, subtaskEventsOf,
-  subtaskOf, subtasksOf, taskDocOf, tasksOf, uploadAttachment,
+  subtaskOf, subtasksOf, taskDocOf, tasksOf, tasksPage, uploadAttachment, PAGE_SIZE,
   type Attachment, type GraphNode, type Project, type Question, type Request, type Subtask, type Task,
-  type TaskEvent, type TaskFile,
+  type TaskEvent, type TaskFile, type TaskPage,
 } from './data'
 import { GuideView } from './GuideView'
 
@@ -239,7 +239,17 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
 }) {
   const { view } = place
   const item = place.item
-  const [tasks, setTasks] = useState<Task[] | null>(null)
+  /** The Chat list, a page at a time: page 0 the newest, the rest walked
+   *  back in time with cursors. Read pages are cached by number; `page` is
+   *  the one showing. */
+  const [pages, setPages] = useState<Record<number, TaskPage>>({})
+  const [page, setPage] = useState(0)
+  const [hasMore, setHasMore] = useState(true)
+  const pagesRef = useRef(pages)
+  pagesRef.current = pages
+  const pageRef = useRef(page)
+  pageRef.current = page
+  const listRef = useRef<HTMLElement>(null)
   const [requests, setRequests] = useState<Request[]>([])
   /** Sent from this page and not yet seen by any dex. */
   const [sent, setSent] = useState<{ id: string; title: string; at: number }[]>([])
@@ -251,6 +261,38 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
 
   const newest = useRef<Task['updatedAt']>(undefined)
   const polls = useRef(0)
+
+  /** The newest page, read fresh: the walk's root, and what a full reload
+   *  replaces. The page being read is kept — its tasks do not move — and the
+   *  rest dropped: new tasks at the top shift the older pages' boundaries. */
+  const loadFirst = useCallback(async () => {
+    const got = await tasksPage(project.slug)
+    setPages((old) => {
+      const keep = pageRef.current > 0 && old[pageRef.current] ? { [pageRef.current]: old[pageRef.current] } : {}
+      return { 0: got, ...keep }
+    })
+    setHasMore(got.tasks.length === PAGE_SIZE)
+  }, [project.slug])
+
+  /** Walk to page `n`, reading the pages between what is cached and what is
+   *  not: Firestore pages are cursors, so they are read in order. */
+  const loadPage = useCallback(async (n: number) => {
+    const map = { ...pagesRef.current }
+    for (let i = 1; i <= n; i++) {
+      if (map[i]) continue
+      const prev = map[i - 1]
+      if (!prev || !prev.cursor) { setHasMore(false); return }
+      const got = await tasksPage(project.slug, prev.cursor)
+      map[i] = got
+      setHasMore(got.tasks.length === PAGE_SIZE)
+    }
+    setPages(map)
+    setPage(n)
+  }, [project.slug])
+
+  useEffect(() => { void loadFirst() }, [loadFirst])
+  useEffect(() => { listRef.current?.scrollTo({ top: 0 }) }, [page])
+
   const refresh = useCallback(async () => {
     try {
       // Changes only, after the first load; a full reload every 120 polls
@@ -265,13 +307,25 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
           newest.current = task.updatedAt
         }
       }
-      setTasks((old) => {
-        if (full || !old) return t
-        const changed = new Map(t.map((x) => [x.id, x]))
-        const kept = old.map((x) => changed.get(x.id) ?? x)
-        const added = t.filter((x) => !old.some((o) => o.id === x.id))
-        return [...added, ...kept].sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0))
+      setPages((old) => {
+        const byId = new Map(t.map((x) => [x.id, x]))
+        const known = new Set(Object.values(old).flatMap((p) => p.tasks.map((x) => x.id)))
+        const next: Record<number, TaskPage> = {}
+        for (const [k, p] of Object.entries(old)) {
+          next[Number(k)] = { ...p, tasks: p.tasks.map((x) => byId.get(x.id) ?? x) }
+        }
+        // Tasks in no read page are new: they belong to the newest page.
+        const fresh = t.filter((x) => !known.has(x.id))
+        if (fresh.length && next[0]) {
+          next[0] = {
+            ...next[0],
+            tasks: [...fresh, ...next[0].tasks]
+              .sort((a, b) => (b.createdAt?.toMillis() ?? 0) - (a.createdAt?.toMillis() ?? 0)),
+          }
+        }
+        return next
       })
+      if (full) void loadFirst()
       if (r) {
         setRequests(r)
         setSent((s) => s.filter((x) => !r.some((q) => q.id === x.id)))
@@ -281,7 +335,7 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
     } catch (e) {
       setError(String((e as Error).message ?? e))
     }
-  }, [project.slug, user, sent.length])
+  }, [project.slug, user, sent.length, loadFirst])
   usePoll(refresh, pollSeconds, [refresh])
 
   usePoll(async () => {
@@ -299,6 +353,10 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
   const nav = useSplit({ key: 'remote-sidenav', defaultSize: 200, min: 150, max: 340, label: 'Menu width' })
   const taskPane = useSplit({ key: 'remote-taskpane', defaultSize: 430, min: 330, max: 760, after: true, label: 'Task width' })
   const views = VIEWS.filter((v) => v.key !== 'ideas' || hasIdeas)
+  /** The page showing, and every task read so far (the open task is looked
+   *  up across the cached pages, not just the one on screen). */
+  const current = pages[page]
+  const allTasks = useMemo(() => Object.values(pages).flatMap((p) => p.tasks), [pages])
 
   /** A graph node's task, in the right pane: the chain's root, which is what
    *  its document is keyed by. A request or an entity has none. */
@@ -336,7 +394,7 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
       {wide && <div className="split-handle" {...nav.handle} />}
       <main className="master">
         {view === 'chat' && (
-          <section className="list">
+          <section className="list" ref={listRef}>
             <div className="served small">
               <span className={`dot ${machines ? 'on' : ''}`} />
               {machines ? <>Served by {machines}</> : <>dex isn't polling this project right now; requests wait in the queue for up to 7 days.</>}
@@ -357,7 +415,7 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
                   <div className="task-meta small"><span className="chip failed">refused</span> <span className="muted">{r.reason}</span></div>
                 </li>
               ))}
-              {tasks?.map((t) => (
+              {current?.tasks.map((t) => (
                 <li key={t.id} className={`task ${item?.kind === 'task' && item.id === t.id ? 'on' : ''}`}>
                   <button className="task-btn" onClick={() => onNavigate({
                     ...place,
@@ -373,8 +431,20 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
                   </button>
                 </li>
               ))}
-              {tasks?.length === 0 && sent.length === 0 && <li className="muted small empty">No tasks yet. Describe one above.</li>}
+              {!current && <li className="muted small empty">Loading…</li>}
+              {current && current.tasks.length === 0 && sent.length === 0 && page === 0 && (
+                <li className="muted small empty">No tasks yet. Describe one above.</li>
+              )}
             </ul>
+            {/* The list is a page at a time, newest first: "Older" walks the
+                cursor back through time, "Newer" returns to the live head. */}
+            <div className="pager small">
+              <button className="ghost small" disabled={page === 0}
+                onClick={() => void loadPage(page - 1)}>‹ Newer</button>
+              <span className="muted">Page {page + 1}</span>
+              <button className="ghost small" disabled={!hasMore}
+                onClick={() => void loadPage(page + 1)}>Older ›</button>
+            </div>
           </section>
         )}
         {view === 'library' && (
@@ -431,7 +501,7 @@ function ProjectView({ project, user, pollSeconds, place, onNavigate }: {
       <aside className={`taskpane ${item ? 'open' : ''}`} style={wide ? { width: taskPane.size } : undefined} aria-label="Detail">
         {item?.kind === 'task' ? (
           <TaskPane project={project.slug} id={item.id} subtaskId={item.subtaskId}
-            listed={tasks?.find((t) => t.id === taskRootOf(item.id))} pollSeconds={pollSeconds}
+            listed={allTasks.find((t) => t.id === taskRootOf(item.id))} pollSeconds={pollSeconds}
             onSubtask={(chain) => onNavigate({ ...place, item: { ...item, subtaskId: chain } })}
             onClose={() => onNavigate({ ...place, item: null })} />
         ) : item?.kind === 'package' ? (
@@ -469,7 +539,9 @@ function TaskPane({ project, id, subtaskId, listed, pollSeconds, onSubtask, onCl
   const [fetched, setFetched] = useState<Task | null | undefined>(undefined)
   useEffect(() => setFetched(undefined), [key])
   usePoll(async () => {
-    if (listed || fetched !== undefined) return
+    // The listed page keeps the open task live by itself; a task no page
+    // carries (an older one, paged past or not mirrored yet) is polled here.
+    if (listed) return
     try {
       setFetched(await taskDocOf(project, key))
     } catch {
@@ -670,7 +742,23 @@ let pickedKeys = 0
 /** A message with attachments: files upload to the bucket as soon as they
  *  are picked or dropped, and Send waits for them. The new-task composer and
  *  a task's follow-up box are both this. */
-function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false, extra, onSend }: {
+/** A message's text, kept in this browser until it is sent: a refresh or a
+ *  closed tab must not take a long message with it. Keyed by what the draft
+ *  is a draft of — a project's new task, or one task's follow-up. */
+const DRAFT_PREFIX = 'dex-remote-draft:'
+
+function readDraft(key: string): string {
+  try { return localStorage.getItem(DRAFT_PREFIX + key) ?? '' } catch { return '' }
+}
+
+function writeDraft(key: string, text: string) {
+  try {
+    if (text) localStorage.setItem(DRAFT_PREFIX + key, text)
+    else localStorage.removeItem(DRAFT_PREFIX + key)
+  } catch { /* a private window: the draft lasts until the refresh */ }
+}
+
+function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false, extra, draftKey, onSend }: {
   slug: string
   placeholder: string
   rows?: number
@@ -680,9 +768,12 @@ function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false,
   chat?: boolean
   /** More buttons after Send, in a chat line. */
   extra?: React.ReactNode
+  /** Where unsent text is kept in this browser (see `DRAFT_PREFIX`). */
+  draftKey: string
   onSend: (text: string, attachments: Attachment[]) => Promise<void>
 }) {
-  const [text, setText] = useState('')
+  const [text, setText] = useState(() => readDraft(draftKey))
+  const type = (value: string) => { setText(value); writeDraft(draftKey, value) }
   const [picked, setPicked] = useState<Picked[]>([])
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
@@ -720,7 +811,7 @@ function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false,
     setBusy('Sending')
     try {
       await onSend(text.trim(), picked.map((p) => p.attachment!))
-      setText(''); setPicked([])
+      type(''); setPicked([])
     } catch (e) {
       setError(String((e as Error).message ?? e))
     } finally {
@@ -772,7 +863,7 @@ function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false,
             </svg>
           </button>
           <textarea ref={area} className="chat-input" placeholder={placeholder} value={text} maxLength={20000} rows={1}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => type(e.target.value)}
             onKeyDown={(e) => {
               if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
               if (e.metaKey || e.ctrlKey || (!e.shiftKey && !touch)) { e.preventDefault(); void send() }
@@ -797,7 +888,7 @@ function MessageBox({ slug, placeholder, rows = 4, className = '', chat = false,
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }}
       onDrop={(e) => { if (e.dataTransfer.files.length) { e.preventDefault(); add(Array.from(e.dataTransfer.files)) } }}>
       <textarea placeholder={placeholder} value={text} maxLength={20000}
-        rows={rows} onChange={(e) => setText(e.target.value)}
+        rows={rows} onChange={(e) => type(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) void send() }} />
       {picked.length > 0 && (
         <ul className="attached small">
@@ -839,6 +930,7 @@ function Composer({ project, onSent }: { project: Project; user: User; onSent: (
   return (
     <MessageBox
       slug={project.slug}
+      draftKey={`new:${project.slug}`}
       placeholder={`What should dex do in ${project.name}?`}
       onSend={async (text, attachments) => {
         // No title: dex names the task from the request, as it does locally.
@@ -900,6 +992,7 @@ function FollowUp({ task }: { task: Target }) {
       <MessageBox
         chat
         slug={task.project}
+        draftKey={`task:${task.project}:${task.taskId}`}
         extra={<StopButton task={task} />}
         placeholder={running ? 'Add to what dex is doing…' : 'Ask a follow-up…'}
         onSend={async (text, attachments) => {

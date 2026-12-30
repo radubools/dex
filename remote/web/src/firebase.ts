@@ -7,7 +7,7 @@ import {
   GoogleAuthProvider, getAuth, onAuthStateChanged, signInWithPopup, signOut,
 } from 'firebase/auth'
 import {
-  collection, doc, getDoc, getDocs, getFirestore, limit, orderBy, query, where,
+  collection, doc, getDoc, getDocs, getFirestore, limit, orderBy, query, startAfter, where,
 } from 'firebase/firestore'
 import { getBlob, getMetadata, getStorage, ref, uploadBytesResumable } from 'firebase/storage'
 import type { User } from 'firebase/auth'
@@ -29,7 +29,7 @@ export function connect(config: RemoteConfig) {
     db: getFirestore(app),
     storage: getStorage(app),
     a: { GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged },
-    f: { collection, doc, getDoc, getDocs, limit, orderBy, query, where },
+    f: { collection, doc, getDoc, getDocs, limit, orderBy, query, startAfter, where },
     s: { getBlob, getMetadata, ref, uploadBytesResumable },
   }
 }
