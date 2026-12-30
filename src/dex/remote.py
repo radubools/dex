@@ -101,6 +101,10 @@ LINE_CHARS = 200
 #: pass, so a first backfill spreads out instead of stalling a tick.
 VIEW_EVERY_S = 60.0
 MAX_IDEA_UPLOADS = 40
+#: How many of the backfilled rows one batch mirrors before the queue is read
+#: again: a request submitted during a long backfill is taken within a batch,
+#: not when the pass ends.
+BACKFILL_BATCH = 10
 #: A day of the task graph, in seconds (UTC days), and the cost documents'
 #: chunk sizes: Firestore caps a document at a megabyte, and usage rows are
 #: many where projects are old.
@@ -1183,7 +1187,7 @@ class RemoteBridge:
         if hashes.get(day) == digest:
             return
         hashes[day] = digest
-        writes.append(self.google.update(f"projects/{project}/graph/days/{day}", {
+        writes.append(self.google.update(f"projects/{project}/views/graph/days/{day}", {
             "day": day, "since": start, "until": start + DAY_S,
             "nodes": [_graph_node(n) for n in graph["nodes"]],
             "edges": graph["edges"], "updatedAt": now_utc(),
@@ -1277,7 +1281,7 @@ class RemoteBridge:
         digest = hashlib.sha256(json.dumps([nodes, edges], sort_keys=True, default=str).encode()).hexdigest()
         if digest == state.get("hash"):
             return
-        await self.google.commit([self.google.update(f"projects/{project}/lineage", {
+        await self.google.commit([self.google.update(f"projects/{project}/views/lineage", {
             "nodes": nodes, "edges": edges, "updatedAt": now_utc()})])
         state["hash"] = digest
         await self.settings.set(key, state)
@@ -1302,7 +1306,7 @@ class RemoteBridge:
             await self.settings.set(key, state)
             return
         state["hash"] = digest
-        await self.google.commit([self.google.update(f"projects/{project}/packages", {
+        await self.google.commit([self.google.update(f"projects/{project}/views/packages", {
             "packages": packages, "tags": tags, "updatedAt": now_utc()})])
         await self.settings.set(key, state)
 
@@ -1333,7 +1337,7 @@ class RemoteBridge:
             found = await asyncio.to_thread(scan_files, directory)
             current: dict[str, Any] = records.get(entry["slug"]) or {}
             listing: list[dict[str, Any]] = []
-            prefix = f"projects/{project}/ideas/{entry['slug']}/files"
+            prefix = f"projects/{project}/views/ideas/{entry['slug']}/files"
             for p in sorted(found):
                 size, mtime = found[p]
                 rec = current.get(p)
@@ -1360,7 +1364,7 @@ class RemoteBridge:
             entry["files"] = listing
         digest = hashlib.sha256(json.dumps([entries, log_text], sort_keys=True, default=str).encode()).hexdigest()
         if digest != state.get("hash"):
-            await self.google.commit([self.google.update(f"projects/{project}/ideas", {
+            await self.google.commit([self.google.update(f"projects/{project}/views/ideas", {
                 "log": f"ideas/{project}/IDEAS.md" if log_text is not None else None,
                 "logText": log_text, "ideas": entries, "updatedAt": now_utc()})])
             state["hash"] = digest
@@ -1380,7 +1384,7 @@ class RemoteBridge:
         digest = hashlib.sha256(text.encode()).hexdigest()
         if digest != state.get("guide"):
             state["guide"] = digest
-            writes.append(self.google.update(f"projects/{project}/guide", {
+            writes.append(self.google.update(f"projects/{project}/views/guide", {
                 "text": text, "updatedAt": now_utc()}))
 
         from . import skills as skills_mod  # noqa: PLC0415
@@ -1400,12 +1404,12 @@ class RemoteBridge:
             if docs.get(name) == h:
                 continue
             docs[name] = h
-            writes.append(self.google.update(f"projects/{project}/skilldocs/{name}", {
+            writes.append(self.google.update(f"projects/{project}/views/skilldocs/{skill.name}/{skill.version}", {
                 "name": skill.name, "version": skill.version, "text": body, "updatedAt": now_utc()}))
         digest = hashlib.sha256(json.dumps(entries, sort_keys=True, default=str).encode()).hexdigest()
         if digest != state.get("skills"):
             state["skills"] = digest
-            writes.append(self.google.update(f"projects/{project}/skills", {
+            writes.append(self.google.update(f"projects/{project}/views/skills", {
                 "skills": entries, "updatedAt": now_utc()}))
         state["docs"] = docs
         if writes:
@@ -1448,20 +1452,20 @@ class RemoteBridge:
         writes: list[dict[str, Any]] = []
         chunks = [rows[i:i + COST_ROWS_PER_DOC] for i in range(0, len(rows), COST_ROWS_PER_DOC)]
         for i, chunk in enumerate(chunks):
-            writes.append(self.google.update(f"projects/{project}/costs/rows/{i}", {"rows": [
+            writes.append(self.google.update(f"projects/{project}/views/costs/rows/{i}", {"rows": [
                 {"t": r["task_id"], "h": r["hour"], "s": r["skill"], "c": r["cost_usd"],
                  "i": r["input_tokens"], "cr": r["cache_read_tokens"], "cw": r["cache_write_tokens"],
                  "o": r["output_tokens"], "th": r["thinking_tokens"], "f": bool(r["inferred"])}
                 for r in chunk]}))
         tchunks = [tasks[i:i + COST_TASKS_PER_DOC] for i in range(0, len(tasks), COST_TASKS_PER_DOC)]
         for i, chunk in enumerate(tchunks):
-            writes.append(self.google.update(f"projects/{project}/costs/tasks/{i}", {"tasks": {
+            writes.append(self.google.update(f"projects/{project}/views/costs/tasks/{i}", {"tasks": {
                 t["id"]: {"title": _line(t["title"] or "", 140), "slug": t["slug"], "model": t["model"],
                           "state": t["state"], "createdAt": t["created_at"], "startedAt": t["started_at"],
                           "finishedAt": t["finished_at"], "threadTitle": t["thread_title"],
                           "code": t["code_lines"] or 0, "asset": t["asset_lines"] or 0}
                 for t in chunk}}))
-        writes.append(self.google.update(f"projects/{project}/costs", {
+        writes.append(self.google.update(f"projects/{project}/views/costs", {
             "rowChunks": len(chunks), "taskChunks": len(tchunks), "updatedAt": now_utc()}))
         await self.google.commit(writes)
         state["stamp"] = stamp
@@ -1940,20 +1944,42 @@ class RemoteBridge:
     # mirror ------------------------------------------------------------------
 
     async def mirror_all(self) -> None:
-        # Only rows that are not settled yet: a settled row (everything under
-        # it done and mirrored) would cost a chain query, an events query and
-        # a subtask lookup per tick forever, for nothing. `settled` is un-set
-        # when a task under the tree is live again (TaskStore.create /
-        # TaskStore.set_state).
-        rows = await self.db.pool.fetch(
-            """SELECT task_id, project, last_seq, last_state, files, done, kind, graph_hash, graph_settled, settled
-                 FROM remote_tasks WHERE NOT settled ORDER BY created_at DESC"""
-        )
-        for row in rows:
-            try:
-                await self.mirror(dict(row))
-            except Exception as exc:  # noqa: BLE001 - one task must not stop the others
-                log.warning("remote: mirroring %s failed: %s", row["task_id"], exc, exc_info=True)
+        """Mirror the unsettled rows: requests and game chats first, every
+        cycle, so a task submitted from the page is mirrored within a batch
+        even while a long backfill runs; then a batch of the swept rows,
+        newest first. A row that fails is left for the next pass. The queue is
+        re-read between batches, so a row that arrives mid-pass -- a request,
+        or a settled row a follow-up reopened -- is taken by this pass, not
+        the next one. `settled` rows are skipped: a finished task costs no
+        query per tick, whatever the age of the rest (`TaskStore` un-sets the
+        flag when a task under the tree is live again)."""
+        seen: set[str] = set()
+        failed: set[str] = set()
+        while True:
+            for row in await self.db.pool.fetch(
+                """SELECT task_id, project, last_seq, last_state, files, done, kind, graph_hash, graph_settled, settled
+                     FROM remote_tasks WHERE NOT settled AND request_id <> task_id
+                    ORDER BY created_at DESC"""
+            ):
+                try:
+                    await self.mirror(dict(row))
+                except Exception as exc:  # noqa: BLE001 - one task must not stop the others
+                    log.warning("remote: mirroring %s failed: %s", row["task_id"], exc, exc_info=True)
+            rows = await self.db.pool.fetch(
+                """SELECT task_id, project, last_seq, last_state, files, done, kind, graph_hash, graph_settled, settled
+                     FROM remote_tasks WHERE NOT settled AND request_id = task_id
+                    ORDER BY created_at DESC"""
+            )
+            batch = [r for r in rows if r["task_id"] not in seen and r["task_id"] not in failed][:BACKFILL_BATCH]
+            if not batch:
+                return
+            for row in batch:
+                seen.add(row["task_id"])
+                try:
+                    await self.mirror(dict(row))
+                except Exception as exc:  # noqa: BLE001 - one task must not stop the others
+                    failed.add(row["task_id"])
+                    log.warning("remote: mirroring %s failed: %s", row["task_id"], exc, exc_info=True)
 
     async def chain(self, root: str) -> list[dict[str, Any]]:
         """The root task and every attempt descended from it, oldest first."""

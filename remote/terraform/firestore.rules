@@ -17,14 +17,14 @@ rules_version = '2';
 //                                         each task under it (what it started, at any depth)
 //   projects/<slug>/ontology/graph         the project's knowledge graph
 //                                         (the ontology skill's, for the page's graph view)
-//   projects/<slug>/graph/days/<day>      the task graph, a UTC day at a time
-//   projects/<slug>/lineage               the project's lineage graph
-//   projects/<slug>/packages              the library's package list
-//   projects/<slug>/ideas                 the ideation log and proposals
-//   projects/<slug>/guide                 the project's AGENTS.md, read-only
-//   projects/<slug>/skills                the skills it has on
-//   projects/<slug>/skilldocs/<name>@<v>  each skill's SKILL.md, read-only
-//   projects/<slug>/costs(/rows|tasks/*)  usage rows and the tasks they belong to
+//   projects/<slug>/views/graph/days/<day>   the task graph, a UTC day at a time
+//   projects/<slug>/views/lineage            the project's lineage graph
+//   projects/<slug>/views/packages           the library's package list
+//   projects/<slug>/views/ideas              the ideation log and proposals
+//   projects/<slug>/views/guide              the project's AGENTS.md, read-only
+//   projects/<slug>/views/skills             the skills it has on
+//   projects/<slug>/views/skilldocs/<n>/<v>  each skill's SKILL.md, read-only
+//   projects/<slug>/views/costs(/rows|tasks/*)  usage rows and the tasks they belong to
 //   projects/<slug>/requests/<id>         accepted or rejected, and why
 // Requests and answers go to Pub/Sub, not here.
 service cloud.firestore {
@@ -80,39 +80,25 @@ service cloud.firestore {
         allow get: if granted(project);
       }
 
-      // The page views mirrored beside the tasks: the task graph a day at a
-      // time, the lineage, the library, the ideas, the guide and the skills'
-      // docs (read-only there), and the costs. Read-only for people, as all
-      // of it is: only local dex writes it.
-      match /graph/days/{day} {
+      // The project's page views, mirrored by local dex (remote.py): the task
+      // graph a day at a time, the lineage, the library, the ideas, the guide
+      // and the skills' docs (read-only there), and the costs. Read-only for
+      // people, as all of it is: only local dex writes it. Flat matches, one
+      // per depth: a nested match would concatenate and not line up.
+      match /views/{view} {
+        allow get: if granted(project);
+      }
+      match /views/graph/days/{day} {
         allow get, list: if granted(project);
       }
-      match /lineage {
+      match /views/skilldocs/{name}/{version} {
         allow get: if granted(project);
       }
-      match /packages {
+      match /views/costs/rows/{chunk} {
         allow get: if granted(project);
       }
-      match /ideas {
+      match /views/costs/tasks/{chunk} {
         allow get: if granted(project);
-      }
-      match /guide {
-        allow get: if granted(project);
-      }
-      match /skills {
-        allow get: if granted(project);
-      }
-      match /skilldocs/{doc} {
-        allow get: if granted(project);
-      }
-      match /costs {
-        allow get: if granted(project);
-        match /rows/{chunk} {
-          allow get: if granted(project);
-        }
-        match /tasks/{chunk} {
-          allow get: if granted(project);
-        }
       }
 
       // list: the page queries `where email == <me>`, which this proves.

@@ -30,6 +30,12 @@ service firebase.storage {
       allow read: if granted(project);
     }
 
+    // An idea's small documents (its explanation, its SPEC), uploaded by
+    // local dex beside the ideas list that names them.
+    match /projects/{project}/views/ideas/{slug}/files/{path=**} {
+      allow read: if granted(project);
+    }
+
     // Attachments, uploaded by their sender as soon as they are picked, each
     // named by its SHA-256 (the attachment id a request carries): their own
     // area only, new files only, 100 MB each. Reading lets the page skip a

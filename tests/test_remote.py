@@ -105,6 +105,16 @@ def test_config_absent_means_no_bridge(tmp_path: Path):
 class FakeGoogle:
     """Firestore, Pub/Sub and Storage, in memory."""
 
+    @staticmethod
+    def _document(path: str) -> str:
+        """The real API rejects a document name that does not end on a
+        document: segments alternate collection and document, so a document
+        path has an even number of them. The fake must fail like the real
+        one, or a wrong path passes the tests and fails in production."""
+        if len(path.split("/")) % 2:
+            raise ValueError(f"not a document path: {path}")
+        return path
+
     def __init__(self) -> None:
         self.docs: dict[str, dict[str, Any]] = {}
         self.queue: dict[str, list[dict[str, Any]]] = {}
@@ -119,12 +129,16 @@ class FakeGoogle:
         return path
 
     async def get_doc(self, path: str):
+        self._document(path)
         return self.docs.get(path)
 
     def update(self, path, fields, mask=None):
+        self._document(path)
         return {"path": path, "fields": fields, "mask": mask}
 
     async def commit(self, writes):
+        for w in writes:
+            self._document(w["path"])
         self.commits.append(writes)
         for w in writes:
             doc = self.docs.setdefault(w["path"], {})
@@ -1037,11 +1051,11 @@ async def test_costs_mirror_as_raw_rows_and_the_tasks_they_belong_to(bridge, db)
         """INSERT INTO task_usage (task_id, hour, skill, cost_usd, input_tokens, output_tokens)
            VALUES ($1, now() - interval '1 hour', '', 0.25, 1000, 200)""", task.id)
     await made.mirror_costs("ml")
-    doc = google.docs["projects/ml/costs"]
+    doc = google.docs["projects/ml/views/costs"]
     assert doc["rowChunks"] == 1 and doc["taskChunks"] == 1
-    [row] = google.docs["projects/ml/costs/rows/0"]["rows"]
+    [row] = google.docs["projects/ml/views/costs/rows/0"]["rows"]
     assert (row["t"], row["c"], row["i"], row["o"]) == (task.id, 0.25, 1000, 200)
-    listed = google.docs["projects/ml/costs/tasks/0"]["tasks"][task.id]
+    listed = google.docs["projects/ml/views/costs/tasks/0"]["tasks"][task.id]
     assert listed["title"] == "Fit" and listed["model"] == "opus" and listed["state"] == "succeeded"
     # Nothing changed: nothing recomputed.
     before = len(google.commits)
@@ -1054,9 +1068,19 @@ async def test_the_guide_and_the_skills_list_are_mirrored(bridge, db, config):
     guide = config.assets_dir / "ml" / "AGENTS.md"
     guide.parent.mkdir(parents=True, exist_ok=True)
     guide.write_text("# The guide\n\nRead me.\n")
+    # A skill the project has on, with a doc: its SKILL.md is mirrored too,
+    # under its own name and version -- a path shape the fake now checks.
+    skill = config.workspace / "skills" / "greet" / "abc123"
+    skill.mkdir(parents=True)
+    (skill / "skill.json").write_text("{}")
+    (skill / "SKILL.md").write_text("# Greet\n\nSay hi.\n")
+    (config.project_dir("ml") / "skills.json").write_text(json.dumps({"skills": {"greet": "abc123"}}))
     await made.mirror_guide("ml")
-    assert google.docs["projects/ml/guide"]["text"] == "# The guide\n\nRead me.\n"
-    assert google.docs["projects/ml/skills"]["skills"] == []    # no skills on in the test workspace
+    assert google.docs["projects/ml/views/guide"]["text"] == "# The guide\n\nRead me.\n"
+    skills = google.docs["projects/ml/views/skills"]["skills"]
+    assert [s["name"] for s in skills] == ["greet"] and skills[0]["doc"] is True
+    doc = google.docs["projects/ml/views/skilldocs/greet/abc123"]
+    assert doc["text"] == "# Greet\n\nSay hi.\n" and doc["version"] == "abc123"
     before = len(google.commits)
     await made.mirror_guide("ml")
     assert len(google.commits) == before                        # unchanged: nothing written
@@ -1069,7 +1093,7 @@ async def test_the_library_mirror_lists_the_packages_on_disk(bridge, db, config)
     (pkg / "manifest.json").write_text(json.dumps({"title": "Wave form", "tags": ["type:animation"]}))
     (pkg / "a.py").write_text("x")
     await made.mirror_packages("ml")
-    doc = google.docs["projects/ml/packages"]
+    doc = google.docs["projects/ml/views/packages"]
     [entry] = doc["packages"]
     assert entry["slug"] == "wave-form" and entry["displayName"] == "Wave form"
     assert entry["files"] == 2 and entry["taskId"] is None and entry["path"] == "ml/wave-form"
@@ -1085,14 +1109,14 @@ async def test_the_ideas_mirror_carries_the_list_the_log_and_the_files(bridge, d
     os.utime(idea / "explanation.md", (old, old))
     (config.ideas_dir / "ml" / "IDEAS.md").write_text("# Ideas\n")
     await made.mirror_ideas("ml")
-    doc = google.docs["projects/ml/ideas"]
+    doc = google.docs["projects/ml/views/ideas"]
     [entry] = doc["ideas"]
     assert entry["slug"] == "wave-problem" and entry["displayName"] == "wave-problem"
     assert entry["tags"] == ["origin:ideation"] and entry["path"] == "ideas/ml/wave-problem"
     assert doc["log"] == "ideas/ml/IDEAS.md" and doc["logText"] == "# Ideas\n"
     [f] = entry["files"]
     assert f["path"] == "explanation.md" and f["available"] is True and f["url"]
-    assert google.objects["projects/ml/ideas/wave-problem/files/explanation.md"] == b"Why.\n"
+    assert google.objects["projects/ml/views/ideas/wave-problem/files/explanation.md"] == b"Why.\n"
 
 
 async def test_the_task_graph_is_mirrored_a_day_at_a_time(bridge, db):
@@ -1103,7 +1127,7 @@ async def test_the_task_graph_is_mirrored_a_day_at_a_time(bridge, db):
                                            state=TaskState.SUCCEEDED))
     await made.mirror_graph_days("ml")
     day = datetime.now(timezone.utc).date().isoformat()
-    doc = google.docs[f"projects/ml/graph/days/{day}"]
+    doc = google.docs[f"projects/ml/views/graph/days/{day}"]
     assert any(n["id"] == task.id and n["title"] == "Fit" for n in doc["nodes"])
     # Nothing changed: nothing rewritten.
     before = len(google.commits)
@@ -1135,3 +1159,61 @@ async def test_swept_tasks_mirror_no_thoughts_and_no_file_content(bridge, db):
     steps = [d for p, d in google.docs.items()
              if p.startswith(f"projects/ml/tasks/{task.id}/events/") and d.get("kind") == "step"]
     assert [d["text"] for d in steps] == ["Write a.py"]
+
+
+async def test_a_page_task_is_mirrored_before_the_backfill(bridge, db, monkeypatch):
+    """A request submitted while a long backfill runs must not wait for the
+    pass to end: page and chat rows go first, every cycle, whatever their
+    age against the rows being backfilled."""
+    from dex.models import Task
+
+    made, google, manager, _ = bridge
+    _authorise(google, "op@x.com", "admin")
+    google.request("ml", "req-0080", token="op@x.com|u1", title="Fresh", problem="Fresh task")
+    await made.poll("ml")
+    page_row = await db.pool.fetchval("SELECT task_id FROM remote_tasks")
+    olds = [(await manager.tasks.create(Task(problem="p", title=f"Old {i}", slug=f"old-{i}", project="ml",
+                                             state=TaskState.SUCCEEDED))).id for i in range(5)]
+    await made.sweep_tasks("ml")
+    order: list[str] = []
+
+    async def record(row):
+        order.append(row["task_id"])
+
+    monkeypatch.setattr(made, "mirror", record)
+    await made.mirror_all()
+    # The request first, every cycle: with `mirror` stubbed no row settles, so
+    # the page row is taken again once the backfill is exhausted -- what matters
+    # is that it precedes every backfilled row, whatever their age.
+    assert order[0] == page_row
+    assert set(order[:6]) == {page_row, *olds}
+
+
+async def test_a_row_added_during_the_pass_is_mirrored_by_it(bridge, db, monkeypatch):
+    """The queue is re-read between batches: a row that arrives while the
+    pass is working -- a request pulled mid-backfill, or a settled row a
+    follow-up reopened -- is taken by this pass, not the next one."""
+    from dex.models import Task
+
+    made, google, manager, _ = bridge
+    for i in range(12):  # more than one batch
+        await manager.tasks.create(Task(problem="p", title=f"Old {i}", slug=f"mid-{i}", project="ml",
+                                        state=TaskState.SUCCEEDED))
+    await made.sweep_tasks("ml")
+    seen: list[str] = []
+    late: str | None = None
+
+    async def inject(row):
+        nonlocal late
+        seen.append(row["task_id"])
+        if len(seen) == 3 and late is None:
+            task = await manager.tasks.create(Task(problem="p", title="Late", slug="late-arrival",
+                                                   project="ml", state=TaskState.SUCCEEDED))
+            await db.pool.execute(
+                "INSERT INTO remote_tasks (task_id, project, request_id, email, kind)"
+                " VALUES ($1, 'ml', $1, '', 'task')", task.id)
+            late = task.id
+
+    monkeypatch.setattr(made, "mirror", inject)
+    await made.mirror_all()
+    assert late is not None and late in seen

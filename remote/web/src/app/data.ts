@@ -424,7 +424,7 @@ export type TodoDecision = {
 
 export async function packagesOf(slug: string): Promise<{ packages: PackageEntry[]; tags: TagCount[] }> {
   const { f, db } = fb
-  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'packages'))).data()
+  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'views', 'packages'))).data()
   return {
     packages: (data?.packages ?? []) as PackageEntry[],
     tags: (data?.tags ?? []) as TagCount[],
@@ -435,7 +435,7 @@ export async function ideasOf(
   slug: string,
 ): Promise<{ log: string | null; logText: string | null; ideas: PackageEntry[] }> {
   const { f, db } = fb
-  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'ideas'))).data()
+  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'views', 'ideas'))).data()
   return {
     // The row in the list is the log's path, as local dex names it; the text
     // beside it is what this page renders when the row is opened.
@@ -447,7 +447,7 @@ export async function ideasOf(
 
 export async function lineageOf(slug: string): Promise<TaskGraph> {
   const { f, db } = fb
-  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'lineage'))).data()
+  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'views', 'lineage'))).data()
   return {
     project: slug,
     nodes: (data?.nodes ?? []) as TaskGraph['nodes'],
@@ -458,21 +458,21 @@ export async function lineageOf(slug: string): Promise<TaskGraph> {
 /** The skills this project has on, with whether each has a doc. */
 export async function skillsOf(slug: string): Promise<SkillVersion[]> {
   const { f, db } = fb
-  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'skills'))).data()
+  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'views', 'skills'))).data()
   return (data?.skills ?? []) as SkillVersion[]
 }
 
 /** The project's guide (its AGENTS.md), as mirrored; null until it is. */
 export async function guideOf(slug: string): Promise<string | null> {
   const { f, db } = fb
-  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'guide'))).data()
+  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'views', 'guide'))).data()
   return typeof data?.text === 'string' ? data.text : null
 }
 
 /** One skill's SKILL.md, as mirrored; null until it is. */
 export async function skillDocOf(slug: string, name: string, version: string): Promise<string | null> {
   const { f, db } = fb
-  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'skilldocs', `${name}@${version}`))).data()
+  const data = (await f.getDoc(f.doc(db, 'projects', slug, 'views', 'skilldocs', name, version))).data()
   return typeof data?.text === 'string' ? data.text : null
 }
 
@@ -488,7 +488,7 @@ export async function graphDaysOf(slug: string, since: number, until: number): P
     days.push(dayOf(at))
   }
   const docs = await Promise.all(
-    days.map((d) => f.getDoc(f.doc(db, 'projects', slug, 'graph', 'days', d))),
+    days.map((d) => f.getDoc(f.doc(db, 'projects', slug, 'views', 'graph', 'days', d))),
   )
   return docs.filter((d) => d.exists()).map((d) => d.data() as GraphDay)
 }
@@ -500,15 +500,15 @@ export async function costsOf(
   slug: string,
 ): Promise<{ rows: UsageRow[]; tasks: Record<string, CostTaskInfo> } | null> {
   const { f, db } = fb
-  const main = (await f.getDoc(f.doc(db, 'projects', slug, 'costs'))).data()
+  const main = (await f.getDoc(f.doc(db, 'projects', slug, 'views', 'costs'))).data()
   if (!main) return null
   const rows: UsageRow[] = []
   const tasks: Record<string, CostTaskInfo> = {}
   const [rowDocs, taskDocs] = await Promise.all([
     Promise.all(Array.from({ length: (main.rowChunks as number) || 0 }, (_, i) =>
-      f.getDoc(f.doc(db, 'projects', slug, 'costs', 'rows', String(i))))),
+      f.getDoc(f.doc(db, 'projects', slug, 'views', 'costs', 'rows', String(i))))),
     Promise.all(Array.from({ length: (main.taskChunks as number) || 0 }, (_, i) =>
-      f.getDoc(f.doc(db, 'projects', slug, 'costs', 'tasks', String(i))))),
+      f.getDoc(f.doc(db, 'projects', slug, 'views', 'costs', 'tasks', String(i))))),
   ])
   for (const d of rowDocs) rows.push(...((d.data()?.rows ?? []) as UsageRow[]))
   for (const d of taskDocs) Object.assign(tasks, (d.data()?.tasks ?? {}) as Record<string, CostTaskInfo>)

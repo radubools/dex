@@ -33,6 +33,7 @@ Tasks run on your machines exactly like any other dex task.
 | Queue | Pub/Sub `dex-tasks` | authorised users (IAM, synced by dex) | local dex |
 | Attachments | `dex-remote-files/projects/<p>/attachments/<uid>/<sha256>` | their sender | sender, local dex |
 | Results | `dex-remote-files/projects/<p>/tasks/<id>/files/…` (+ `view/` tables) | local dex | users granted the project (download URLs in the task's file list) |
+| Idea documents | `dex-remote-files/projects/<p>/views/ideas/<slug>/files/…` | local dex | users granted the project (URLs in the ideas document) |
 | Widget bundles | `dex-remote-files/projects/<p>/widgets/<skill>/<version>/<widget>/<build>.js` | local dex | users granted the project (same) |
 
 Local dex uses one service account, `dex-local`, with full read/write on

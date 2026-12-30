@@ -90,7 +90,7 @@ steps fill in over the passes after.
 `mirror_views` mirrors, per served project, each digest-gated in a
 `remote_views:<slug>:<view>` setting:
 
-- **The task graph, a day at a time** (`graph/days/<YYYY-MM-DD>`, UTC days):
+- **The task graph, a day at a time** (`views/graph/days/<YYYY-MM-DD>`, UTC days):
   the chains with an attempt created in that day — the window the page's graph
   view asks its own server for, stepped back a day. Today's and yesterday's
   days recompute every tick (the page's windows straddle the day line), the
@@ -98,21 +98,21 @@ steps fill in over the passes after.
   day, for a re-run that changes an old day's node without an event in it. A
   window straddling two days merges both: a superset of the local sliding
   24-hour window.
-- **The lineage** (`lineage`): the tasks a lineage link touches and the links
+- **The lineage** (`views/lineage`): the tasks a lineage link touches and the links
   between them, whatever their age, as `/api/lineage` builds them.
-- **The library** (`packages`): every package in the project's assets, as
+- **The library** (`views/packages`): every package in the project's assets, as
   `/api/packages` builds it — the disk walk in a thread, at most once a minute.
   A package's files are the task's mirrored files: the row carries the task
   that made it.
-- **The ideas** (`ideas`): the list and the log's text, as `/api/ideas` builds
+- **The ideas** (`views/ideas`): the list and the log's text, as `/api/ideas` builds
   them, plus each idea's small documents uploaded to the bucket the way a
   package's are — the page's idea detail reads its explanation and SPEC from
   there. Uploads are budgeted at 40 a pass, so a first backfill spreads out.
-- **The guide and the skills** (`guide`, `skills`, `skilldocs/<name>@<version>`):
+- **The guide and the skills** (`views/guide`, `views/skills`, `views/skilldocs/<name>/<version>`):
   the project's AGENTS.md and the skills it has on, each with its SKILL.md —
   read-only on the page; editing stays in dex, where a skill's doc is published
   as a new version.
-- **The costs** (`costs`, `costs/rows/<i>`, `costs/tasks/<i>`): the raw usage
+- **The costs** (`views/costs`, `views/costs/rows/<i>`, `views/costs/tasks/<i>`): the raw usage
   rows and the task fields the drill-down lists, chunked (Firestore caps a
   document at a megabyte; old projects have many rows). Nothing is rolled up
   here: the page's dashboard — dex's own `CostDashboard` — builds its totals,
@@ -143,7 +143,7 @@ components. `remote/web/vite.app.config.ts` imports `web/src/components/` —
 `../assetChanges` to `remote/web/src/app/viewers/` and building their CSS from
 `web/src/styles.css` (rules naming a class those files use, scoped under
 `.dex-viewer`). The shim answers the views' calls from the mirrored documents
-(`graph/days`, `lineage`, `packages`, `ideas`, `costs`, and the task
+(`views/graph`, `views/lineage`, `views/packages`, `views/ideas`, `views/costs`, and the task
 documents), with the shapes api.ts's own, so the components are unchanged;
 the viewers' file calls are answered from the bucket. Files sit under a
 made-up root `pkg/` — the shim's file map is per root now, so an overlay's
