@@ -953,6 +953,10 @@ class RemoteBridge:
         #: The mirror pass, run beside the loop: a long one (a first backfill of
         #: many subtasks' events) must not hold up new requests.
         self._mirroring: asyncio.Task[None] | None = None
+        #: The live mirror, on its own beat beside the loop: the loop's other
+        #: work can take longer than a tick, and a running task's turns must
+        #: not wait for it.
+        self._live_runtime: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
         self._last_access = 0.0
         self.verifier: Any = None
@@ -980,6 +984,7 @@ class RemoteBridge:
         self.google = self.google or Google(self.remote)
         self.verifier = self.verifier or TokenVerifier(self.remote.gcp_project, self.google.http)
         self._runtime = asyncio.create_task(self._loop(), name="dex-remote-bridge")
+        self._live_runtime = asyncio.create_task(self._live_loop(), name="dex-remote-live")
 
     async def stop(self) -> None:
         if self._mirroring:
@@ -987,6 +992,11 @@ class RemoteBridge:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._mirroring
             self._mirroring = None
+        if self._live_runtime:
+            self._live_runtime.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._live_runtime
+            self._live_runtime = None
         if self._runtime:
             self._runtime.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -1013,6 +1023,22 @@ class RemoteBridge:
             self._wake.clear()
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), TICK_S)
+
+    async def _live_loop(self) -> None:
+        """The live mirror on its own beat, beside the bridge loop: the loop's
+        other work — the pulls, the sweeps, the views and the costs — can take
+        longer than a tick, and a running task's turns must reach the page
+        within TICK_S of being written, whatever that work costs. It does not
+        share the loop's `_wake`: a switch flipped now lands on the next beat,
+        fifteen seconds out at the worst, like everything else on it."""
+        while True:
+            try:
+                await self.mirror_live(await self.enabled_projects())
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - keep the beat; say what failed
+                log.warning("remote: live mirror failed: %s", exc)
+            await asyncio.sleep(TICK_S)
 
     # one pass ----------------------------------------------------------------
 
@@ -1043,10 +1069,6 @@ class RemoteBridge:
                 await self.mirror_views(project)
             except Exception as exc:  # noqa: BLE001 - the views wait for the next tick
                 log.warning("remote: project views for %s failed: %s", project, exc)
-        # The tasks running here get their turns mirrored now, not when the
-        # backfill pass happens to reach them: the page sees each turn within
-        # a tick of it being written.
-        await self.mirror_live(enabled)
         self.status.last_poll = time.time()
         # Mirroring runs on its own: requests keep being pulled every tick while
         # a long pass is still writing, and the next pass starts once it ends.
@@ -1979,15 +2001,15 @@ class RemoteBridge:
     # mirror ------------------------------------------------------------------
 
     async def mirror_live(self, enabled: list[str]) -> None:
-        """The rows of the tasks this machine is running, every tick: a running
-        task's steps and files reach the page within a tick of each turn being
-        written, instead of whenever the hours-long backfill pass happens to
-        reach the row. A task parked on a question is live too -- its runner is
-        suspended on the answer, not gone -- so the question waits for an
-        answer on the page no longer. The mirror pass skips these rows while
-        the live pass holds them (`_hot`), so one row never has two writers;
-        when the task finishes the row leaves the live set and the pass picks
-        it up for its last events and its settle."""
+        """The rows of the tasks this machine is running, on the live loop's
+        beat: a running task's steps and files reach the page within a beat of
+        each turn being written, instead of whenever the hours-long backfill
+        pass happens to reach the row. A task parked on a question is live too
+        -- its runner is suspended on the answer, not gone -- so the question
+        waits for an answer on the page no longer. The mirror pass skips these
+        rows while the live pass holds them (`_hot`), so one row never has two
+        writers; when the task finishes the row leaves the live set and the
+        pass picks it up for its last events and its settle."""
         if not enabled:
             return
         live = [task.id for task in self.tasks.live.values()]

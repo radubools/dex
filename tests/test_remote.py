@@ -1082,6 +1082,17 @@ async def test_a_running_task_reaches_the_page_within_a_tick(bridge, db, monkeyp
     assert await db.pool.fetchval("SELECT settled FROM remote_tasks WHERE task_id = $1", task.id) is True
 
 
+async def test_the_live_loop_beats_on_its_own_and_stops_with_the_bridge(bridge):
+    """The live mirror is a loop beside the bridge loop — the loop's pulls,
+    sweeps, views and costs can take longer than a tick, and a running task's
+    turns must not wait for them — and stop() takes it down with the rest."""
+    made, *_ = bridge
+    made._live_runtime = asyncio.create_task(made._live_loop(), name="test-live")
+    await asyncio.sleep(0)  # it starts, mirrors (nothing is live), and sleeps
+    await made.stop()
+    assert made._live_runtime is None
+
+
 async def test_an_idea_is_approved_or_rejected_from_the_page(bridge, db, config):
     """The decision runs dex's own call, and its outcome -- the badge, or the
     refusal and why -- is written to the task's `todoDecision` document."""
