@@ -56,6 +56,10 @@ function viewerSources(): string[] {
   visit(join(web, 'components', 'PackageLibrary.tsx'))
   visit(join(web, 'components', 'CostDashboard.tsx'))
   visit(join(web, 'components', 'Markdown.tsx'))
+  // The toggle lives beside the components, not in them: TaskGraph and
+  // LineageView reach it by a `../` import the walk below does not follow,
+  // and without its source here its rules would not be extracted.
+  visit(join(web, 'LineageToggle.tsx'))
   return [...seen.values()]
 }
 

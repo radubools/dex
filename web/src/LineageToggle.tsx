@@ -33,16 +33,18 @@ export function setLineageShown(on: boolean) {
   for (const fn of subs) fn()
 }
 
-/** The toggle: a dotted swatch and the word, dimmed while the arrows are hidden. */
+/** The toggle: a real checkbox, so its state is never in doubt — the dotted
+ *  swatch shows what it draws, and the pill's border and text brighten while
+ *  the arrows are on. The whole pill is the label: the word and the swatch
+ *  toggle it too. */
 export function LineageToggle() {
   const on = useLineageShown()
   return (
-    <button type="button"
-            className={`lineage-toggle${on ? ' on' : ''}`}
-            aria-pressed={on}
-            title={on ? 'Hide the dotted lineage arrows' : 'Show the dotted lineage arrows'}
-            onClick={() => setLineageShown(!on)}>
-      <span className="swatch" aria-hidden="true" /> lineage
-    </button>
+    <label className={`lineage-check${on ? ' on' : ''}`}
+           title={on ? 'Hide the dotted lineage arrows' : 'Show the dotted lineage arrows'}>
+      <input type="checkbox" checked={on} onChange={(e) => setLineageShown(e.target.checked)} />
+      <span className="swatch" aria-hidden="true" />
+      lineage
+    </label>
   )
 }

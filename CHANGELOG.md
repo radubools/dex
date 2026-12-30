@@ -6,6 +6,9 @@ changes to destiny, the other dex instance.
 
 ## 2026-12-29
 
+- **The lineage toggle is a real checkbox.** On the task graph, the Lineage view and the task panel's Lineage tab, the control was a button whose only on/off cue was a dimmed dotted swatch — and on dex-remote it was unstyled altogether, because the viewer CSS extractor did not follow the `../LineageToggle` import to its source. It is a pill with a checkbox inside now: the checked state is the checkbox's own, the border and text brighten while the arrows are on, and the whole pill is the label — the word and the swatch toggle it too. The remote build extracts the toggle's rules (its source is visited explicitly).
+  Files: `web/src/LineageToggle.tsx`, `web/src/styles.css`, `remote/web/vite.app.config.ts`
+
 - **A deep link survives a refresh.** Hosting serves the same page at every path — its rewrite sends what it does not find to index.html — and the build's relative URLs resolved against the path: at `/ml/chat`, `./assets/x.js` was asked at `/ml/assets/x.js`, the rewrite answered with index.html, and the browser tried to run HTML as the script — a blank page at every deep path, the base URL and click navigation unaffected. The copy deployed to Hosting now carries `<base href="/">` — injected by deploy.sh between the bucket upload and the Hosting deploy — so the relative URLs (the script, the stylesheet, the shell's config fetch) resolve from the root, at any depth. The bucket copy keeps the build's relative paths: it serves one fixed path, and deep links are a Hosting feature.
   Files: `remote/deploy.sh`
 

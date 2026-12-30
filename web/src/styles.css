@@ -2078,12 +2078,14 @@ td.clipped:hover { color: var(--accent); }
 .zoom-pct { font-size: 11px; color: var(--muted); min-width: 4.5ch; text-align: center; font-variant-numeric: tabular-nums; }
 
 /* The lineage toggle: a dotted swatch and the word, dimmed while hidden. */
-.lineage-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px;
+/* The lineage toggle: a real checkbox in a pill — the checked state is the
+   checkbox's own, and the border and text brighten while the arrows are on. */
+.lineage-check { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 6px;
   border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--muted);
-  font-size: 12px; cursor: pointer; }
-.lineage-toggle .swatch { width: 18px; height: 0; border-top: 2px dotted currentColor; }
-.lineage-toggle.on { color: #d5d9e2; }
-.lineage-toggle:not(.on) { opacity: 0.6; }
+  font-size: 12px; cursor: pointer; user-select: none; }
+.lineage-check input { margin: 0; width: 13px; height: 13px; accent-color: var(--accent); cursor: pointer; }
+.lineage-check .swatch { width: 18px; height: 0; border-top: 2px dotted currentColor; }
+.lineage-check.on { color: #d5d9e2; border-color: var(--accent); }
 .tab-tools { display: flex; justify-content: flex-end; margin-bottom: 6px; }
 
 /* The card: labelled rows, left-aligned — every value says what it is. */
