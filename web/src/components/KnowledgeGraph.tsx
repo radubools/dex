@@ -261,7 +261,7 @@ function EpochFilter({ graph, chosen, onChange }: {
 }
 
 /** What one entity is, beside the graph: its fields, and its relations one by one. */
-function NodeDetail({ node, graph, onClose }: {
+export function NodeDetail({ node, graph, onClose }: {
   node: TaskGraphNode
   graph: KgGraph
   onClose: () => void
@@ -305,12 +305,17 @@ function NodeDetail({ node, graph, onClose }: {
   )
 }
 
-export function KnowledgeGraph({ project, load, refreshMs = 30_000 }: {
+export function KnowledgeGraph({ project, load, refreshMs = 30_000, selected, onSelect }: {
   project: string
   /** Where the graph comes from: `/api/kg` here, the mirrored copy on dex-remote. */
   load: (project: string) => Promise<KgGraph>
   /** How often to ask again; the graph changes when a task writes to it. */
   refreshMs?: number
+  /** The caller draws the detail itself (dex-remote's right pane): pass the
+   *  selection and `onSelect`, and the built-in popup stays out of it. With
+   *  neither, the detail opens beside the graph, as it does here. */
+  selected?: string | null
+  onSelect?: (id: string | null) => void
 }) {
   const [graph, setGraph] = useState<KgGraph | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -319,7 +324,13 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000 }: {
   const [authors, setAuthors] = useState<string[]>([])
   const [epochs, setEpochs] = useState<string[]>([])
   const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState<string | null>(null)
+  const [innerSelected, setInnerSelected] = useState<string | null>(null)
+  const controlled = selected !== undefined
+  const selectedId = controlled ? selected : innerSelected
+  const select = useCallback((id: string | null) => {
+    if (controlled) onSelect?.(id)
+    else setInnerSelected(id)
+  }, [controlled, onSelect])
   const [host, room] = useRoom()
   // The caller's loader changes identity on every render; read it at fetch
   // time instead of redrawing for it (the task graph does the same with its
@@ -335,7 +346,7 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000 }: {
         .catch((e: Error) => live && setError(e.message))
     }
     setGraph(null)
-    setSelected(null)
+    select(null)
     fetchGraph()
     const timer = setInterval(fetchGraph, refreshMs)
     return () => { live = false; clearInterval(timer) }
@@ -353,10 +364,10 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000 }: {
   // reader's own zoom and the fit button are there when they want them.
   const zoom = useZoom(boards, room, 1)
 
-  const selectedNode = graph?.nodes.find((n) => n.id === selected) ?? null
+  const selectedNode = graph?.nodes.find((n) => n.id === selectedId) ?? null
   const open = useCallback((node: TaskGraphNode) => {
-    setSelected((cur) => (cur === node.id ? null : node.id))
-  }, [])
+    select(selectedId === node.id ? null : node.id)
+  }, [select, selectedId])
 
   return (
     <section className="task-graph kg-view" aria-label="Knowledge graph">
@@ -399,11 +410,11 @@ export function KnowledgeGraph({ project, load, refreshMs = 30_000 }: {
           <div ref={host} className="task-graph-canvas" hidden={!shown?.nodes.length}>
             {boards.map((board) => (
               <GroupBoard key={board.key} board={board} scale={zoom.scale}
-                          activeTaskId={selected} onOpen={open} />
+                          activeTaskId={selectedId} onOpen={open} />
             ))}
           </div>
-          {selectedNode && graph && (
-            <NodeDetail node={selectedNode} graph={graph} onClose={() => setSelected(null)} />
+          {selectedNode && graph && !controlled && (
+            <NodeDetail node={selectedNode} graph={graph} onClose={() => select(null)} />
           )}
         </div>
         {/* The description is guidance for an empty graph; with entities on

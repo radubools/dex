@@ -110,7 +110,9 @@ its first pass, its older steps fill in over the passes after.
 - **The ideas** (`views/ideas`): the list and the log's text, as `/api/ideas` builds
   them, plus each idea's small documents uploaded to the bucket the way a
   package's are — the page's idea detail reads its explanation and SPEC from
-  there. Uploads are budgeted at 40 a pass, so a first backfill spreads out.
+  there, from the entry's `uploads` list (`files` stays the count the library
+  lists by; a list there would crash the row that renders it). Uploads are
+  budgeted at 40 a pass, so a first backfill spreads out.
 - **The guide and the skills** (`views/guide`, `views/skills`, `views/skilldocs/<name>/<version>`):
   the project's AGENTS.md and the skills it has on, each with its SKILL.md —
   read-only on the page; editing stays in dex, where a skill's doc is published
@@ -149,8 +151,9 @@ components. `remote/web/vite.app.config.ts` imports `web/src/components/` —
 (`views/graph`, `views/lineage`, `views/packages`, `views/ideas`, `views/costs`, and the task
 documents), with the shapes api.ts's own, so the components are unchanged;
 the viewers' file calls are answered from the bucket. Files sit under a
-made-up root `pkg/` — the shim's file map is per root now, so an overlay's
-package (`lib/`) or idea's documents (`idea/`) do not clobber the open task's.
+made-up root `pkg/` — the shim's file map is per root now, so a package open
+in the right pane (`lib/`) or an idea's documents (`idea/`) do not clobber the
+open task's.
 `sync_files` supplies what dex's server answers on request: a Firebase download
 token per object (the URL is in the task's `files` list, readable only by
 people granted the project), the widget per file (`widgets.resolve_many` on the
@@ -160,10 +163,13 @@ rows a sheet, 8 MB) and animation info (`animation.describe`; a GIF gets no
 sections and one speed, as re-timing is server-side). Mermaid loads from
 jsDelivr at dex's version, because the bundle is one module imported from a
 blob URL and cannot load chunks of its own. The page itself is three panes —
-an always-visible side menu, the master view, and a right pane that holds only
-a task's detail — with draggable dividers (`web/src/split.ts`, imported as it
-is); a phone stacks them, the menu a strip across the top and the task pane
-covering the page while a task is open.
+an always-visible side menu, the master view, and a right pane that holds the
+detail of whatever is selected: a task's steps and files, a library package or
+an idea's documents (with the idea's decision), a knowledge-graph entity (the
+graph's own detail card, which the component draws beside itself only when the
+caller does not take the selection), or the ideas log — with draggable dividers
+(`web/src/split.ts`, imported as it is); a phone stacks them, the menu a strip
+across the top and the right pane covering the page while something is open.
 
 ## Knowledge graph
 

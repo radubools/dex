@@ -1361,7 +1361,10 @@ class RemoteBridge:
                 current[p] = [size, mtime, url]
                 listing.append({"path": p, "size": size, "available": True, "object": name, "url": url})
             records[entry["slug"]] = {p: v for p, v in current.items() if p in found}
-            entry["files"] = listing
+            # `files` is the count the library lists by; the uploaded documents
+            # are their own field -- a list there would crash the row that
+            # renders the count.
+            entry["uploads"] = listing
         digest = hashlib.sha256(json.dumps([entries, log_text], sort_keys=True, default=str).encode()).hexdigest()
         if digest != state.get("hash"):
             await self.google.commit([self.google.update(f"projects/{project}/views/ideas", {

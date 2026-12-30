@@ -1114,7 +1114,10 @@ async def test_the_ideas_mirror_carries_the_list_the_log_and_the_files(bridge, d
     assert entry["slug"] == "wave-problem" and entry["displayName"] == "wave-problem"
     assert entry["tags"] == ["origin:ideation"] and entry["path"] == "ideas/ml/wave-problem"
     assert doc["log"] == "ideas/ml/IDEAS.md" and doc["logText"] == "# Ideas\n"
-    [f] = entry["files"]
+    # The count the library lists by stays a count; the uploaded documents are
+    # their own field (a list in `files` would crash the row that renders it).
+    assert entry["files"] == 1
+    [f] = entry["uploads"]
     assert f["path"] == "explanation.md" and f["available"] is True and f["url"]
     assert google.objects["projects/ml/views/ideas/wave-problem/files/explanation.md"] == b"Why.\n"
 

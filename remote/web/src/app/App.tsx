@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AssetView, FileGroups, WidgetSlideshow } from '../../../../web/src/components/Viewer'
 import { FamilyGraph } from '../../../../web/src/components/FamilyGraph'
-import { KnowledgeGraph } from '../../../../web/src/components/KnowledgeGraph'
+import { KnowledgeGraph, NodeDetail } from '../../../../web/src/components/KnowledgeGraph'
 import { useSplit, useViewport } from '../../../../web/src/split'
 import type { KgGraph, TaskGraph as DexGraph, TaskGraphNode } from '../../../../web/src/types'
 import type { ViewerTarget } from '../../../../web/src/components/Viewer'
@@ -96,10 +96,6 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
   const [projects, setProjects] = useState<Project[] | null>(null)
   const [error, setError] = useState('')
   const [chosen, setChosen] = useState<string>(() => localStorage.getItem('dex-remote-project') ?? '')
-  const [taskId, setOpenTask] = useState<string | null>(null)
-  /** The task under the open one being looked at (its chain id), if any. */
-  const [subtaskId, setSubtaskId] = useState<string | null>(null)
-  const setTaskId = useCallback((id: string | null) => { setOpenTask(id); setSubtaskId(null) }, [])
   const [view, setViewState] = useState<View>(() => {
     try {
       const saved = localStorage.getItem(VIEW_KEY)
@@ -142,7 +138,7 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
         {projects && projects.length > 0 && (
           <label className="project-pick">
             <span className="muted small">Project</span>
-            <select value={project?.slug ?? ''} onChange={(e) => { setChosen(e.target.value); setTaskId(null) }}>
+            <select value={project?.slug ?? ''} onChange={(e) => setChosen(e.target.value)}>
               {projects.map((p) => <option key={p.slug} value={p.slug}>{p.name}</option>)}
             </select>
           </label>
@@ -165,9 +161,7 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
         </div>
       )}
       {project && (
-        <ProjectView
-          key={project.slug} project={project} user={user} pollSeconds={pollSeconds}
-          taskId={taskId} setTaskId={setTaskId} subtaskId={subtaskId} setSubtaskId={setSubtaskId}
+        <ProjectView key={project.slug} project={project} user={user} pollSeconds={pollSeconds}
           view={view} setView={setView}
         />
       )}
@@ -175,10 +169,8 @@ function Signed({ user, profile, pollSeconds }: { user: User; profile: Profile; 
   )
 }
 
-function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId, setSubtaskId, view, setView }: {
+function ProjectView({ project, user, pollSeconds, view, setView }: {
   project: Project; user: User; pollSeconds: number
-  taskId: string | null; setTaskId: (id: string | null) => void
-  subtaskId: string | null; setSubtaskId: (id: string | null) => void
   view: View; setView: (v: View) => void
 }) {
   const [tasks, setTasks] = useState<Task[] | null>(null)
@@ -188,8 +180,10 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId,
   const [error, setError] = useState('')
   /** Bumped on every poll, so the task graph refetches what changed. */
   const [graphChanges, setGraphChanges] = useState(0)
-  /** A library package or an idea's documents, open over the master view. */
-  const [overlay, setOverlay] = useState<Overlay | null>(null)
+  /** What the right pane shows: a task, a library package or an idea's
+   *  documents, a knowledge-graph entity, or the ideas log. One at a time --
+   *  clicking something in the master view replaces it. */
+  const [detail, setDetail] = useState<Detail | null>(null)
   /** Whether the project has ideation on: Ideas is in the menu only then. */
   const [hasIdeas, setHasIdeas] = useState(true)
 
@@ -238,52 +232,30 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId,
   }, pollSeconds * 8, [project.slug])
 
   const machines = served(project)
-  const task = tasks?.find((t) => t.id === taskId) ?? null
   const rejected = requests.filter((r) => r.status === 'rejected')
   const { wide } = useViewport(900)
   const nav = useSplit({ key: 'remote-sidenav', defaultSize: 200, min: 150, max: 340, label: 'Menu width' })
   const taskPane = useSplit({ key: 'remote-taskpane', defaultSize: 430, min: 330, max: 760, after: true, label: 'Task width' })
   const views = VIEWS.filter((v) => v.key !== 'ideas' || hasIdeas)
 
-  /** A graph node's task, opened in the task pane: the chain's root, which is
-   *  what its document is keyed by. A request or an entity has none. */
+  /** A graph node's task, in the right pane: the chain's root, which is what
+   *  its document is keyed by. A request or an entity has none. */
   const openNode = (node: TaskGraphNode) => {
     if (node.kind !== 'task') return
-    setTaskId(node.chain || node.id)
+    setDetail({ kind: 'task', id: node.chain || node.id, subtaskId: null })
   }
 
-  /** A library package or an idea: its documents open over the master view, from
+  /** A library row or an idea, in the right pane: its documents are read from
    *  the task that made them (a package) or the mirror's own upload (an idea). */
-  const openAsset = async (target: ViewerTarget) => {
-    try {
-      if (target.kind === 'source') return   // sources live in dex, not here
-      const path = target.path
-      if (target.kind === 'asset' && /IDEAS\.md$/.test(path)) {
-        const got = await ideasOf(project.slug)
-        setOverlay({ kind: 'log', title: 'Ideas log', text: got.logText ?? 'No log yet.' })
-        return
-      }
-      const slug = path.split('/').pop() ?? ''
-      const title = target.kind === 'package' ? target.title : slug
-      if (path.startsWith('ideas/')) {
-        const got = await ideasOf(project.slug)
-        const entry = got.ideas.find((i) => i.slug === slug)
-        setOverlay({
-          kind: 'package', title: title || entry?.displayName || slug, path, root: 'idea',
-          files: (entry?.files ?? []) as TaskFile[], taskId: entry?.taskId ?? null, idea: true,
-        })
-        return
-      }
-      const got = await packagesOf(project.slug)
-      const entry = got.packages.find((p) => p.slug === slug)
-      const doc = entry?.taskId ? await taskDocOf(project.slug, entry.taskId) : null
-      setOverlay({
-        kind: 'package', title: title || entry?.displayName || slug, path, root: 'lib',
-        files: (doc?.files ?? []) as TaskFile[], taskId: entry?.taskId ?? null,
-      })
-    } catch (e) {
-      setError(String((e as Error).message ?? e))
+  const openTarget = (target: ViewerTarget) => {
+    if (target.kind === 'source') return   // sources live in dex, not here
+    if (target.kind === 'asset' && /IDEAS\.md$/.test(target.path)) {
+      setDetail({ kind: 'log' })
+      return
     }
+    if (target.kind !== 'package') return
+    const slug = target.path.split('/').pop() ?? ''
+    setDetail({ kind: 'package', slug, title: target.title || slug, idea: target.path.startsWith('ideas/') })
   }
 
   const loading = <p className="muted" style={{ padding: 16 }}>Loading…</p>
@@ -324,8 +296,9 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId,
                 </li>
               ))}
               {tasks?.map((t) => (
-                <li key={t.id} className={`task ${t.id === taskId ? 'on' : ''}`}>
-                  <button className="task-btn" onClick={() => setTaskId(t.id === taskId ? null : t.id)}>
+                <li key={t.id} className={`task ${detail?.kind === 'task' && detail.id === t.id ? 'on' : ''}`}>
+                  <button className="task-btn" onClick={() => setDetail(
+                    detail?.kind === 'task' && detail.id === t.id ? null : { kind: 'task', id: t.id, subtaskId: null })}>
                     <div className="task-title">{t.title}</div>
                     <div className="task-meta small muted">
                       <span className={`chip ${t.state}`}>{STATE_LABEL[t.state] ?? t.state}</span>
@@ -343,23 +316,24 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId,
         {view === 'library' && (
           <Suspense fallback={loading}>
             <div className="dex-viewer master-view">
-              <PackageLibrary project={project.slug} side="assets" onOpen={(t) => void openAsset(t)}
-                openPath={overlay?.kind === 'package' ? overlay.path : undefined} />
+              <PackageLibrary project={project.slug} side="assets" onOpen={openTarget}
+                openPath={detail?.kind === 'package' && !detail.idea ? `${project.slug}/${detail.slug}` : undefined} />
             </div>
           </Suspense>
         )}
-        {view === 'ideas' && hasIdeas && (
+        {view === 'ideas' && (
           <Suspense fallback={loading}>
             <div className="dex-viewer master-view">
-              <PackageLibrary project={project.slug} side="ideas" onOpen={(t) => void openAsset(t)}
-                openPath={overlay?.kind === 'package' ? overlay.path : undefined} />
+              <PackageLibrary project={project.slug} side="ideas" onOpen={openTarget}
+                openPath={detail?.kind === 'package' && detail.idea ? `ideas/${project.slug}/${detail.slug}` : undefined} />
             </div>
           </Suspense>
         )}
         {view === 'graph' && (
           <Suspense fallback={loading}>
             <div className="dex-viewer master-view">
-              <TaskGraph project={project.slug} changes={graphChanges} activeTaskId={task?.id ?? null}
+              <TaskGraph project={project.slug} changes={graphChanges}
+                activeTaskId={detail?.kind === 'task' ? detail.id : null}
                 onOpenTask={openNode} />
             </div>
           </Suspense>
@@ -374,32 +348,42 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId,
         {view === 'costs' && (
           <Suspense fallback={loading}>
             <div className="dex-viewer master-view">
-              <CostDashboard onClose={() => setView('chat')} onOpenTask={(id) => setTaskId(id)} />
+              <CostDashboard onClose={() => setView('chat')}
+                onOpenTask={(id) => setDetail({ kind: 'task', id, subtaskId: null })} />
             </div>
           </Suspense>
         )}
         {view === 'guide' && <GuideView project={project.slug} pollSeconds={pollSeconds * 4} />}
         {view === 'kg' && (
           <div className="dex-viewer master-view">
-            <KnowledgeGraph project={project.slug} load={loadOntology} refreshMs={pollSeconds * 1000} />
+            <KnowledgeGraph project={project.slug} load={loadOntology} refreshMs={pollSeconds * 1000}
+              selected={detail?.kind === 'node' ? detail.id : null}
+              onSelect={(id) => setDetail(id ? { kind: 'node', id } : null)} />
           </div>
-        )}
-        {overlay && (
-          <PackageOverlay overlay={overlay} slug={project.slug} pollSeconds={pollSeconds}
-            onClose={() => setOverlay(null)}
-            onOpenTask={(id) => { setTaskId(id); setOverlay(null) }} />
         )}
       </main>
       {wide && <div className="split-handle end" {...taskPane.handle} />}
-      <aside className={`taskpane ${task ? 'open' : ''}`} style={wide ? { width: taskPane.size } : undefined} aria-label="Task">
-        {task ? (
-          <TaskView key={task.id} task={task} pollSeconds={pollSeconds} onClose={() => setTaskId(null)}
-            subtaskId={subtaskId} onSubtask={setSubtaskId} />
+      <aside className={`taskpane ${detail ? 'open' : ''}`} style={wide ? { width: taskPane.size } : undefined} aria-label="Detail">
+        {detail?.kind === 'task' ? (
+          <TaskPane project={project.slug} id={detail.id} subtaskId={detail.subtaskId}
+            listed={tasks?.find((t) => t.id === detail.id)} pollSeconds={pollSeconds}
+            onSubtask={(chain) => setDetail((d) => (d && d.kind === 'task' ? { ...d, subtaskId: chain } : d))}
+            onClose={() => setDetail(null)} />
+        ) : detail?.kind === 'package' ? (
+          <PkgDetail project={project.slug} slug={detail.slug} title={detail.title} idea={detail.idea}
+            onClose={() => setDetail(null)}
+            onOpenTask={(id) => setDetail({ kind: 'task', id, subtaskId: null })}
+            pollSeconds={pollSeconds} />
+        ) : detail?.kind === 'node' ? (
+          <KgDetail project={project.slug} nodeId={detail.id}
+            onClose={() => setDetail(null)} pollSeconds={pollSeconds} />
+        ) : detail?.kind === 'log' ? (
+          <LogDetail project={project.slug} onClose={() => setDetail(null)} pollSeconds={pollSeconds} />
         ) : (
           <div className="taskpane-empty">
             <p className="muted small">
-              Pick a task — from the list, the task graph, the library or the costs — to see its steps,
-              files and questions here.
+              Pick a task, an entity, a library item — anything in the views — to read it here:
+              a task's steps, files and questions; an entity's relations; a package's documents.
             </p>
           </div>
         )}
@@ -408,61 +392,152 @@ function ProjectView({ project, user, pollSeconds, taskId, setTaskId, subtaskId,
   )
 }
 
-/** What a library row or an idea opens over the master view. */
-type Overlay =
-  | { kind: 'log'; title: string; text: string }
-  | { kind: 'package'; title: string; path?: string; root: string; files: TaskFile[]; taskId: string | null; idea?: boolean }
+/** What the right pane shows: a task (and under it a subtask), a library
+ *  package or an idea's documents, a knowledge-graph entity, or the ideas
+ *  log. One at a time: clicking something in the master view replaces it. */
+type Detail =
+  | { kind: 'task'; id: string; subtaskId: string | null }
+  | { kind: 'package'; slug: string; title: string; idea: boolean }
+  | { kind: 'node'; id: string }
+  | { kind: 'log' }
 
-/** A library package or an idea's documents, open over the master view: its
- *  files in dex's own viewer (under their own root, so the open task's files
- *  are not disturbed), and — for an idea — the decision. */
-function PackageOverlay({ overlay, slug, pollSeconds, onClose, onOpenTask }: {
-  overlay: Overlay; slug: string; pollSeconds: number
-  onClose: () => void; onOpenTask: (id: string) => void
+/** The right pane's task: the listed document when the list carries it, else
+ *  the task's own (a graph node can name a task the list's hundred no longer
+ *  hold), and what to say until it has been mirrored. */
+function TaskPane({ project, id, subtaskId, listed, pollSeconds, onSubtask, onClose }: {
+  project: string; id: string; subtaskId: string | null; listed: Task | undefined
+  pollSeconds: number; onSubtask: (chain: string | null) => void; onClose: () => void
 }) {
-  const [tab, setTab] = useState<'preview' | 'files'>('preview')
+  const [fetched, setFetched] = useState<Task | null | undefined>(undefined)
+  useEffect(() => setFetched(undefined), [id])
+  usePoll(async () => {
+    if (listed || fetched !== undefined) return
+    try {
+      setFetched(await taskDocOf(project, id))
+    } catch {
+      setFetched(null)
+    }
+  }, pollSeconds, [project, id, listed, fetched])
+  const task = listed ?? fetched
+  if (!task) {
+    return (
+      <div className="taskpane-empty">
+        <p className="muted small">
+          {fetched === null
+            ? 'That task has not been mirrored yet; it appears here once a dex has.'
+            : 'Loading…'}
+        </p>
+      </div>
+    )
+  }
+  return (
+    <TaskView key={task.id} task={task} pollSeconds={pollSeconds} onClose={onClose}
+      subtaskId={subtaskId} onSubtask={onSubtask} />
+  )
+}
+
+/** A library package or an idea's documents in the right pane: its files in
+ *  dex's own viewer (under their own root, so an open task's files are not
+ *  disturbed), and — for an idea — the decision. */
+function PkgDetail({ project, slug, title, idea, onClose, onOpenTask, pollSeconds }: {
+  project: string; slug: string; title: string; idea: boolean
+  onClose: () => void; onOpenTask: (id: string) => void; pollSeconds: number
+}) {
+  const root = idea ? 'idea' : 'lib'
+  const [files, setFilesList] = useState<TaskFile[] | null>(null)
+  const [taskId, setTaskId] = useState<string | null>(null)
+  const [tab, setTab] = useState<'preview' | 'files'>('files')
+  usePoll(async () => {
+    try {
+      if (idea) {
+        const entry = (await ideasOf(project)).ideas.find((i) => i.slug === slug)
+        setTaskId(entry?.taskId ?? null)
+        setFilesList(((entry as { uploads?: TaskFile[] } | undefined)?.uploads ?? []) as TaskFile[])
+      } else {
+        const entry = (await packagesOf(project)).packages.find((p) => p.slug === slug)
+        setTaskId(entry?.taskId ?? null)
+        const doc = entry?.taskId ? await taskDocOf(project, entry.taskId) : null
+        setFilesList((doc?.files ?? []) as TaskFile[])
+      }
+    } catch { /* the pane keeps what it has; the poll tries again */ }
+  }, pollSeconds, [project, slug, idea])
   useLayoutEffect(() => {
-    if (overlay.kind === 'package') setFiles(overlay.files, overlay.root)
-    return () => { if (overlay.kind === 'package') setFiles([], overlay.root) }
-  }, [overlay])
-  const previewable = overlay.kind === 'package'
-    && overlay.files.some((f) => f.available && (EXPLANATION.test(f.path) || f.widget))
+    if (files) setFiles(files, root)
+    return () => { setFiles([], root) }
+  }, [files, root])
+  const previewable = (files ?? []).some((f) => f.available && (EXPLANATION.test(f.path) || f.widget))
   useEffect(() => setTab(previewable ? 'preview' : 'files'), [previewable])
   return (
-    <div className="overlay-back" onClick={onClose}>
-      <section className="overlay" onClick={(e) => e.stopPropagation()} aria-label={overlay.title}>
-        <header className="detail-bar">
-          <span className="detail-title" title={overlay.title}>{overlay.title}</span>
-          {overlay.kind === 'package' && overlay.idea && overlay.taskId && (
-            <button className="ghost small" onClick={() => onOpenTask(overlay.taskId!)}>Open the task</button>
-          )}
-          <button className="ghost" onClick={onClose} aria-label="Close">✕</button>
-        </header>
-        {overlay.kind === 'log' ? (
-          <div className="overlay-body">
-            <div className="said-text prose"
-              dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(marked.parse(overlay.text, { async: false }) as string) }} />
-          </div>
-        ) : (
-          <>
-            {overlay.idea && overlay.taskId && <IdeaDecision slug={slug} taskId={overlay.taskId} pollSeconds={pollSeconds} />}
-            {previewable && (
-              <nav className="detail-tabs" role="tablist">
-                <button role="tab" aria-selected={tab === 'preview'} className={tab === 'preview' ? 'on' : ''}
-                  onClick={() => setTab('preview')}>Preview</button>
-                <button role="tab" aria-selected={tab === 'files'} className={tab === 'files' ? 'on' : ''}
-                  onClick={() => setTab('files')}>Files{overlay.files.length ? ` (${overlay.files.length})` : ''}</button>
-              </nav>
-            )}
-            <div className="overlay-body dex-viewer">
-              {tab === 'preview' && previewable
-                ? <Preview files={overlay.files} root={overlay.root} />
-                : <FileBrowser files={overlay.files} root={overlay.root} />}
-            </div>
-          </>
-        )}
-      </section>
+    <section className="detail pkg-detail" aria-label={title}>
+      <header className="detail-bar">
+        <span className="detail-title" title={title}>{title}</span>
+        {taskId && <button className="ghost small" onClick={() => onOpenTask(taskId)}>Open the task</button>}
+        <button className="ghost" onClick={onClose} aria-label="Close">✕</button>
+      </header>
+      {idea && taskId && <IdeaDecision slug={project} taskId={taskId} pollSeconds={pollSeconds} />}
+      {previewable && (
+        <nav className="detail-tabs" role="tablist">
+          <button role="tab" aria-selected={tab === 'preview'} className={tab === 'preview' ? 'on' : ''}
+            onClick={() => setTab('preview')}>Preview</button>
+          <button role="tab" aria-selected={tab === 'files'} className={tab === 'files' ? 'on' : ''}
+            onClick={() => setTab('files')}>Files{files?.length ? ` (${files.length})` : ''}</button>
+        </nav>
+      )}
+      <div className="detail-pane">
+        {files === null ? <p className="muted small" style={{ padding: 12 }}>Loading…</p>
+          : tab === 'preview' && previewable ? <Preview files={files} root={root} />
+            : <FileBrowser files={files} root={root} />}
+      </div>
+    </section>
+  )
+}
+
+/** A knowledge-graph entity in the right pane: the same detail card the graph
+ *  draws beside itself, from the mirrored graph. */
+function KgDetail({ project, nodeId, onClose, pollSeconds }: {
+  project: string; nodeId: string; onClose: () => void; pollSeconds: number
+}) {
+  const [graph, setGraph] = useState<KgGraph | null>(null)
+  usePoll(async () => {
+    try {
+      setGraph(await ontologyOf(project))
+    } catch { /* keep what we have */ }
+  }, pollSeconds * 4, [project])
+  const node = graph?.nodes.find((n) => n.id === nodeId)
+  return (
+    <div className="kg-detail-pane">
+      {graph && node ? <NodeDetail node={node} graph={graph} onClose={onClose} />
+        : <p className="muted small" style={{ padding: 12 }}>Loading…</p>}
     </div>
+  )
+}
+
+/** The ideas log in the right pane: the mirrored text, rendered. */
+function LogDetail({ project, onClose, pollSeconds }: {
+  project: string; onClose: () => void; pollSeconds: number
+}) {
+  const [text, setText] = useState<string | null>(null)
+  usePoll(async () => {
+    try {
+      setText((await ideasOf(project)).logText)
+    } catch { /* keep what we have */ }
+  }, pollSeconds * 4, [project])
+  return (
+    <section className="detail log-detail" aria-label="Ideas log">
+      <header className="detail-bar">
+        <span className="detail-title">Ideas log</span>
+        <button className="ghost" onClick={onClose} aria-label="Close">✕</button>
+      </header>
+      <div className="detail-pane">
+        {text === null ? <p className="muted small" style={{ padding: 12 }}>Loading…</p>
+          : (
+            <div className="detail-body">
+              <div className="said-text prose"
+                dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(marked.parse(text, { async: false }) as string) }} />
+            </div>
+          )}
+      </div>
+    </section>
   )
 }
 
