@@ -4,6 +4,11 @@ Changes to dex itself, newest first: one line per feature or change, then the
 files it touched. No line numbers or code. This is the list for porting the same
 changes to destiny, the other dex instance.
 
+## 2026-12-30
+
+- A local Kimi K2.7-Code (unpruned, 1T parameters, ~2.4 bits, 304 GB) as `oc:local/kimi-k2.7-code`, text only and slow: ~8-10 tokens/s written, 140-220 read, one request at a time. The model is larger than memory: llama.cpp keeps 170 GiB of its experts loaded and streams the rest from the internal SSD. Download `unsloth/Kimi-K2.7-Code-GGUF` `UD-IQ1_M` (revision 46352ca8) to `~/models/unsloth/Kimi-K2.7-Code-GGUF`. Build llama.cpp cbb1c1c with `~/models/src/kimi-moe-stream.patch` (PR #25294 at 1248fd8fa8 ported by hand, uncached reads on macOS, experts loaded in 1 MB pieces in parallel with `LLAMA_MOE_STREAM_SPLIT_KB=1024`) and install `llama-server` and its dylibs in `~/models/bin/llama.cpp-kimi`. `-ub 8192` matters: each chunk of a prompt sweeps the experts once. `kimi-prompt-cache.sh` saves the first long prompt of each run in `~/models/kimi-slots` and loads it at the next start. In `router.json`: port 8180, backend 8181, `ram_gb` 210, `per_replica` 1; in `local-models.json`: context 98304, no images, halved `thinking` budgets. Restart `model-router`. Also removed from the router and dex's list: GLM-5.3-Flash and Ornith-1.5-122B (their files, and Hy4's, moved to `/Volumes/external/models`).
+  Files: `~/.dex/llamacpp-kimi-k27.sh`, `~/.dex/kimi-prompt-cache.sh`, `~/.dex/router.json`, `~/.dex/local-models.json`, `~/.config/opencode/opencode.json` (all outside the repo)
+
 ## 2026-12-29
 
 - The pre-finish review can no longer fail the run it checks: an error in the review turn's own call (a refusal, a rate limit) or the run's time limit catching that turn used to fall through to the ordinary error handling and mark the whole task FAILED, discarding the summary of work that had already succeeded. Both now leave the run's outcome to the work before it — the error is said in the activity ("the pre-finish check could not run…"), the time limit closes the run through the same verdict a clean end uses (`run._verdict`, the outcome block moved out of `run()`'s `else` branch so both share it). Found by an ideation run's todo the same day.
