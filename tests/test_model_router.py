@@ -378,7 +378,7 @@ def test_the_summary_is_what_runs_now_and_reads_zero_when_nothing_does(servers, 
     big.history.append((time.time() - 10, {"in_tps": 1.0, "out_tps": 1.0, "tflops": 1.0}))  # stale: not now
     big.history.rotate(1)
     busy = asyncio.run(summary())
-    assert idle == {"running": 0, "waiting": 0, "keys": [], "in_tps": 0, "out_tps": 0, "tflops": 0,
+    assert idle == {"running": 0, "waiting": 0, "keys": [], "exclusive": {"keys": [], "since": None}, "in_tps": 0, "out_tps": 0, "tflops": 0,
                     "memory_gb": 179.0, "memory_total_gb": 512.0, "watts": None, "dram_gbs": None}
     assert (busy["watts"], busy["dram_gbs"]) == (130.1, 196.0)
     assert busy["running"] == 3 and busy["waiting"] == 1
@@ -399,3 +399,108 @@ def test_each_card_names_its_maker_and_the_page_serves_only_listed_logos(servers
     assert cards[0]["maker"]["org"] == "Qwen" and cards[1]["maker"] is None
     assert logo.status_code == 200 and logo.headers["content-type"] == "image/webp" and logo.content[:4] == b"RIFF"
     assert other.status_code == 404 and sneaky.status_code == 404
+
+
+# ------------------------------------------------------------- exclusive access
+
+async def as_key(app, key, model="Mid", path="/v1/chat/completions", wait=None, method="POST", port=8300):
+    headers = {**({"authorization": f"Bearer {key}"} if key else {}),
+               **({"x-capacity-wait": str(wait)} if wait is not None else {})}
+    body = {"model": model, "input": ["a", "b"]} if path.endswith("embeddings") else {"model": model, "messages": []}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=f"http://127.0.0.1:{port}") as c:
+        return await c.request(method, path, json=body, headers=headers)
+
+
+async def set_keys(app, keys, port=8300, path="/router/exclusive"):
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url=f"http://127.0.0.1:{port}") as c:
+        return await c.post(path, json={"keys": keys})
+
+
+def test_exclusive_keys_are_served_and_every_other_is_asked_to_try_later(servers):
+    from dex.usage import is_usage_limit_error
+    router, app = make(servers, 230, [MID, dict(name="Emb", port=8220, backend_port=8221, ram_gb=5, split_inputs=1)])
+
+    async def go():
+        assert (await set_keys(app, ["a", "b", "a"])).json()["keys"] == ["a", "b"]
+        assert [(await as_key(app, k)).status_code for k in ("a", "b")] == [200, 200]
+        refused = [await as_key(app, "c"), await as_key(app, None), await as_key(app, "c", port=8200),
+                   await as_key(app, "c", "Emb", "/v1/embeddings"), await as_key(app, "c", path="/v1/x", method="PUT")]
+        assert (await as_key(app, "a", "Emb", "/v1/embeddings")).status_code == 200
+        assert (await set_keys(app, [])).json() == {"keys": [], "since": None}
+        assert (await as_key(app, "c")).status_code == 200
+        return refused
+    for r in asyncio.run(go()):
+        assert r.status_code == 503 and r.headers["retry-after"] == "60"
+        assert r.json()["error"]["code"] == "exclusive_access" and "try again later" in r.json()["error"]["message"]
+        assert not is_usage_limit_error(r.text)      # dex would hold every OpenCode task for an hour
+    rows = [r for r in router.stats.buffer if r["error"] == "exclusive_access"]
+    assert len(rows) == 4 and {r["api_key"] for r in rows} == {"c", "local"} and not router.in_flight
+
+
+def test_a_refused_key_loads_nothing(servers):
+    router, app = make(servers, 230, [MID])
+
+    async def go():
+        await set_keys(app, ["a"])
+        return (await as_key(app, "c", wait=600)).status_code
+    assert asyncio.run(go()) == 503
+    assert servers["started"] == [] and router.in_use_gb() == 0
+
+
+def test_a_running_request_finishes_and_one_queued_for_a_slot_is_refused(servers):
+    router, app = make(servers, 230, [dict(SMALL, per_replica=1)])
+
+    async def go():
+        servers["gate"] = asyncio.Event()
+        running = asyncio.create_task(as_key(app, "c", "Small"))
+        await asyncio.sleep(0.05)
+        queued = asyncio.create_task(as_key(app, "c", "Small"))
+        await asyncio.sleep(0.05)
+        await set_keys(app, ["a"])
+        mine = asyncio.create_task(as_key(app, "a", "Small"))
+        await asyncio.sleep(0.05)
+        servers["gate"].set()
+        return [r.status_code for r in await asyncio.wait_for(asyncio.gather(running, queued, mine), 5)]
+    assert asyncio.run(go()) == [200, 503, 200]
+    assert all(c.active == c.waiting == 0 for m in router.models for c in m.copies) and not router.in_flight
+
+
+def test_a_request_waiting_for_room_is_refused_at_once_when_exclusive_access_begins(servers):
+    router, app = make(servers, 230, [BIG, SMALL])
+
+    async def go():
+        servers["gate"] = asyncio.Event()
+        running = asyncio.create_task(as_key(app, "a", "Big"))
+        await asyncio.sleep(0.05)
+        waiting = asyncio.create_task(as_key(app, "c", "Small", wait=600))
+        await asyncio.sleep(0.05)
+        await set_keys(app, ["a"])
+        refused = (await asyncio.wait_for(waiting, 1)).status_code
+        servers["gate"].set()
+        return refused, (await running).status_code
+    assert asyncio.run(go()) == (503, 200)
+    assert servers["started"] == [8191]
+
+
+def test_exclusive_access_survives_a_restart_and_is_set_from_the_page_as_json_only(servers, tmp_path):
+    config = router_mod.Config(budget_gb=230, listen=8300, models=[router_mod.ModelSpec(serve="true", **MID)],
+                               exclusive_file=str(tmp_path / "router-exclusive.json"))
+    router = router_mod.Router(config)
+    app = router_mod.app_for(router, power_every=0)
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app),
+                                     base_url=f"http://127.0.0.1:{router.ui_port}") as c:
+            assert (await c.post("/api/exclusive", content='{"keys": ["evil"]}',
+                                 headers={"content-type": "text/plain"})).status_code == 415
+            for bad in ({}, {"keys": "a"}, {"keys": [1]}, {"keys": [" "]}, []):
+                assert (await c.post("/api/exclusive", json=bad)).status_code == 400
+            assert router.exclusive == []
+            assert (await c.post("/api/exclusive", json={"keys": ["a"]})).status_code == 200
+            assert (await c.get("/api/exclusive")).json()["keys"] == ["a"]
+            assert (await c.get("/api/summary")).json()["exclusive"]["keys"] == ["a"]
+    asyncio.run(go())
+    again = router_mod.Router(config)
+    assert again.exclusive == ["a"] and again.exclusive_since == router.exclusive_since
+    again.set_exclusive([])
+    assert router_mod.Router(config).exclusive == []

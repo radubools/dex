@@ -20,6 +20,12 @@ added up what was loaded. Here one process owns every model's servers and keeps 
   models loaded now that take requests. A request may wait for room instead, up to
   `X-Capacity-Wait` seconds (dex's own requests ask for 600);
 - a copy idle for its `stop_after` seconds is unloaded;
+- exclusive access: while API keys are chosen (the metrics page's Exclusive dropdown, or `POST
+  /router/exclusive` with `{"keys": [...]}`; none: everyone), requests with any other key get a 503
+  `exclusive_access` with `Retry-After`, for every model. Requests already being answered finish;
+  those still waiting for room or a slot are refused when their turn comes. It is kept across
+  restarts, in `router-exclusive.json` beside the config. (Not a 429: dex takes one for a spent quota
+  and holds every OpenCode task for an hour.);
 - every model keeps its old port (8190, 8200, ...: dex, OpenCode configs and `tailscale serve`
   point at them), plus `extra_ports` for a model that replaced several old servers (one Inkling
   on 8140 and 8150), and `listen` (8300) takes any model, chosen by the request's `model`. A
@@ -27,7 +33,7 @@ added up what was loaded. Here one process owns every model's servers and keeps 
 
 Endpoints: the model's API on every port (`/v1/...`), `GET /v1/models` (on a model's port that
 model; on the main port all of them), `GET /router/status` (the ledger, each copy, the Mac's
-memory), `POST /router/unload` (`{"model": ...}`, or every idle copy), and on a model's port the
+memory), `GET`/`POST /router/exclusive`, `POST /router/unload` (`{"model": ...}`, or every idle copy), and on a model's port the
 old `GET /proxy/status` and `POST /proxy/release`.
 
 Every request is logged without its content (router_stats.py, the config's `stats`): tokens,
@@ -74,6 +80,8 @@ log = logging.getLogger("model_router")
 
 #: The longest a request may ask to wait for room (`X-Capacity-Wait`).
 MAX_WAIT_S = 3600.0
+#: What a client refused by exclusive access is asked to wait before it tries again.
+EXCLUSIVE_RETRY_S = 60
 #: The metrics page's port (the config's `stats.ui_port`; 0: none).
 UI_PORT = 8310
 UI_PAGE = Path(__file__).with_name("router_ui.html")
@@ -164,6 +172,8 @@ class Config:
     #: iMessages when an API key starts or stops working (router_notify): `imessage` (the number),
     #: `every_s` (the window, 300), `ignore_keys`. No `imessage`: none are sent.
     notify: dict[str, Any] = field(default_factory=dict)
+    #: Where the API keys with exclusive access are kept across restarts. Empty: in memory only.
+    exclusive_file: str = ""
 
     @classmethod
     def load(cls, path: str) -> "Config":
@@ -179,11 +189,16 @@ class Config:
                 raise ValueError(f"{m.name} needs {m.ram_gb} GB a copy, more than the {d['budget_gb']} GB budget")
         return cls(budget_gb=float(d["budget_gb"]), listen=int(d.get("listen", 8300)), models=models,
                    evict=bool(d.get("evict", False)), stats=dict(d.get("stats") or {}),
-                   catalog=str(d.get("catalog", CATALOG)), notify=dict(d.get("notify") or {}))
+                   catalog=str(d.get("catalog", CATALOG)), notify=dict(d.get("notify") or {}),
+                   exclusive_file=str(Path(path).expanduser().with_name("router-exclusive.json")))
 
 
 class Evicted(Exception):
     """The copy a request was given was unloaded before the request reached it: place it again."""
+
+
+class Excluded(Exception):
+    """Other API keys have exclusive access: the request is refused, to be tried again later."""
 
 
 class CapacityError(Exception):
@@ -347,6 +362,45 @@ class Router:
         #: Who works now, by API key, for the start/stop iMessages; None when none are sent.
         self.keywatch = rn.KeyWatch(n.get("ignore_keys")) if n.get("imessage") else None
         self.notify_every = float(n.get("every_s") or rn.EVERY_S)
+        #: The API keys with exclusive access (none: every key is served), and since when.
+        self.exclusive: list[str] = []
+        self.exclusive_since: float | None = None
+        self._load_exclusive()
+
+    # ------------------------------------------------------------- exclusive access
+
+    def _load_exclusive(self) -> None:
+        path = self.config.exclusive_file
+        if not path or not os.path.exists(path):
+            return
+        try:
+            d = json.loads(Path(path).read_text())
+            self.exclusive, self.exclusive_since = [str(k) for k in d["keys"]], d.get("since")
+        except (OSError, ValueError, KeyError, TypeError):
+            log.exception("could not read %s: every API key is served", path)
+        if self.exclusive:
+            log.info("exclusive access: only %s", ", ".join(self.exclusive))
+
+    def set_exclusive(self, keys: list[str]) -> None:
+        """Serve only these API keys from now on; none: everyone. Saved before it applies."""
+        keys = list(dict.fromkeys(keys))
+        since = None if not keys else self.exclusive_since if keys == self.exclusive else time.time()
+        if self.config.exclusive_file:
+            path = Path(self.config.exclusive_file)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"keys": keys, "since": since}))
+            tmp.replace(path)
+        self.exclusive, self.exclusive_since = keys, since
+        log.info("exclusive access: %s", "only " + ", ".join(keys) if keys else "off")
+        self.changed()          # requests waiting for room are refused now, not at their next look
+
+    def exclusive_status(self) -> dict[str, Any]:
+        return {"keys": self.exclusive, "since": self.exclusive_since}
+
+    def check_key(self, key: str | None) -> None:
+        """Raises Excluded when other keys have exclusive access. `None`: not a client's request."""
+        if key is not None and self.exclusive and key not in self.exclusive:
+            raise Excluded()
 
     # ------------------------------------------------------------- the ledger
 
@@ -363,14 +417,17 @@ class Router:
             return self.by_port[port]
         return self.by_name.get((name or "").lower())
 
-    async def place(self, model: Model, wait_s: float = 0.0) -> Copy:
-        """The copy a request goes to, holding memory if it has to load. Raises CapacityError."""
+    async def place(self, model: Model, wait_s: float = 0.0, key: str | None = None) -> Copy:
+        """The copy a request goes to, holding memory if it has to load. Raises CapacityError, or
+        Excluded when other API keys than `key` have exclusive access."""
         deadline = time.time() + max(0.0, wait_s)
         while True:
+            self.check_key(key)
             copy = model.pool.pick()
             if copy.loaded:
                 return copy
             async with self.lock:
+                self.check_key(key)
                 if copy.loaded:
                     return copy
                 if await self._make_room(model):
@@ -609,7 +666,7 @@ class Router:
                 "dram_gbs": ((machine.get("dram") or {}).get("total") or {}).get("avg_gbs"),
                 "running": sum(c.active for m in self.models for c in m.copies),
                 "waiting": sum(c.waiting for m in self.models for c in m.copies),
-                "keys": self.active_keys(),
+                "keys": self.active_keys(), "exclusive": self.exclusive_status(),
                 **{k: round(sum(float(r.get(k) or 0) for r in fresh), 3) for k in ("in_tps", "out_tps", "tflops")}}
 
     async def stop_all(self) -> None:
@@ -618,6 +675,7 @@ class Router:
     def status(self) -> dict[str, Any]:
         return {
             "budget_gb": self.budget, "in_use_gb": self.in_use_gb(), "memory": system_memory(),
+            "exclusive": self.exclusive_status(),
             "models": [{
                 "model": m.spec.name, "aliases": m.spec.aliases, "port": m.spec.port, "ram_gb": m.spec.ram_gb,
                 "max_copies": m.spec.copies, "accepting": m.accepting(),
@@ -651,6 +709,13 @@ def app_for(router: Router, power_every: float = 5.0):
     def capacity(e: CapacityError) -> Response:
         return JSONResponse({"error": e.report}, status_code=503, headers={"Retry-After": "30"})
 
+    def excluded() -> Response:
+        # The wording stays clear of what dex reads as a spent quota (usage.LIMIT_MARKERS).
+        return JSONResponse({"error": {
+            "type": "exclusive_access", "code": "exclusive_access", "retry_after_s": EXCLUSIVE_RETRY_S,
+            "message": "The local models are reserved for other API keys at the moment. Please try again later."}},
+            status_code=503, headers={"Retry-After": str(EXCLUSIVE_RETRY_S)})
+
     def unavailable(e: Exception) -> Response:
         return JSONResponse({"error": {"message": f"local model server unavailable: {e}"}}, status_code=503)
 
@@ -660,7 +725,7 @@ def app_for(router: Router, power_every: float = 5.0):
         except ValueError:
             return 0.0
 
-    async def enter(server: Copy) -> lmp.Done:
+    async def enter(server: Copy, key: str | None) -> lmp.Done:
         server.waiting += 1
         server.last = time.time()
         slot = False
@@ -668,7 +733,9 @@ def app_for(router: Router, power_every: float = 5.0):
             if server.slots is not None:
                 await server.slots.acquire()
                 slot = True
+            router.check_key(key)           # exclusive access may have begun while it waited
             await server.ready()
+            router.check_key(key)
             server.active += 1
         except BaseException:
             if slot:
@@ -678,18 +745,22 @@ def app_for(router: Router, power_every: float = 5.0):
             server.waiting -= 1
         return lmp.Done(server)
 
-    async def admit(model: Model, wait_s: float, trace: rs.Trace | None = None) -> tuple[Copy, lmp.Done]:
+    async def admit(model: Model, wait_s: float, trace: rs.Trace | None = None,
+                    key: str | None = None) -> tuple[Copy, lmp.Done]:
         """A copy for the request, and its time in flight. The trace gets the time spent waiting
         (for room, or for a slot) and loading the model, when it was not loaded."""
         start = time.perf_counter()
         for _ in range(5):
-            copy = await router.place(model, wait_s)
+            copy = await router.place(model, wait_s, key)
             placed = time.perf_counter()
             fresh = copy.state != "awake"
             try:
-                done = await enter(copy)
+                done = await enter(copy, key)
             except Evicted:
                 continue
+            except Excluded:
+                router.changed()            # the copy it waited for may be idle now, and make room
+                raise
             if trace is not None:
                 entered = time.perf_counter() - placed
                 trace.loaded_fresh = trace.loaded_fresh or fresh
@@ -885,6 +956,25 @@ def app_for(router: Router, power_every: float = 5.0):
                              "waiting": sum(c.waiting for c in m.copies), "peers": [], "machine": m.latest,
                              "replicas": router.status()["models"][router.models.index(m)]["copies"]})
 
+    async def exclusive(request: Request) -> Response:
+        """The API keys with exclusive access; a POST of `{"keys": [...]}` sets them, `[]` for everyone.
+        Only as JSON, which a page of another site cannot post here without the CORS it is not given."""
+        if request.method == "POST":
+            if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+                return JSONResponse({"error": {"message": "send application/json"}}, status_code=415)
+            try:
+                keys = (await request.json())["keys"]
+                if not isinstance(keys, list) or not all(isinstance(k, str) and k.strip() for k in keys):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                return JSONResponse({"error": {"message": '`keys` must be a list of API keys'}}, status_code=400)
+            try:
+                router.set_exclusive([k.strip()[:64] for k in keys])
+            except OSError as e:
+                log.exception("could not save the exclusive keys")
+                return JSONResponse({"error": {"message": f"not changed, could not save it: {e}"}}, status_code=500)
+        return JSONResponse(router.exclusive_status())
+
     async def unload(request: Request) -> Response:
         body = {}
         with contextlib.suppress(ValueError):
@@ -902,12 +992,12 @@ def app_for(router: Router, power_every: float = 5.0):
         return JSONResponse({"stopped": busy == 0, "busy": busy})
 
     async def embed_in_parts(request: Request, model: Model, parts: list[bytes], wait_s: float,
-                             trace: rs.Trace | None = None) -> Response:
+                             trace: rs.Trace | None = None, key: str | None = None) -> Response:
         headers = {k: v for k, v in request.headers.items() if k.lower() not in lmp.HOP}
         peak = {"model": 0, "other": 0}
 
         async def one(body: bytes) -> httpx.Response:
-            server, done = await admit(model, wait_s, trace)
+            server, done = await admit(model, wait_s, trace, key)
             if trace is not None:
                 peak["model"] = max(peak["model"], trace.model_concurrent)
                 peak["other"] = max(peak["other"], trace.other_concurrent)
@@ -920,6 +1010,9 @@ def app_for(router: Router, power_every: float = 5.0):
 
         try:
             replies = await asyncio.gather(*(one(p) for p in parts))
+        except Excluded:
+            record(trace, model, 503, "exclusive_access")
+            return excluded()
         except CapacityError as e:
             record(trace, model, 503, "capacity_exceeded")
             return capacity(e)
@@ -968,17 +1061,24 @@ def app_for(router: Router, power_every: float = 5.0):
         path = request.url.path
         trace = (rs.Trace(model=model.spec.name, endpoint=path, t0=t0)
                  if request.method == "POST" and path.startswith("/v1/") else None)
+        key = api_key_of(request)
         if trace is not None:
             trace.bytes_in = received
-            trace.api_key = api_key_of(request)
+            trace.api_key = key
             trace.task_id = (request.headers.get(TASK_HEADER) or "").strip()[:128] or None
+        try:
+            router.check_key(key)
+        except Excluded:
+            record(trace, model, 503, "exclusive_access")
+            return excluded()
+        if trace is not None:
             if router.keywatch is not None:
                 router.keywatch.seen(trace.api_key, model.spec.name)
             router.in_flight[id(trace)] = trace
         if model.spec.split_inputs and request.method == "POST" and path.endswith("/embeddings"):
             parts = lmp.split_embeddings(content, model.spec.split_inputs)
             if parts:
-                return await embed_in_parts(request, model, parts, wait_s, trace)
+                return await embed_in_parts(request, model, parts, wait_s, trace, key)
         content = served_as(content, model.spec.name)
         if trace is not None:
             content, trace.stream = with_usage(content)
@@ -987,7 +1087,10 @@ def app_for(router: Router, power_every: float = 5.0):
             if dropped:
                 log.info("%s: left out the %d oldest images of a request", model.spec.name, dropped)
         try:
-            server, done = await admit(model, wait_s, trace)
+            server, done = await admit(model, wait_s, trace, key)
+        except Excluded:
+            record(trace, model, 503, "exclusive_access")
+            return excluded()
         except CapacityError as e:
             log.info("capacity: %s", e)
             record(trace, model, 503, "capacity_exceeded")
@@ -1080,11 +1183,13 @@ def app_for(router: Router, power_every: float = 5.0):
         Route("/api/requests", requests_, methods=["GET"]),
         Route("/api/budgets", budgets, methods=["GET"]),
         Route("/api/prices", prices, methods=["GET"]),
+        Route("/api/exclusive", exclusive, methods=["GET", "POST"]),
     ])
     main = Starlette(routes=[
         Route("/v1/models", models, methods=["GET"]),
         Route("/router/status", status, methods=["GET"]),
         Route("/router/unload", unload, methods=["POST"]),
+        Route("/router/exclusive", exclusive, methods=["GET", "POST"]),
         Route("/router/stats", stats, methods=["GET"]),
         Route("/router/series", series, methods=["GET"]),
         Route("/router/requests", requests_, methods=["GET"]),

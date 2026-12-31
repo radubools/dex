@@ -139,6 +139,14 @@ body.wide main { max-width: none; }
 .pick label:hover { background: var(--panel); }
 .pick label.all { border-bottom: 1px solid var(--line); border-radius: 6px 6px 0 0; margin-bottom: 4px; }
 .pick input { accent-color: var(--accent); margin: 0; }
+/* The header's Exclusive dropdown: amber while only some API keys are served. */
+#exclusive.on > button { border-color: var(--warn); }
+#exclusive.on > button .chosen { color: var(--warn); }
+#exclusive .list { width: 300px; max-width: calc(100vw - 36px); }
+#exclusive .note { margin: 4px 8px 8px; font-size: 12px; color: var(--muted); }
+#exclusive .keylist { max-height: 40vh; overflow-y: auto; }
+#exclusive label span { overflow: hidden; text-overflow: ellipsis; }
+#exclusive .acts { display: flex; gap: 8px; padding: 8px 8px 4px; margin-top: 4px; border-top: 1px solid var(--line); }
 .pick .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--add); margin-left: auto; flex: none; }
 .chip { border: 1px solid var(--line); background: var(--panel-2); color: var(--muted);
   border-radius: 999px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
@@ -243,6 +251,7 @@ svg text { fill: var(--muted); font-size: 10px; }
 <header>
   <h1>LLM Proxy</h1>
   <div class="segmented" id="tabs"><button data-tab="metrics">Metrics</button><button data-tab="logs">Logs</button><button data-tab="models">Models</button></div>
+  <div class="pick" id="exclusive" hidden></div>
   <span class="rundown" id="rundown" hidden></span>
   <span class="budget-pill" id="budget-pill" hidden></span>
   <span class="keys" id="keys" aria-label="API keys with requests running now"></span>
@@ -496,8 +505,65 @@ function multiPick(box, id, what, allText, options, chosen, change, every = fals
     }
   })
 }
+// The header's Exclusive dropdown: the API keys that alone are served, every other being refused
+// and asked to try again later. Unlike the filters, ticks wait for Apply (`exDraft`), so choosing
+// a second key never refuses it for a moment; closing the list drops them.
+let exclusive = null      // {keys, since} as the router has it; null: it has not said
+let exDraft = null, exError = '', exSaving = false
+function renderExclusive() {
+  const box = $('exclusive')
+  box.hidden = !exclusive
+  if (!exclusive) return
+  const now = exclusive.keys, open = openPick === 'exclusive'
+  if (!open) { exDraft = null; exError = '' }
+  const draft = exDraft || now
+  const same = draft.length === now.length && draft.every((k) => now.includes(k))
+  const keys = [...new Set([...(catalog.api_keys || []), ...now, ...draft])]
+  const since = exclusive.since ? ` since ${label(new Date(exclusive.since * 1000).toISOString(), 'minute', true)}` : ''
+  const title = now.length ? `Only ${now.join(', ')} served${since}; other API keys are refused` : 'Every API key is served'
+  const html = `<button type="button" aria-haspopup="dialog" aria-expanded="${open}" title="${escapeHtml(title)}">` +
+    `<span class="what">Exclusive:</span><span class="chosen">${escapeHtml(!now.length ? 'off' : now.length === 1 ? now[0] : `${now.length} keys`)}</span><span aria-hidden="true">▾</span></button>` +
+    (open ? `<div class="list" role="dialog" aria-label="Exclusive access">` +
+      `<p class="note">Only the ticked API keys are served, on every model. Others get “try again later”; requests already running finish.${now.length ? ` On${escapeHtml(since)}.` : ''}</p>` +
+      `<div class="keylist">${keys.map((k) => `<label><input type="checkbox" value="${escapeHtml(k)}"${draft.includes(k) ? ' checked' : ''}${exSaving ? ' disabled' : ''}> <span>${escapeHtml(k)}</span></label>`).join('') || '<p class="note">No API key has been seen yet.</p>'}</div>` +
+      (exError ? `<p class="note error" role="alert">${escapeHtml(exError)}</p>` : '') +
+      `<div class="acts"><button class="btn" type="button" data-apply${same || !draft.length || exSaving ? ' disabled' : ''}>Apply</button>` +
+      `<button class="btn" type="button" data-off${!now.length || exSaving ? ' disabled' : ''}>Turn off</button></div></div>` : '')
+  box.classList.toggle('on', now.length > 0)
+  if (box.dataset.html === html) return
+  const scroll = box.querySelector('.keylist')?.scrollTop || 0, focused = box.contains(document.activeElement) && document.activeElement.value
+  box.dataset.html = html
+  box.innerHTML = html
+  if (open) box.querySelector('.keylist').scrollTop = scroll
+  box.querySelector('button').onclick = () => { openPick = open ? null : 'exclusive'; redrawPick() }
+  box.querySelectorAll('input').forEach((input) => {
+    if (input.value === focused) input.focus({ preventScroll: true })
+    input.onchange = () => {
+      exDraft = input.checked ? [...draft, input.value] : draft.filter((k) => k !== input.value)
+      renderExclusive()
+    }
+  })
+  if (!open) return
+  box.querySelector('[data-apply]').onclick = () => saveExclusive(draft)
+  box.querySelector('[data-off]').onclick = () => saveExclusive([])
+}
+async function saveExclusive(keys) {
+  exSaving = true; exError = ''
+  renderExclusive()
+  try {
+    const r = await fetch('api/exclusive', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ keys }) })
+    const d = await r.json().catch(() => null)
+    if (!r.ok || !d) throw new Error(d?.error?.message || `the router answered ${r.status}`)
+    exclusive = d
+    exDraft = null
+    if (openPick === 'exclusive') openPick = null
+  } catch (e) { exError = `Not changed: ${e.message || e}` }
+  exSaving = false
+  renderExclusive()
+}
 // Opening or closing a list draws the open tab's controls again.
 function redrawPick() {
+  renderExclusive()
   if (state.tab === 'models') { if (lastCards) renderCards(lastCards) }
   else if (state.tab === 'logs') renderLogControls()
   else renderControls()
@@ -540,6 +606,7 @@ async function loadSummary() {
 }
 
 function renderSummary(s) {
+  if (!exSaving) { exclusive = s.exclusive || null; renderExclusive() }
   const num = (n, digits = 0) => n == null ? '–' : Number(n).toLocaleString([], { maximumFractionDigits: digits })
   const figs = [
     [s.memory_total_gb ? `${num(s.memory_gb)} / ${num(s.memory_total_gb)} GB` : gb(s.memory_gb), 'RAM',
@@ -596,6 +663,7 @@ async function loadCatalog() {
     catalog = await getJson('api/models')
     renderBudgetPill(catalog.budgets || [])
     renderLoaded(catalog.loaded)
+    renderExclusive()
   } catch (e) { /* the chart still loads */ }
 }
 
